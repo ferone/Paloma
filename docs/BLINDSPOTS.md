@@ -1,0 +1,47 @@
+# Blind spots and improvement points — living list
+
+One line per item. Append when a shortcut is taken; strike through (with date and commit) when resolved.
+Source: `ComProcMaster.md §7` (2026-11-08), merged from the research sweep, the C/D/E blueprints and
+both judgements. Owners: the stage of `ComProdTODO.md` that touches the area.
+
+## Volumes and demand
+- Every SMC volume is Modeled from public anchors (feed 2.1–3.3 Mt commercial plus captive; corn 0.76–1.49 Mt; SBM 0.40–0.83; milling wheat 0.45–0.75; malt 85–115 kt; sugar 35–100 kt; molasses/ethanol unknown). The ranges are a scale prior, not demand uncertainty; the CFO override exists because the room knows the numbers.
+- No inventory or receipt data from SMC: days of cover, PPV actual and supplier OTIF/demurrage are modeled from contracts until stock and shipment records are imported (CSV first; ERP unknown). Shipments/receipts (vessel, SPSIC number, 60-day ship window, received tonnes, invoice) are a follow-up table.
+- Domestic corn is the majority of SMC's corn but has only sparse public prices (BAI mirror, PSA quarterly farmgate); local basis, quality discounts and harvest-timing behaviour are modeled; the import share is editable.
+- Feed-energy pool rule (ME 0.948/0.974, hurdle 1.5 %), inclusion rates, FCRs and the LP nutrient matrix are generic until B-MEG shares formulation sheets.
+
+## Prices, benchmarks and markets
+- Milling wheat is shown on CBOT ZW with a KE strip and a modeled HRW–SRW basis; KE is not an asset; the real SMMI grist and class mix are unknown. Australian feed wheat has no free price history; contract currency assumed USD with AUD as a driver; no backtested entry windows.
+- Malt has no public benchmark: PBARLUSDM is US No. 2 feed barley (Minneapolis, regime break 2012-06), never a malt price; the cost build-up (barley + malting premium + 1.25–1.3 t/t + margin) and 5–6.5 kg/hL are modeled; "best window" is an empty state.
+- Sugar is SRA-regulated (ICE No. 11 is a world reference only; SRA weekly data has a gap 15-Feb → 4-Oct-2026); the Ginebra exposure is mostly bought-in ethanol with no free series. Milk powder (GDT Insight $999/yr), ASX/Euronext products and IFEU white sugar are explicit empty states.
+- Corn origin mix (BR, AR, MM, VN, US) and the ATIGA corn rate are unverified; SMC's MAV allocation is unknown (5 % in / 15 % out, 35/50 from 2029; MAV 500 kt is a national 2026-only total, the demo horizon is 2027).
+
+## Landed cost and FX
+- Freight to Manila is modeled from the Gulf/PNW → Japan proxy plus a premium (Brazil/Argentina/Australia from Japan/Thailand/Indonesia proxies, low confidence); FOB basis values are modeled placeholders until SMC's CFR quotes; arrastre, discharge rate and demurrage are user inputs; PPA tariffs are sourced but dated.
+- FX: Yahoo PHP=X is unofficial and indicative; BSP is the booking rate (day99 scrape fragile; pesodollar.xlsx parser deferred); the 63.65 budget rate is a modeled 12-month forward-strip average of website quotes; AUD/PHP depends on Yahoo AUDPHP=X; group FX netting against treasury's book is labelled, not modeled.
+- VAT: SBM exemption contested (RMC 55-2014); creditability depends on each BU's output; port charges beyond PPA wharfage/dues are estimates.
+
+## Forecasting and statistics
+- Contract-level history starts 2010-06 (origins from 2018-06, ~8 independent 12-month outcomes); ZM empty until the paid pull; SB from 2018-12 (zero origins at 96 months → empty scorecard); Chronos-2's clean window (after 2025-10-20) is too short to score. Everything below 24 scored origins reads "track record building"; most horizons will read "futures benchmark wins" — that is the point, not a defect.
+- Ratable/time-weighted benchmarks need daily marks from day one of the build; the decision track record is empty on demo day and must say so, never be backdated. PSD publication timestamps are approximated (±3 days) when the calendar lacks the month.
+- Value-trigger percentiles use CPI deflation (lag 15 d); the StoneX 4-year rule is a practitioner convention.
+
+## Risk
+- CFaR95 is a lognormal correlated Monte Carlo with the curve as drift (no jumps, no mean reversion — 2012 drought, 2022 Black Sea); correlations from short Yahoo histories are shrunk toward defaults; option values use realized vol (no listed implied vols); margin stress uses a modeled initial-margin table; earnings-at-risk covers the derivative book's MTM, not reported P&L in full.
+
+## Governance and accounting
+- Demo-grade: the persona is a client-asserted header, nobody is authenticated, maker-checker compares labels, DOA limits are illustrative and SMC's real committee structure is unknown; the audit hash chain makes tampering detectable, not impossible; audit rows survive `clearDemo`. A pilot needs SSO/OIDC, server-side roles, TLS, backups and WORM audit export. Hedge accounting (PFRS 9) is a documentation pack plus an informal 80–125 % dollar-offset alert, not an accounting engine.
+- The SMFB 20 % ceiling is SMFB-only and includes physical forward purchases; corn's 25 % is a flagged proposal.
+
+## Demo and data providers
+- Release timing: November WASDE lands 01:00 PHT Wed 11-Nov (the window check runs on WASDE-676 before that and says so); COT release shifts to Mon 16-Nov; usda.gov needs a browser UA and may 403 intermittently; the NASS calendar URL is dead (hard-coded 2026–27 dates). SMC facts are dated: the 3Q-2026 17-Q (~14-Nov) and officer changes can move figures during interview week.
+- Yahoo is unofficial (last-good snapshot with as-of chip for demo day); NASS requires the "not endorsed" notice; Databento redistribution rules; SRA/PSA terms unread; World Bank/FAO are CC-BY (not ingested in week 1).
+- Paid-data accounting: the ledger counts only Paloma's pulls; if the same key funded CommodityFutures the real remaining quota is lower — read the portal before the ZM pull. OpenRouter spend is shared (chats, reports, page readings ≈ $0.02, window checks ≈ $0.04) under one cap ($10); cached readings are free.
+
+## Platform and runtime
+- Python: statsforecast/mlforecast/LightGBM/MAPIE/Chronos wheels on Python 3.13 Windows are unverified (numba / numpy 2.4 drift); lite mode on the global interpreter is the fallback; `PROC_PYTHON`, never `ML_PYTHON`.
+- Nightly runtime grows (quant:recompute 2–4 min with agri roots, procurement jobs +2–5 min, monthly forecast +3–5 min, ML training +7 min per asset); the decision backtest is never scheduled.
+- Per-module Bonferroni family (fund 6, procurement 4) is enforced in code; the $100 Databento ceiling and the nightly paid-pull gate are enforced in code but the portal balance is the truth.
+- UI edges: two "Overview" labels when both modules are on; the ₱ glyph may fall back outside Geist Mono; CSS hatch patterns may not print with backgrounds off (SVG patterns preferred); the committee report forces light without persisting the theme.
+- CommodityFutures code fixed when porting: full-sample normalisation leak (`standardizeLevels`, `normalizeNassYoY`), WASDE one-report-per-CSV, dead NASS ASB calendar URL, WASDE release-time stamp (T00:00Z).
+- SAP/ERP integration and SMC's identity provider are unknown (CSV import first).

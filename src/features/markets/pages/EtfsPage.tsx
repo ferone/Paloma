@@ -38,6 +38,11 @@ export default function EtfsPage() {
           <div className="flex items-center gap-1.5">
             <span className="num font-medium text-foreground">{r.symbol}</span>
             {r.kind === 'miners' && <Chip tone="neutral">Miners</Chip>}
+            {r.kind === 'futures' && (
+              <Chip tone="neutral" title="Holds a strip of futures contracts, not the physical commodity; tracking vs the front future includes roll yield">
+                Futures-based
+              </Chip>
+            )}
           </div>
           <div className="max-w-52 truncate text-2xs text-muted" title={r.name}>{r.name}</div>
         </div>
@@ -99,9 +104,11 @@ export default function EtfsPage() {
     { key: 'corr', header: 'Corr.', numeric: true, cell: (r) => fmtNum(r.correlation1y, 2), sortValue: (r) => r.correlation1y },
   ]
 
-  const physical = d.rows.filter((r) => r.kind === 'physical')
-  const cheapest = [...physical].filter((r) => r.expenseRatio != null).sort((a, b) => (a.expenseRatio as number) - (b.expenseRatio as number))[0]
-  const deepest = [...physical].filter((r) => r.dollarVolume != null).sort((a, b) => (b.dollarVolume as number) - (a.dollarVolume as number))[0]
+  // The asset's own funds (physical or futures-based); the miners proxy is excluded from the fee/liquidity picks.
+  const funds = d.rows.filter((r) => r.kind !== 'miners')
+  const futuresBacked = funds.some((r) => r.kind === 'futures')
+  const cheapest = [...funds].filter((r) => r.expenseRatio != null).sort((a, b) => (a.expenseRatio as number) - (b.expenseRatio as number))[0]
+  const deepest = [...funds].filter((r) => r.dollarVolume != null).sort((a, b) => (b.dollarVolume as number) - (a.dollarVolume as number))[0]
 
   const pick = (keys: string[]) => columns.filter((c) => keys.includes(c.key))
   const marketCols = pick(['symbol', 'price', 'chg', 'dvol', 'aum', 'er', 'nav', 'prem'])
@@ -110,7 +117,12 @@ export default function EtfsPage() {
   return (
     <div className="space-y-4">
       <div className="grid items-start gap-4 2xl:grid-cols-2">
-        <Panel density="dense" title={`${spec.label} ETFs · price, liquidity, premium`} eyebrow={spec.miners ? 'Physically backed funds + miners' : 'Physically backed funds'} provenance={d.provenance}>
+        <Panel
+          density="dense"
+          title={`${spec.label} ETFs · price, liquidity, premium`}
+          eyebrow={futuresBacked ? 'Futures-based funds' : spec.miners ? 'Physically backed funds + miners' : 'Physically backed funds'}
+          provenance={d.provenance}
+        >
           <DataTable columns={marketCols} rows={d.rows} rowKey={(r) => r.symbol} dense initialSort={{ key: 'dvol', dir: 'desc' }} caption="ETF price, liquidity and premium" />
           <p className="mt-3 text-xs text-muted">
             {deepest && (

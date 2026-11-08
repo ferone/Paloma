@@ -1,7 +1,8 @@
 import { useMemo } from 'react'
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { OHLCV } from '@shared/markets'
-import { ASSETS, UNIVERSE, type AssetId } from '@shared/universe'
+import { UNIVERSE, type AssetId } from '@shared/universe'
+import { FUND_ASSETS } from '@shared/modules'
 import { ErrorNote, Panel, PanelSkeleton } from '../../../ui'
 import { fmtNum } from '../../../design/format'
 import { CHART_INITIAL_SIZE } from '../../../design/tokens'
@@ -10,10 +11,13 @@ import { useChartTheme } from '../../markets/charts/chartTheme'
 import { dateTick, rechartsStyle } from '../../markets/charts/recharts'
 
 const FROM = '2010-06-01'
+/** The fund's assets: what this long-run panel compares the fund against. */
+const ASSETS = FUND_ASSETS
 
-/** Each asset's long-history reference: its benchmark ETF, or the spot for assets whose ETFs are recent (bitcoin). */
+/** Each asset's long-history reference: its benchmark ETF, or the spot for assets whose ETFs are recent (bitcoin) or absent. */
 function referenceSymbol(a: AssetId): string {
-  return UNIVERSE[a].assetClass === 'crypto' ? (UNIVERSE[a].displaySpot ?? UNIVERSE[a].benchmarkEtf) : UNIVERSE[a].benchmarkEtf
+  const u = UNIVERSE[a]
+  return u.assetClass === 'crypto' ? (u.displaySpot ?? u.benchmarkEtf ?? u.spot) : (u.benchmarkEtf ?? u.spot)
 }
 
 type Row = { date: string } & Record<string, number | string>

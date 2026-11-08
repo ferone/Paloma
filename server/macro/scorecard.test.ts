@@ -149,6 +149,31 @@ describe('class driver sets', () => {
     expect(vix.evaluate(snap('VIXCLS', { latest: 30 }), 'silver').reason).toContain('high-beta crypto')
   })
 
+  it('declares the grain and soft sets as data: dollar, WTI (energy pull), real yield, risk; sugar adds the real', () => {
+    expect(driverSetFor('corn')).toBe(DRIVER_SETS.grain)
+    expect(driverSetFor('sugar')).toBe(DRIVER_SETS.soft)
+    expect(driverSetFor('barley')).toBe(DRIVER_SETS.grain)
+    expect(ids(DRIVER_SETS.grain.drivers)).toEqual(['DTWEXBGS', 'DCOILWTICO', 'DFII10', 'VIXCLS', 'BAMLH0A0HYM2'])
+    expect(ids(DRIVER_SETS.soft.drivers)).toEqual(['DTWEXBGS', 'DCOILWTICO', 'DEXBZUS', 'DFII10', 'VIXCLS'])
+    // Corn is the denominator of wheat/corn and soymeal/corn (same class), so it gets both ratio rules; sugar has no pair.
+    expect(ids(driversFor('corn'))).toEqual([...ids(DRIVER_SETS.grain.drivers), 'WCR', 'MCR'])
+    expect(ids(driversFor('sugar'))).toEqual(ids(DRIVER_SETS.soft.drivers))
+    expect(ids(buildScorecard('corn', map(), null)).at(-1)).toBe('COT_MM')
+    // Barley has no CFTC market: no positioning row.
+    expect(ids(buildScorecard('barley', map(), null))).not.toContain('COT_MM')
+  })
+
+  it('evaluates the energy and Brazilian-real rules', () => {
+    const wti = DRIVER_SETS.grain.drivers.find((d) => d.id === 'DCOILWTICO')!
+    expect(wti.evaluate(snap('DCOILWTICO', { changeKind: 'pct', change3m: 0.12 }), 'corn').stance).toBe('tailwind')
+    expect(wti.evaluate(snap('DCOILWTICO', { changeKind: 'pct', change3m: -0.15 }), 'corn').stance).toBe('headwind')
+    expect(wti.evaluate(snap('DCOILWTICO', { changeKind: 'pct', change3m: 0.02 }), 'corn').stance).toBe('neutral')
+    const brl = DRIVER_SETS.soft.drivers.find((d) => d.id === 'DEXBZUS')!
+    // A weaker real (more BRL per USD) makes Brazilian sugar exports cheaper: a price headwind.
+    expect(brl.evaluate(snap('DEXBZUS', { changeKind: 'pct', change3m: 0.05 }), 'sugar').stance).toBe('headwind')
+    expect(brl.evaluate(snap('DEXBZUS', { changeKind: 'pct', change3m: -0.04 }), 'sugar').stance).toBe('tailwind')
+  })
+
   it('assigns risk roles: gold is the haven, everything else cyclical', () => {
     expect(riskRole('gold')).toBe('haven')
     expect(riskRole('silver')).toBe('cyclical')

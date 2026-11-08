@@ -28,6 +28,21 @@ export function fmtUsdSigned(n: number | null | undefined, digits = 2): string {
   return `${n > 0 ? '+' : n < 0 ? MINUS : ''}${fmtUsd(Math.abs(n), digits)}`
 }
 
+/**
+ * A price in an asset's own quote unit: dollars for "$/oz"-style units, a cents
+ * suffix for "¢/bu" / "¢/lb" (CBOT grains and ICE sugar are quoted in cents).
+ * fmtQuote(455.75, '¢/bu') → "455.75¢"; fmtQuote(302.4, '$/st', 1) → "$302.4".
+ */
+export function fmtQuote(n: number | null | undefined, unitLabel: string, digits = 2): string {
+  if (!ok(n)) return DASH
+  return unitLabel.startsWith('¢') ? `${fmtNum(n, digits)}¢` : fmtUsd(n, digits)
+}
+
+export function fmtQuoteSigned(n: number | null | undefined, unitLabel: string, digits = 2): string {
+  if (!ok(n)) return DASH
+  return unitLabel.startsWith('¢') ? `${fmtSigned(n, digits)}¢` : fmtUsdSigned(n, digits)
+}
+
 /** Compact currency: $1.2K, $48.6M, $1.1B. */
 export function fmtUsdCompact(n: number | null | undefined): string {
   if (!ok(n)) return DASH

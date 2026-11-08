@@ -11,6 +11,7 @@ import {
   toTroyOz,
 } from './portfolio.js'
 import { ASSETS, UNIVERSE, type PhysicalSpec } from './universe.js'
+import { FUND_ASSETS } from './modules.js'
 
 const BULLION: PhysicalSpec = { unit: 'oz', kind: 'bullion', instrumentId: 'XAU-PHYS' }
 // Not in the universe yet: a custody balance counted in BTC.
@@ -54,14 +55,16 @@ describe('physical units', () => {
 })
 
 describe('benchmarks from the universe', () => {
-  it('lists each benchmark ETF and reference series, then the blend', () => {
+  it('lists each fund asset benchmark ETF and reference series, then the blend', () => {
     const ids = BENCHMARKS.map((b) => b.id)
-    for (const a of ASSETS) {
-      expect(ids).toContain(UNIVERSE[a].benchmarkEtf)
+    for (const a of FUND_ASSETS) {
+      if (UNIVERSE[a].benchmarkEtf) expect(ids).toContain(UNIVERSE[a].benchmarkEtf)
       expect(ids).toContain(UNIVERSE[a].spot)
     }
+    // Procurement assets never appear as fund benchmarks.
+    expect(ids).not.toContain(UNIVERSE.corn.spot)
     expect(ids.at(-1)).toBe('blend')
-    expect(DEFAULT_BENCHMARK).toBe(UNIVERSE[ASSETS[0]].benchmarkEtf)
+    expect(DEFAULT_BENCHMARK).toBe(UNIVERSE.gold.benchmarkEtf)
   })
 
   it('keeps the default blend at the precious sleeve (70/30 gold/silver ETFs)', () => {

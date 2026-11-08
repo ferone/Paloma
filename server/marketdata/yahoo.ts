@@ -1,4 +1,4 @@
-import { ASSETS, MACRO_SYMBOLS, UNIVERSE, yahooContractSymbol, type AssetSpec, type FuturesProduct } from '../../shared/universe.js'
+import { ASSETS, EXTRA_HISTORY_SYMBOLS, MACRO_SYMBOLS, UNIVERSE, yahooContractSymbol, type AssetSpec, type FuturesProduct } from '../../shared/universe.js'
 import { upsertDailyBars, type DailyBar } from '../db/repo.js'
 import { upsertContracts, type ContractBar } from '../db/shared-repo.js'
 import { getHistorical } from '../services/yahoo-finance.service.js'
@@ -22,14 +22,15 @@ export interface YahooBar {
 
 /**
  * Every Yahoo symbol the platform keeps daily history for, derived from the
- * universe: continuous futures, the reference spot series, the optional 24/7
- * display quote, ETFs and miners of every asset, then the macro references.
+ * universe: continuous futures, the reference spot series (unless it is a FRED
+ * cash series), the optional 24/7 display quote, ETFs and miners of every asset,
+ * then the macro references and the history-only extras (KE=F, ZS=F, AUDPHP=X…).
  */
 export function yahooHistorySymbols(specs: readonly AssetSpec[] = ASSETS.map((a) => UNIVERSE[a])): string[] {
   const s = new Set<string>()
   for (const u of specs) {
     for (const f of u.futures) s.add(f.yahoo)
-    s.add(u.spot)
+    if ((u.spotSource ?? 'yahoo') === 'yahoo') s.add(u.spot)
     if (u.displaySpot) s.add(u.displaySpot)
     // Cash-and-carry basis inputs (spot series + cash benchmark) feed the quant engine.
     if (u.basis) {
@@ -41,6 +42,7 @@ export function yahooHistorySymbols(specs: readonly AssetSpec[] = ASSETS.map((a)
   }
   Object.values(MACRO_SYMBOLS).forEach((x) => s.add(x))
   s.add('^IRX')
+  EXTRA_HISTORY_SYMBOLS.forEach((x) => s.add(x))
   return [...s]
 }
 
@@ -74,7 +76,7 @@ export function cleanYahooBars(quotes: YahooBar[]): YahooBar[] {
 
 const pos = (n: number) => (Number.isFinite(n) && n > 0 ? n : null)
 
-/** Listed contract months to mirror from Yahoo: active months from this month over the next `months`. */
+/** Listed contract months to mirror from Yahoo: active months from this month over the next `months` (products with `yahooMonths: false` are skipped). */
 export function listedContractMonths(
   today: string,
   months = 24,
@@ -84,6 +86,7 @@ export function listedContractMonths(
   const y0 = Number(today.slice(0, 4))
   const m0 = Number(today.slice(5, 7))
   for (const f of products) {
+    if (f.yahooMonths === false) continue
     for (let k = 0; k <= months; k++) {
       const idx = y0 * 12 + (m0 - 1) + k
       const year = Math.floor(idx / 12)

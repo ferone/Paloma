@@ -6,7 +6,7 @@ import { useModules } from '../store/modules-context'
 import { useSettings } from '../store/settings-context'
 import { ASSET_COLOR } from '../design/tokens'
 
-const CLASS_ORDER: AssetClass[] = ['precious', 'industrial', 'crypto']
+const CLASS_ORDER: AssetClass[] = ['precious', 'industrial', 'crypto', 'grain', 'soft']
 
 /**
  * Global "asset in focus" control over the assets of the enabled modules. A menu

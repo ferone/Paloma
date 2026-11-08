@@ -9,7 +9,7 @@ import { listedContractMonths, yahooHistorySymbols } from './yahoo.js'
 // (Databento roots, Yahoo history symbols, listed contract months, COT markets)
 // must come from the universe, with the exchange-specific Yahoo suffix.
 
-const SUFFIX = { COMEX: '.CMX', NYMEX: '.NYM', CME: '.CME' } as const
+const SUFFIX = { COMEX: '.CMX', NYMEX: '.NYM', CME: '.CME', CBOT: '.CBT', ICE: '.NYB' } as const
 
 const btc: AssetSpec = {
   id: 'gold', // any id: only the instrument fields are read
@@ -24,7 +24,7 @@ const btc: AssetSpec = {
   displayDecimals: 0,
   session: '24x7',
   futures: [
-    { root: 'BTC', name: 'CME Bitcoin', exchange: 'CME', yahoo: 'BTC=F', contractSize: 5, pointValue: 5, tickSize: 5, activeMonths: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], cashSettled: true },
+    { root: 'BTC', name: 'CME Bitcoin', exchange: 'CME', dataset: 'GLBX.MDP3', yahoo: 'BTC=F', contractSize: 5, pointValue: 5, tickSize: 5, activeMonths: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], cashSettled: true },
   ],
   etfs: ['IBIT', 'FBTC'],
   benchmarkEtf: 'IBIT',
@@ -57,13 +57,21 @@ describe('Yahoo history symbols', () => {
     const s = yahooHistorySymbols()
     for (const a of ASSETS) {
       const u = UNIVERSE[a]
-      expect(s).toContain(u.spot)
+      // A FRED cash series (barley) is never asked of Yahoo.
+      if ((u.spotSource ?? 'yahoo') === 'yahoo') expect(s).toContain(u.spot)
+      else expect(s).not.toContain(u.spot)
       if (u.displaySpot) expect(s).toContain(u.displaySpot)
       for (const f of u.futures) expect(s).toContain(f.yahoo)
       for (const e of u.etfs) expect(s).toContain(e)
       if (u.miners) expect(s).toContain(u.miners)
     }
     expect(new Set(s).size).toBe(s.length)
+  })
+
+  it('carry the agri fronts, the peso, and the history-only extras', () => {
+    const s = yahooHistorySymbols()
+    for (const x of ['ZC=F', 'ZW=F', 'ZM=F', 'SB=F', 'PHP=X', 'KE=F', 'ZS=F', 'AUDPHP=X']) expect(s).toContain(x)
+    expect(s).not.toContain('PBARLUSDM')
   })
 
   it('keep the gold/silver symbol order stable', () => {
@@ -87,6 +95,13 @@ describe('listed contract months', () => {
       expect(yahooContractSymbol(c.root, c.month, c.year)).toBe(expected)
     }
     expect(yahooContractSymbol('GC', 12, 2026)).toBe('GCZ26.CMX')
+  })
+
+  it('mirrors CBOT months but no ICE months by default (yahooMonths false)', () => {
+    const listed = listedContractMonths('2026-10-01', 12)
+    expect(listed).toContainEqual({ root: 'ZC', month: 12, year: 2026 })
+    expect(listed).toContainEqual({ root: 'ZM', month: 1, year: 2027 })
+    expect(listed.some((c) => c.root === 'SB')).toBe(false)
   })
 
   it('lists every month of a monthly product (e.g. CME bitcoin)', () => {

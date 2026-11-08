@@ -61,8 +61,8 @@ function priceLabel(type: TxnType, inst?: Instrument): string {
   return 'Price'
 }
 
-/** First tradable ETF of the first asset: the default instrument for a new buy. */
-const DEFAULT_SECURITY = UNIVERSE[ASSETS[0]].benchmarkEtf
+/** First tradable ETF of the first asset (its reference series when none is listed): the default instrument for a new buy. */
+const DEFAULT_SECURITY = UNIVERSE[ASSETS[0]].benchmarkEtf ?? UNIVERSE[ASSETS[0]].spot
 
 export function TransactionForm({ initial, accounts, instruments, defaultType = 'buy', onDone }: Props) {
   const today = new Date().toISOString().slice(0, 10)

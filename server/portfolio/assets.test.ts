@@ -26,7 +26,7 @@ const BTC_SPEC: AssetSpec = {
   displayDecimals: 0,
   session: '24x7',
   futures: [
-    { root: 'BTC', name: 'CME Bitcoin', exchange: 'CME', yahoo: 'BTC=F', contractSize: 5, pointValue: 5, tickSize: 5, activeMonths: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], cashSettled: true },
+    { root: 'BTC', name: 'CME Bitcoin', exchange: 'CME', dataset: 'GLBX.MDP3', yahoo: 'BTC=F', contractSize: 5, pointValue: 5, tickSize: 5, activeMonths: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], cashSettled: true },
   ],
   etfs: ['IBIT'],
   benchmarkEtf: 'IBIT',

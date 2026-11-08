@@ -186,14 +186,17 @@ export function combineSeries(legs: { weight: number; series: SeriesPoint[] }[])
   return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }
 
-/** Quotient series a/b on common dates (the gold/silver ratio). PURE. */
-export function ratioSeries(num: SeriesPoint[], den: SeriesPoint[]): SeriesPoint[] {
+/**
+ * Quotient series (numScale·a)/(denScale·b) on common dates (the gold/silver
+ * ratio; soybean meal / corn with tonne factors as scales). PURE.
+ */
+export function ratioSeries(num: SeriesPoint[], den: SeriesPoint[], numScale = 1, denScale = 1): SeriesPoint[] {
   const d = new Map(den.map((p) => [p.date, p]));
   const out: SeriesPoint[] = [];
   for (const p of num) {
     const q = d.get(p.date);
     if (!q || !(q.value > 0)) continue;
-    out.push({ date: p.date, value: Number((p.value / q.value).toFixed(6)), volume: (p.volume ?? 0) + (q.volume ?? 0) });
+    out.push({ date: p.date, value: Number(((numScale * p.value) / (denScale * q.value)).toFixed(6)), volume: (p.volume ?? 0) + (q.volume ?? 0) });
   }
   return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }

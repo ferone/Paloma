@@ -1,15 +1,24 @@
 import { ASSET_CLASS_LABEL, UNIVERSE, type AssetId } from '../../shared/universe.js'
+import { moduleOfAsset, type ModuleId } from '../../shared/modules.js'
 import type { ReportKind } from '../../shared/ai.js'
 import type { ChatMessage } from './openrouter.js'
 import { assetLine, type ContextBlock } from './context.js'
 
 // Prompts for each report kind. The system prompt carries the sourcing rules;
 // the user prompt carries the live context blocks and the exact JSON shape.
+// The first sentence follows the asset's MODULE: the fund's analyst reasons as an
+// investor, the procurement module's as a buyer thinking in landed cost per tonne.
 
-export function systemPrompt(online: boolean): string {
+const ROLE_LINE: Record<ModuleId, string> = {
+  fund: 'You are the senior real-assets analyst of a fund that invests in real assets (precious and industrial metals, digital assets) through ETFs, listed futures, allocated bullion and custody holdings.',
+  procurement:
+    'You are the senior commodity procurement analyst of a food and beverage manufacturer in the Philippines that buys corn, wheat, soybean meal, sugar and barley malt; think in landed cost per tonne in USD and PHP, in coverage against requirements and in the timing of purchases and hedges, not in trading returns.',
+}
+
+export function systemPrompt(online: boolean, module: ModuleId = 'fund'): string {
   return [
-    'You are the senior real-assets analyst of a fund that invests in real assets (precious and industrial metals, digital assets) through ETFs, listed futures, allocated bullion and custody holdings.',
-    'Each task names one asset and its asset class. Reason with the drivers of THAT class (e.g. real yields and the dollar for precious metals, industrial activity for industrial metals, liquidity and risk appetite for digital assets); do not transfer one asset\'s narrative to another.',
+    ROLE_LINE[module],
+    'Each task names one asset and its asset class. Reason with the drivers of THAT class (e.g. real yields and the dollar for precious metals, industrial activity for industrial metals, liquidity and risk appetite for digital assets, crop balances, energy and the dollar for grains and softs); do not transfer one asset\'s narrative to another.',
     'Voice: sober, quantitative, precise. Say what is known, what is modeled and what is uncertain. No hype, no promises, no investment advice disclaimers beyond one short caveat where genuinely needed.',
     'SOURCING RULES (mandatory):',
     '1. Every factual claim about the world (a number, a date, a policy decision, a report, a flow) must cite a URL in its "sources" array.',
@@ -64,7 +73,7 @@ export function buildMessages(opts: { kind: ReportKind; metal: AssetId; online: 
     .filter(Boolean)
     .join('\n\n')
   return [
-    { role: 'system', content: systemPrompt(opts.online) },
+    { role: 'system', content: systemPrompt(opts.online, moduleOfAsset(opts.metal)) },
     { role: 'user', content: user },
   ]
 }

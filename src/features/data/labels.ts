@@ -2,7 +2,7 @@
 import { DATABENTO_ROOTS } from '@shared/marketdata'
 
 export const DATASET_LABEL: Record<string, { label: string; detail: string }> = {
-  prices_daily: { label: 'Daily prices', detail: 'Futures fronts, ETFs, miners, macro references; Databento continuous front months' },
+  prices_daily: { label: 'Daily prices', detail: 'Futures fronts, ETFs, miners, macro references; Databento continuous front months; FRED cash series (barley)' },
   contracts: { label: 'Futures contracts', detail: `${DATABENTO_ROOTS.join(' · ')} contract months with last-trade and first-notice dates` },
   contract_bars: { label: 'Contract bars', detail: 'Daily OHLCV per contract month; open interest only from when the daily job began collecting it' },
   macro_series: { label: 'Macro series', detail: 'FRED and derived series (real yields, dollar, ratios)' },
@@ -23,7 +23,7 @@ export function datasetLabel(name: string): string {
 
 export const SOURCE_LABEL: Record<string, string> = {
   yahoo: 'Yahoo Finance',
-  databento: 'Databento GLBX.MDP3',
+  databento: 'Databento (GLBX.MDP3 · IFUS.IMPACT)',
   fred: 'FRED',
   cftc: 'CFTC',
   derived: 'Derived',

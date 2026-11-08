@@ -34,6 +34,8 @@ export const THRESHOLDS = {
   indproHigh: 2,
   indproLow: 0,
   qqq3mPct: 0.05,
+  wti3mPct: 0.1,
+  brl3mPct: 0.03,
 } as const
 
 const T = THRESHOLDS
@@ -312,10 +314,75 @@ const CRYPTO: DriverSet = {
   positioning: true,
 }
 
+/** WTI crude: energy demand for grains (ethanol, biodiesel) and sugar (Brazilian mills' ethanol parity), plus farm input costs. */
+const wti = (why: string): DriverRule => ({
+  id: 'DCOILWTICO',
+  seriesId: 'DCOILWTICO',
+  label: 'WTI crude oil',
+  rule: () => `3m change ≥ +${T.wti3mPct * 100}% → tailwind (${why}); ≤ −${T.wti3mPct * 100}% → headwind`,
+  evaluate: (s) => {
+    const c = s.change3m
+    if (c == null) return noData
+    if (c >= T.wti3mPct) return { stance: 'tailwind', reason: `WTI ${pc(c)} over 3m: energy pulling on crop demand` }
+    if (c <= -T.wti3mPct) return { stance: 'headwind', reason: `WTI ${pc(c)} over 3m: cheaper energy, less biofuel pull` }
+    return { stance: 'neutral', reason: `WTI ${pc(c)} over 3m: within ±${T.wti3mPct * 100}%` }
+  },
+})
+
+/** Brazilian real (BRL per USD): a weaker real lifts exporters' local-currency receipts, so Brazil sells more sugar and grain. */
+const brl: DriverRule = {
+  id: 'DEXBZUS',
+  seriesId: 'DEXBZUS',
+  label: 'Brazilian real (BRL per USD)',
+  rule: () => `3m change ≥ +${T.brl3mPct * 100}% (real weakening) → headwind (Brazil exports more); ≤ −${T.brl3mPct * 100}% → tailwind`,
+  evaluate: (s) => {
+    const c = s.change3m
+    if (c == null) return noData
+    if (c >= T.brl3mPct) return { stance: 'headwind', reason: `Real ${pc(c)} per USD over 3m: weaker real, Brazilian exporters sell more` }
+    if (c <= -T.brl3mPct) return { stance: 'tailwind', reason: `Real ${pc(c)} per USD over 3m: stronger real, Brazilian exports less attractive` }
+    return { stance: 'neutral', reason: `Real ${pc(c)} per USD over 3m: within ±${T.brl3mPct * 100}%` }
+  },
+}
+
+// Stances are read for the PRICE of the commodity ("tailwind" = supportive for a
+// higher price). The procurement module relabels them for a buyer, for whom a
+// price tailwind is a cost headwind.
+const GRAIN: DriverSet = {
+  drivers: [
+    broadDollar('US grain export competitiveness'),
+    wti('ethanol and biodiesel demand, input costs'),
+    { ...realYield, rule: () => `3m change ≤ −${T.realYield3mPp}pp → tailwind (cheaper to carry inventory); ≥ +${T.realYield3mPp}pp → headwind` },
+    vix(
+      (a) => `${UNIVERSE[a].label.toLowerCase()} trades with broad risk appetite`,
+      (a) => `risk-off weighs on ${UNIVERSE[a].label.toLowerCase()} alongside other commodities`,
+    ),
+    hySpread,
+  ],
+  pairDrivers: denominatorPairDrivers,
+  positioning: true,
+}
+
+const SOFT: DriverSet = {
+  drivers: [
+    broadDollar('sugar priced in USD'),
+    wti('ethanol parity for Brazilian mills'),
+    brl,
+    { ...realYield, rule: () => `3m change ≤ −${T.realYield3mPp}pp → tailwind (cheaper to carry inventory); ≥ +${T.realYield3mPp}pp → headwind` },
+    vix(
+      (a) => `${UNIVERSE[a].label.toLowerCase()} trades with broad risk appetite`,
+      (a) => `risk-off weighs on ${UNIVERSE[a].label.toLowerCase()} alongside other commodities`,
+    ),
+  ],
+  pairDrivers: denominatorPairDrivers,
+  positioning: true,
+}
+
 export const DRIVER_SETS: Record<AssetClass, DriverSet> = {
   precious: PRECIOUS,
   industrial: INDUSTRIAL,
   crypto: CRYPTO,
+  grain: GRAIN,
+  soft: SOFT,
 }
 
 /** The driver set that applies to an asset (by its class). */

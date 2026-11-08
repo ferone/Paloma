@@ -92,7 +92,7 @@ export function ImportWizard({ accounts, onClose }: { accounts: Account[]; onClo
                 setCsv(e.target.value)
                 setFilename(null)
               }}
-              placeholder={`trade_date,type,instrument,account,quantity,price,fees,notes\n2026-01-05,buy,${UNIVERSE[ASSETS[0]].benchmarkEtf},Prime Broker,100,245.10,1.00,`}
+              placeholder={`trade_date,type,instrument,account,quantity,price,fees,notes\n2026-01-05,buy,${UNIVERSE[ASSETS[0]].benchmarkEtf ?? UNIVERSE[ASSETS[0]].spot},Prime Broker,100,245.10,1.00,`}
             />
           </Field>
           <Field label="Default account" hint="Used for rows without an account column value.">

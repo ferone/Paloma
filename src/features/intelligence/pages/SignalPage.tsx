@@ -1,6 +1,8 @@
-import { ASSETS } from '@shared/universe'
+import { UNIVERSE } from '@shared/universe'
+import { ML_ASSETS } from '@shared/ml'
+import { useModules } from '../../../store/modules-context'
 import { useSettings } from '../../../store/settings-context'
-import { ErrorNote, Explainer, Panel, PanelSkeleton } from '../../../ui'
+import { EmptyState, ErrorNote, Explainer, Panel, PanelSkeleton } from '../../../ui'
 import { useMlPredictions } from '../api'
 import { JobControls } from '../components/JobControls'
 import { OosPanel } from '../components/OosPanel'
@@ -10,13 +12,24 @@ import { mlSignalSummary } from '../../assistant/summaries'
 
 export default function SignalPage() {
   const { asset } = useSettings()
+  const { assets } = useModules()
   const preds = useMlPredictions()
   useAssistantContext(() => mlSignalSummary(preds.data, asset), [preds.data, asset])
-  // Selected asset first; every asset is shown so they can be compared.
-  const order = [asset, ...ASSETS.filter((m) => m !== asset)]
+  // Modelled assets of the enabled modules, the selected one first, so they can be compared.
+  const modelled = ML_ASSETS.filter((m) => assets.includes(m))
+  const order = modelled.includes(asset) ? [asset, ...modelled.filter((m) => m !== asset)] : modelled
+  const cashOnly = !ML_ASSETS.includes(asset)
 
   return (
     <div className="space-y-6">
+      {cashOnly && (
+        <Panel>
+          <EmptyState compact title={`No model for ${UNIVERSE[asset].label.toLowerCase()}`}>
+            It has no daily price series — only a monthly cash price (IMF via FRED) — so the 20-day direction model cannot be trained. The modelled
+            assets are shown below.
+          </EmptyState>
+        </Panel>
+      )}
       {preds.isLoading ? (
         <Panel><PanelSkeleton rows={6} /></Panel>
       ) : preds.error ? (
@@ -29,7 +42,7 @@ export default function SignalPage() {
         </div>
       )}
 
-      <OosPanel asset={asset} />
+      {!cashOnly && <OosPanel asset={asset} />}
 
       <Panel title="Model jobs" density="dense">
         <JobControls />
@@ -51,7 +64,9 @@ export default function SignalPage() {
         </p>
         <p>
           The model is <strong>validated</strong> by retraining it each year on past data only, testing it on the following year, and
-          checking that its edge beats label-shuffled models. Until it passes, the number is shown muted and must not drive decisions.
+          checking that its edge beats label-shuffled models. Until it passes, the number is shown muted and must not drive decisions. The
+          permutation threshold is Bonferroni-corrected within each module&rsquo;s family of markets (the fund&rsquo;s six, the procurement
+          module&rsquo;s four), never across modules.
         </p>
       </Explainer>
     </div>

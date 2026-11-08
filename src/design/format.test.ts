@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { fmtNum, fmtPct, fmtPctSigned, fmtRatio, fmtUsd, fmtUsdCompact, fmtUsdSigned, fmtDate, fmtAge } from './format'
+import { fmtNum, fmtPct, fmtPctSigned, fmtQuote, fmtQuoteSigned, fmtRatio, fmtUsd, fmtUsdCompact, fmtUsdSigned, fmtDate, fmtAge } from './format'
 
 describe('format', () => {
+  it('formats a quote in the asset unit: dollars, or a cents suffix for ¢-quoted contracts', () => {
+    expect(fmtQuote(455.75, '¢/bu')).toBe('455.75¢')
+    expect(fmtQuote(302.4, '$/st', 1)).toBe('$302.4')
+    expect(fmtQuote(4000, '$/oz')).toBe('$4,000.00')
+    expect(fmtQuote(null, '¢/bu')).toBe('—')
+    expect(fmtQuoteSigned(-3.25, '¢/bu')).toBe('−3.25¢')
+    expect(fmtQuoteSigned(12, '$/oz')).toBe('+$12.00')
+  })
+
   it('renders an em dash for missing or non-finite values', () => {
     for (const f of [fmtNum, fmtPct, fmtUsd, fmtUsdCompact]) {
       expect(f(null)).toBe('—')

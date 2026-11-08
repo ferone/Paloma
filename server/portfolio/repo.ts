@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { getDb } from '../db/client.js'
 import { getSetting, setSetting } from '../db/repo.js'
 import { UNIVERSE, type AssetId, type AssetSpec } from '../../shared/universe.js'
+import { FUND_ASSETS } from '../../shared/modules.js'
 import {
   DEFAULT_PORTFOLIO_SETTINGS,
   physicalQuantity,
@@ -30,13 +31,18 @@ const SETTINGS_KEY = 'portfolio.settings'
 // Instruments (seeded from the universe)
 // --------------------------------------------------------------------------
 
+/** The fund module's assets only: procurement assets are never portfolio instruments. */
+function fundUniverse(): Partial<Record<AssetId, AssetSpec>> {
+  return Object.fromEntries(FUND_ASSETS.map((a) => [a, UNIVERSE[a]])) as Partial<Record<AssetId, AssetSpec>>
+}
+
 /**
- * Every instrument the fund can trade, derived from the universe: the asset's
- * ETFs, its miners proxy (optional), its futures (with `pointValue` and
+ * Every instrument the fund can trade, derived from the fund's universe: the
+ * asset's ETFs, its miners proxy (optional), its futures (with `pointValue` and
  * `contractSize`) and, only when `spec.physical` is set, its physical holding.
  * The universe is a parameter so tests can seed assets outside it.
  */
-export function universeInstruments(universe: Partial<Record<AssetId, AssetSpec>> = UNIVERSE): Instrument[] {
+export function universeInstruments(universe: Partial<Record<AssetId, AssetSpec>> = fundUniverse()): Instrument[] {
   const out: Instrument[] = [{ id: 'USD', name: 'US dollar cash', kind: 'cash', asset: null, priceSymbol: null, pointValue: null, contractSize: null }]
   for (const spec of Object.values(universe) as AssetSpec[]) {
     const a = spec.id

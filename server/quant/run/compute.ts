@@ -76,7 +76,7 @@ export interface QuantResult {
   mlCounted: number;
 }
 
-export const QUANT_SOURCE = "Databento GLBX.MDP3 · COMEX daily settlements";
+export const QUANT_SOURCE = "Databento (GLBX.MDP3 · IFUS.IMPACT) · exchange daily settlements";
 const MODES: QuantMode[] = ["conservative", "aggressive"];
 
 export function engineInfo(): EngineInfo {
@@ -169,9 +169,10 @@ export function computeQuant(input: MarketInput): QuantResult {
   for (const inst of REGISTRY) {
     const legs = inst.legs.map((l) => legSeries(l.symbol));
     if (legs.some((l) => !l || l.length === 0)) continue;
+    // Ratio legs carry the pair's per-leg scale as weights (tonne factors for USD/t pairs, else 1).
     const series =
       inst.kind === "ratio"
-        ? ratioSeries(legs[0]!, legs[1]!)
+        ? ratioSeries(legs[0]!, legs[1]!, Math.abs(inst.legs[0].weight), Math.abs(inst.legs[1].weight))
         : combineSeries(inst.legs.map((l, i) => ({ weight: l.weight, series: legs[i]! })));
     seriesById.set(inst.id, series);
     const a = analyzeContinuous(inst, series, ctx, MIRROR_ROOTS.has(inst.product));

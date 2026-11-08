@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { UNIVERSE, type AssetId } from '../../shared/universe.js'
-import { ML_ASSETS, ML_TEST_COUNT, type MlPrediction } from '../../shared/ml.js'
+import { ML_ASSETS, mlTestCount, type MlPrediction } from '../../shared/ml.js'
 import { enabledModules } from '../lib/modules.js'
 import { moduleOfAsset } from '../../shared/modules.js'
 import { exportFeatures, mlDataDir, refreshYahooInputs } from './data.js'
@@ -40,9 +40,10 @@ export async function trainMetal(metal: AssetId, ctx: Ctx, opts: { refresh?: boo
   ctx.log(`${metal}: ${exp.rows} feature rows ${exp.dataFrom} → ${exp.dataThrough}; ML device ${device}`)
   const runId = createRun(metal)
   try {
-    // --n-tests: every universe market is trained and gated, so the gate applies a Bonferroni correction over all of them.
+    // --n-tests: every market of the asset's MODULE is trained and gated, so the gate applies a
+    // Bonferroni correction over that family (fund 6, procurement 4), never across modules.
     const path = await runPipeline(
-      ['train', '--metal', metal, '--data-dir', mlDataDir(), '--n-tests', String(ML_TEST_COUNT)],
+      ['train', '--metal', metal, '--data-dir', mlDataDir(), '--n-tests', String(mlTestCount(moduleOfAsset(metal)))],
       (f, msg) => ctx.progress(0.05 + 0.93 * f, `${UNIVERSE[metal].label}: ${msg}`),
       { device },
     )

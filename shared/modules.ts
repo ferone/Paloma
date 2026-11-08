@@ -34,8 +34,7 @@ export const MODULES: Record<ModuleId, ModuleSpec> = {
     label: 'Commodity Procurement',
     description: 'Corn, wheat, soybean meal, sugar and barley malt bought for a food and beverage group; coverage, landed cost, outlook and governance.',
     navGroups: ['Procurement'],
-    // Grains and softs join the universe with the agri assets (Stage 1, universe extension).
-    assetClasses: [],
+    assetClasses: ['grain', 'soft'],
   },
 }
 

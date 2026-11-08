@@ -28,6 +28,16 @@ describe("SPECS — generated from the universe", () => {
     expect(SPECS.SIL.pointValue).toBe(1000);
   });
 
+  it("agri products: cents-quoted grains and sugar carry pointValue = size/100, soybean meal is $/short ton", () => {
+    expect(SPECS.ZC).toMatchObject({ exchange: "CBOT", contractSize: "5,000 bu", priceUnit: "¢/bu", tickSize: 0.25, tickValue: 12.5, pointValue: 50, monthCodes: "H K N U Z" });
+    expect(SPECS.ZW).toMatchObject({ contractSize: "5,000 bu", tickValue: 12.5, pointValue: 50 });
+    expect(SPECS.ZM).toMatchObject({ contractSize: "100 short tons", priceUnit: "$/st", tickSize: 0.1, tickValue: 10, pointValue: 100 });
+    expect(SPECS.SB).toMatchObject({ exchange: "ICE", contractSize: "112,000 lb", priceUnit: "¢/lb", tickSize: 0.01, tickValue: 11.2, pointValue: 1120, monthCodes: "H K N V" });
+    expect(SPECS.ZC.tradingHours).toContain("CBOT");
+    expect(SPECS.SB.tradingHours).toContain("ICE Futures US");
+    expect(SPECS.SB.settlement).toBe("Physical delivery");
+  });
+
   it("reproduces the hand-written gold/silver specs exactly", () => {
     const hours = "Sun–Fri 5:00 p.m.–4:00 p.m. CT (CME Globex, 60-min break 4–5 p.m.)";
     const want: Record<string, [string, string, number, number]> = {
@@ -62,6 +72,7 @@ describe("SPECS — generated from the universe", () => {
 describe("buildSpecs — the next assets are a data change", () => {
   const fut = (p: Partial<FuturesProduct> & Pick<FuturesProduct, "root" | "name" | "exchange" | "contractSize" | "pointValue" | "tickSize">): FuturesProduct => ({
     yahoo: `${p.root}=F`,
+    dataset: "GLBX.MDP3",
     activeMonths: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     cashSettled: false,
     ...p,

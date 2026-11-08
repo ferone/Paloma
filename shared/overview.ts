@@ -1,5 +1,5 @@
 import type { MacroDashboardLite, MlPredictionsLite, PortfolioSummaryLite, QuantSnapshotLite } from './artifacts.js'
-import { ASSETS, UNIVERSE, type AssetId, type RelativeValuePair } from './universe.js'
+import { ASSETS, UNIVERSE, pairScale, type AssetId, type RelativeValuePair } from './universe.js'
 
 export interface Published<T> {
   data: T
@@ -35,14 +35,18 @@ export function assetTicks(assets: readonly AssetId[] = ASSETS): { symbol: strin
   return assets.map((a) => ({ symbol: stripSymbol(a), label: UNIVERSE[a].label }))
 }
 
-/** Relative-value tile: num/den from the strip quotes, with its unit caption ("oz silver per oz gold"). */
+/** Relative-value tile: num/den from the strip quotes (per-tonne scaled for USD/t pairs), with its unit caption ("oz silver per oz gold"). */
 export function pairRatio(pair: RelativeValuePair, markets: Pick<MarketTick, 'symbol' | 'price'>[]): { ratio: number | null; caption: string } {
   const num = markets.find((m) => m.symbol === stripSymbol(pair.numerator))
   const den = markets.find((m) => m.symbol === stripSymbol(pair.denominator))
   const n = UNIVERSE[pair.numerator]
   const d = UNIVERSE[pair.denominator]
+  const k = pairScale(pair)
   return {
-    ratio: num && den && den.price > 0 ? num.price / den.price : null,
-    caption: `${d.priceUnit} ${d.label.toLowerCase()} per ${n.priceUnit} ${n.label.toLowerCase()}`,
+    ratio: num && den && den.price > 0 ? (num.price * k.num) / (den.price * k.den) : null,
+    caption:
+      pair.basis === 'usdPerTonne'
+        ? `${n.label.toLowerCase()} ÷ ${d.label.toLowerCase()}, USD/t basis`
+        : `${d.priceUnit} ${d.label.toLowerCase()} per ${n.priceUnit} ${n.label.toLowerCase()}`,
   }
 }

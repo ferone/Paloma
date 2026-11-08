@@ -2,14 +2,14 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import clsx from 'clsx'
 import { pairRatio, type OverviewResponse } from '@shared/overview'
-import { MACRO_SYMBOLS, RELATIVE_VALUE_PAIRS, assetOfSymbol, type AssetId } from '@shared/universe'
+import { MACRO_SYMBOLS, RELATIVE_VALUE_PAIRS, UNIVERSE, assetOfSymbol, type AssetId } from '@shared/universe'
 import { assetBucketLabel as assetLabel } from '@shared/portfolio'
 import type { PortfolioSummaryLite, QuantOpportunityLite, MlPredictionLite, MacroDriverLite, Sleeve } from '@shared/artifacts'
 import { api } from '../../api/client'
 import { useAutoRefresh } from '../../hooks/useAutoRefresh'
 import { useModules } from '../../store/modules-context'
 import { Chip, EmptyState, ErrorNote, PageHeader, Panel, PanelSkeleton, Stat, type ChipTone } from '../../ui'
-import { fmtAge, fmtNum, fmtPct, fmtPctSigned, fmtSigned, fmtUsd, fmtUsdCompact, fmtUsdSigned, fmtRatio } from '../../design/format'
+import { fmtAge, fmtNum, fmtPct, fmtPctSigned, fmtQuote, fmtSigned, fmtUsd, fmtUsdCompact, fmtUsdSigned, fmtRatio } from '../../design/format'
 import { PALETTE, signColor, TIER } from '../../design/tokens'
 import { useChartWidth } from '../../charts/frame'
 import { pickColumns } from './strip'
@@ -183,11 +183,20 @@ function MarketStrip({ data, assets }: { data: OverviewResponse; assets: readonl
         {markets.map((m) => {
           const isYield = m.symbol === '^TNX'
           const isFx = m.symbol === MACRO_SYMBOLS.usdphp
+          const a = assetOfSymbol(m.symbol)
           return (
             <div key={m.symbol} className="px-4 py-3">
               <dt className="label">{m.label}</dt>
               <dd className="num mt-1 text-base text-foreground">
-                {isYield ? `${fmtNum(m.price, 2)}%` : isFx ? fmtNum(m.price, 3) : m.symbol.startsWith('^') || m.symbol.includes('.') ? fmtNum(m.price, 2) : fmtUsd(m.price, 2)}
+                {a
+                  ? fmtQuote(m.price, UNIVERSE[a].unitLabel, UNIVERSE[a].displayDecimals)
+                  : isYield
+                    ? `${fmtNum(m.price, 2)}%`
+                    : isFx
+                      ? fmtNum(m.price, 3)
+                      : m.symbol.startsWith('^') || m.symbol.includes('.')
+                        ? fmtNum(m.price, 2)
+                        : fmtUsd(m.price, 2)}
               </dd>
               <dd className={clsx('num text-2xs', signColor(m.change))}>
                 {isYield ? `${fmtSigned(m.change * 100, 0)} bp` : fmtPctSigned(m.changePercent / 100)}

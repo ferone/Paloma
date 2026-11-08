@@ -188,7 +188,8 @@ describe('per-asset feature catalogue', () => {
 
   it('derives the ML instrument from the front futures root', () => {
     expect(ML_INSTRUMENT).toMatchObject({ gold: 'GC.out', silver: 'SI.out' })
-    expect(ML_INSTRUMENT).toEqual(Object.fromEntries(ASSETS.map((a) => [a, `${UNIVERSE[a].futures[0].root}.out`])))
+    // Cash-only assets (barley) have no futures root: the id falls back to the upper-cased asset.
+    expect(ML_INSTRUMENT).toEqual(Object.fromEntries(ASSETS.map((a) => [a, `${UNIVERSE[a].futures[0]?.root ?? a.toUpperCase()}.out`])))
   })
 })
 

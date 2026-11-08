@@ -1,5 +1,5 @@
 import type { Instrument } from "../types/index.js";
-import { RELATIVE_VALUE_PAIRS, assetSpec, type AssetId, type AssetSpec, type FuturesProduct, type RelativeValuePair } from "../../../shared/universe.js";
+import { RELATIVE_VALUE_PAIRS, assetSpec, pairScale, type AssetId, type AssetSpec, type FuturesProduct, type RelativeValuePair } from "../../../shared/universe.js";
 
 /**
  * Relative-value pairs as DATA: every entry of `RELATIVE_VALUE_PAIRS` becomes a
@@ -7,7 +7,9 @@ import { RELATIVE_VALUE_PAIRS, assetSpec, type AssetId, type AssetSpec, type Fut
  * here knows about gold or silver — the numerator/denominator come from the pair
  * and every $ multiplier from each leg's `pointValue`. PURE.
  *
- *   <id>.ratio   num.c0 / den.c0                   quotient (non-linear; built directly)
+ *   <id>.ratio   (sNum·num.c0) / (sDen·den.c0)      quotient (non-linear; built directly). The leg
+ *                                                  weights carry `pairScale` (tonne factors for a
+ *                                                  USD/t pair such as soybean meal / corn; 1 otherwise)
  *   <id>.spread  +pvNum·num.c0 − pvDen·den.c0      one-contract dollar-notional spread
  *                                                  ($-absorbed weights ⇒ pointValue 1)
  */
@@ -38,16 +40,17 @@ const leg = (root: string, n: number) => `${root}.c.${n}`;
 /** The ratio + dollar-spread instruments for one pair (attributed to the numerator asset). */
 export function pairInstruments(p: PairLegs): Instrument[] {
   const { pair, num, den, numFut, denFut } = p;
-  const base = { product: pair.id, metal: pair.numerator, dataset: GLBX, stypeIn: "continuous" } as const;
+  const base = { product: pair.id, metal: pair.numerator, dataset: numFut.dataset, stypeIn: "continuous" } as const;
+  const scale = pairScale(pair);
   return [
     {
       ...base,
       id: `${pair.id}.ratio`,
-      label: `${num.label}/${den.label.toLowerCase()} ratio (${numFut.root} ÷ ${denFut.root})`,
+      label: `${num.label}/${den.label.toLowerCase()} ratio (${numFut.root} ÷ ${denFut.root}${pair.basis === "usdPerTonne" ? ", USD/t" : ""})`,
       kind: "ratio",
       legs: [
-        { symbol: leg(numFut.root, 0), weight: 1 },
-        { symbol: leg(denFut.root, 0), weight: -1 },
+        { symbol: leg(numFut.root, 0), weight: scale.num },
+        { symbol: leg(denFut.root, 0), weight: -scale.den },
       ],
       // The ratio is a quotient, not a weighted sum: P&L is booked on a dollar-neutral
       // pair (RATIO_NOTIONAL per leg) through Δln(ratio) — see run/analyze.ts.

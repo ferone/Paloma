@@ -1,6 +1,7 @@
 // ML (Intelligence) domain contracts, shared by server/ml and src/features/intelligence.
 // The cross-domain summary other domains read is `MlPredictionsLite` in shared/artifacts.ts.
 import { ASSETS, RELATIVE_VALUE_PAIRS, UNIVERSE, type AssetClass, type AssetId } from './universe.js'
+import type { ModuleId } from './modules.js'
 
 /** Forecast horizon in trading days. Targets look H rows ahead. */
 export const ML_HORIZON = 20
@@ -25,18 +26,32 @@ export const ML_GATE = {
 } as const
 
 /**
- * Number of hypotheses tested by the ML gate: one per trained market, i.e.
- * every asset in the universe (server/ml trains them all). Bonferroni divides
- * the family-wise α by this so that the chance of ANY market passing by luck
- * stays at about α, not 1 − (1 − α)^m (≈ 26% for six markets).
+ * Assets the ML pipeline models: a daily Yahoo reference series and a listed
+ * futures root (a monthly cash series such as barley has no daily features).
  */
-export const ML_TEST_COUNT = ASSETS.length
+export const ML_ASSETS: readonly AssetId[] = ASSETS.filter((a) => UNIVERSE[a].futures.length > 0 && (UNIVERSE[a].spotSource ?? 'yahoo') === 'yahoo')
 
-/** Assets the ML pipeline models: those with a listed futures root (cash-only series have no daily features). */
-export const ML_ASSETS: readonly AssetId[] = ASSETS.filter((a) => UNIVERSE[a].futures.length > 0)
+/**
+ * Number of hypotheses tested by the ML gate: one per trained market of ONE
+ * module. Bonferroni divides the family-wise α by this so that the chance of
+ * ANY market passing by luck stays at about α, not 1 − (1 − α)^m (≈ 26% for six
+ * markets). The fund's six markets and the procurement module's four are gated
+ * as separate families, so adding a module never changes the metals' pass/fail.
+ */
+export function mlTestCount(module: ModuleId): number {
+  return Math.max(1, ML_ASSETS.filter((a) => UNIVERSE[a].module === module).length)
+}
 
-/** Per-model permutation-p threshold after the Bonferroni correction. */
-export const ML_ALPHA_ADJUSTED = ML_GATE.pValue / ML_TEST_COUNT
+/** Per-model permutation-p threshold after the Bonferroni correction, per module. */
+export function mlAlphaAdjusted(module: ModuleId): number {
+  return ML_GATE.pValue / mlTestCount(module)
+}
+
+/** @deprecated Use `mlTestCount(module)`: the fund's family (6). */
+export const ML_TEST_COUNT = mlTestCount('fund')
+
+/** @deprecated Use `mlAlphaAdjusted(module)`: the fund's threshold. */
+export const ML_ALPHA_ADJUSTED = mlAlphaAdjusted('fund')
 
 /** Chance that at least one of `m` independent null models passes at level `alpha`. */
 export const familywiseFalsePassRate = (m: number = ML_TEST_COUNT, alpha: number = ML_GATE.pValue): number => 1 - (1 - alpha) ** m
@@ -103,7 +118,7 @@ export const FEATURES: FeatureSpec[] = [
   { id: 'etf_volume_z', label: 'ETF volume z (flows proxy)', group: 'flows', source: 'yahoo', optional: true, description: 'z-score (120d) of the 5-day mean log volume of the asset\'s benchmark ETF (GLD for gold, SLV for silver).' },
   { id: 'doy_sin', label: 'Day of year (sin)', group: 'seasonal', source: 'calendar', optional: false, description: 'sin(2π·doy/365.25).' },
   { id: 'doy_cos', label: 'Day of year (cos)', group: 'seasonal', source: 'calendar', optional: false, description: 'cos(2π·doy/365.25).' },
-  { id: 'seasonal_drift', label: 'Seasonal drift', group: 'seasonal', source: 'yahoo', optional: true, classes: ['precious', 'industrial'], description: 'Mean 20-day forward return from the same ±10 calendar days in prior years, using only windows fully completed by t (≥3 years).' },
+  { id: 'seasonal_drift', label: 'Seasonal drift', group: 'seasonal', source: 'yahoo', optional: true, classes: ['precious', 'industrial', 'grain', 'soft'], description: 'Mean 20-day forward return from the same ±10 calendar days in prior years, using only windows fully completed by t (≥3 years).' },
   { id: 'real_yield_chg20', label: 'Real yield 20d change', group: 'macro', source: 'fred', optional: true, description: 'Change in 10y TIPS yield (FRED DFII10) over 20 observations, lagged one day.' },
   { id: 'breakeven_chg20', label: 'Breakeven 20d change', group: 'macro', source: 'fred', optional: true, description: 'Change in 10y breakeven inflation (FRED T10YIE) over 20 observations, lagged one day.' },
   { id: 'usd_broad_mom20', label: 'Broad dollar 20d momentum', group: 'macro', source: 'fred', optional: true, description: 'ln change of the trade-weighted dollar (FRED DTWEXBGS) over 20 observations, lagged one day.' },

@@ -110,7 +110,7 @@ let registered = false
 export function registerMarketdataJobs(): void {
   if (registered) return
   registered = true
-  registerJob(JOB_YAHOO, 'Yahoo daily history: futures fronts, spot, ETFs, miners, DXY/10Y/VIX/SPY/TIP/13W; listed futures months', (ctx) => ingestYahoo(ctx))
+  registerJob(JOB_YAHOO, 'Yahoo daily history: futures fronts, spot, ETFs, miners, DXY/10Y/VIX/SPY/TIP/13W/USD-PHP, HRW wheat and soy complex; listed CME and CBOT futures months', (ctx) => ingestYahoo(ctx))
   registerJob(
     JOB_DATABENTO_INCREMENTAL,
     `Databento ${DATABENTO_ROOTS.join('/')} bars and open interest since last stored date (cost-guarded, ≤ $${INCREMENTAL_CAP})`,

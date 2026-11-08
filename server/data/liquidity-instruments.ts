@@ -21,6 +21,9 @@ export interface LiquidityInstrumentDef {
 
 /** Display names for fund tickers; unknown tickers fall back to the Yahoo short name (snapshot) or the ticker. */
 export const ETF_NAMES: Record<string, string> = {
+  CORN: 'Teucrium Corn Fund',
+  WEAT: 'Teucrium Wheat Fund',
+  CANE: 'Teucrium Sugar Fund',
   GLD: 'SPDR Gold Shares',
   IAU: 'iShares Gold Trust',
   GLDM: 'SPDR Gold MiniShares',

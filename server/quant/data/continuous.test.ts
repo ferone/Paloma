@@ -145,6 +145,8 @@ describe("gold/silver ratio", () => {
       { date: "2024-01-02", value: 80, volume: 0 },
       { date: "2024-01-04", value: 105, volume: 0 },
     ]);
+    // Per-leg scales (tonne factors for a USD/t pair) multiply each leg before dividing.
+    expect(ratioSeries(num, den, 2, 4).map((p) => p.value)).toEqual([40, 52.5]);
   });
 });
 

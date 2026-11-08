@@ -31,7 +31,7 @@ export const TICKER_STORAGE_KEY = 'gid.ticker'
 const CHANGE_EVENT = 'gid.ticker-change'
 
 /** Assets shown beside the asset in focus by default, per module. */
-export const MODULE_ANCHORS: Record<ModuleId, AssetId[]> = { fund: ['gold', 'btc'], procurement: [] }
+export const MODULE_ANCHORS: Record<ModuleId, AssetId[]> = { fund: ['gold', 'btc'], procurement: ['corn', 'wheat'] }
 
 /** Relative-value pairs whose BOTH legs are enabled. */
 export function tickerPairs(assets: readonly AssetId[] = ASSETS): RelativeValuePair[] {

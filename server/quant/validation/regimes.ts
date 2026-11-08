@@ -123,11 +123,60 @@ export const INDUSTRIAL_REGIME_WINDOWS: RegimeWindow[] = [
   },
 ];
 
+/**
+ * Documented shocks to the grain and oilseed complex (CBOT corn, wheat, soybean
+ * meal). Exogenous, dated events only; frozen.
+ */
+export const GRAIN_REGIME_WINDOWS: RegimeWindow[] = [
+  {
+    name: "US-Drought-2012",
+    start: "2012-06-01",
+    end: "2012-09-30",
+    note: "The 2012 US Midwest drought cut the corn yield by about a quarter; CBOT corn and soybean meal made all-time highs in July–August 2012.",
+  },
+  {
+    name: "COVID-Ethanol-2020",
+    start: "2020-03-01",
+    end: "2020-05-31",
+    note: "The pandemic fuel-demand collapse idled roughly half of US ethanol capacity (the corn grind) and halted food-service demand.",
+  },
+  {
+    name: "Black-Sea-2022",
+    start: "2022-02-24",
+    end: "2022-07-31",
+    note: "Russia's invasion of Ukraine closed Black Sea grain exports until the July 2022 corridor deal; CBOT wheat traded limit-up.",
+  },
+];
+
+/** Documented shocks to the softs complex (ICE raw sugar). Exogenous, dated events only; frozen. */
+export const SOFT_REGIME_WINDOWS: RegimeWindow[] = [
+  {
+    name: "COVID-Ethanol-Parity-2020",
+    start: "2020-03-01",
+    end: "2020-05-31",
+    note: "Crude's collapse pushed Brazilian mills from ethanol to sugar; raw sugar fell to about 9¢/lb.",
+  },
+  {
+    name: "Brazil-Frost-2021",
+    start: "2021-06-20",
+    end: "2021-08-31",
+    note: "July 2021 frosts and drought hit Center-South cane after a record-low crop estimate.",
+  },
+  {
+    name: "India-Export-Curbs-2023",
+    start: "2023-09-01",
+    end: "2023-11-30",
+    note: "India extended its sugar export restrictions into the 2023/24 season; No. 11 hit 12-year highs.",
+  },
+];
+
 /** Shock windows per asset class. Precious = the original REGIME_WINDOWS (unchanged). */
 export const REGIMES_BY_CLASS: Record<AssetClass, RegimeWindow[]> = {
   precious: REGIME_WINDOWS,
   industrial: INDUSTRIAL_REGIME_WINDOWS,
   crypto: CRYPTO_REGIME_WINDOWS,
+  grain: GRAIN_REGIME_WINDOWS,
+  soft: SOFT_REGIME_WINDOWS,
 };
 
 /** Shock windows for an asset, keyed by its `assetClass`. PURE. */

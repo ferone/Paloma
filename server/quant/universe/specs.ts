@@ -1,4 +1,4 @@
-import { ASSETS, UNIVERSE, type AssetSpec, type FuturesProduct, type PriceUnit } from "../../../shared/universe.js";
+import { ASSETS, UNIVERSE, type AssetSpec, type Exchange, type FuturesProduct, type PriceUnit } from "../../../shared/universe.js";
 import { monthCode } from "./contracts.js";
 
 /**
@@ -25,9 +25,17 @@ export interface ContractSpec {
 }
 
 const GLOBEX_HOURS = "Sun–Fri 5:00 p.m.–4:00 p.m. CT (CME Globex, 60-min break 4–5 p.m.)";
+/** Trading hours per exchange (the metals keep the original Globex text). */
+const HOURS: Record<Exchange, string> = {
+  COMEX: GLOBEX_HOURS,
+  NYMEX: GLOBEX_HOURS,
+  CME: GLOBEX_HOURS,
+  CBOT: "Sun–Fri 7:00 p.m.–7:45 a.m. & Mon–Fri 8:30 a.m.–1:20 p.m. CT (CBOT Globex)",
+  ICE: "Sun–Fri 2:30 a.m.–1:00 p.m. CT (ICE Futures US)",
+};
 
-/** Human unit for a contract size ("troy oz" for precious metals, "lb", "BTC"). */
-const SIZE_UNIT: Record<PriceUnit, string> = { oz: "troy oz", lb: "lb", BTC: "BTC" };
+/** Human unit for a contract size ("troy oz" for precious metals, "lb", "BTC", "bu", "short tons"). */
+const SIZE_UNIT: Record<PriceUnit, string> = { oz: "troy oz", lb: "lb", BTC: "BTC", bu: "bu", st: "short tons", t: "t" };
 
 /** Strip the exchange prefix from a product name ("COMEX Micro Gold" → "Micro Gold"). */
 function shortName(p: FuturesProduct): string {
@@ -56,7 +64,7 @@ export function specFor(asset: AssetSpec, p: FuturesProduct): ContractSpec {
     pointValue: p.pointValue,
     months: [...p.activeMonths],
     monthCodes: p.activeMonths.map((m) => monthCode(m)).join(" "),
-    tradingHours: GLOBEX_HOURS,
+    tradingHours: HOURS[p.exchange],
     settlement: p.cashSettled ? "Cash settlement" : "Physical delivery",
   };
 }

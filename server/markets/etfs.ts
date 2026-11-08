@@ -38,6 +38,7 @@ export async function buildEtfs(asset: AssetId): Promise<EtfsResponse> {
   const trim = (bars: Bar[]) => bars.filter((b) => b.date >= yearStart)
 
   const rows: EtfRow[] = []
+  const futuresBacked = spec.etfBacking === 'futures'
   etfs.forEach((symbol, i) => {
     const q = bySymbol.get(symbol)
     if (!q || q.price == null) return
@@ -49,7 +50,9 @@ export async function buildEtfs(asset: AssetId): Promise<EtfsResponse> {
       if (prof?.navPrice) {
         nav = prof.navPrice
         method = 'nav'
-      } else {
+      } else if (!futuresBacked) {
+        // Only a physically backed fund's NAV can be modeled from the spot; a futures
+        // strip holds deferred contracts, so without a published NAV there is none.
         nav = modeledNav(trim(bars), trim(spotBars), spotNow)
         method = nav != null ? 'modeled' : 'none'
       }
@@ -58,7 +61,7 @@ export async function buildEtfs(asset: AssetId): Promise<EtfsResponse> {
     rows.push({
       symbol,
       name: q.shortName,
-      kind: isMiners ? 'miners' : 'physical',
+      kind: isMiners ? 'miners' : futuresBacked ? 'futures' : 'physical',
       price: q.price,
       changePercent: q.changePercent != null ? q.changePercent / 100 : null,
       volume: q.volume,
@@ -87,8 +90,9 @@ export async function buildEtfs(asset: AssetId): Promise<EtfsResponse> {
       source: `Yahoo Finance quotes, NAV (summaryDetail) and daily closes · spot proxy ${spotSymbol}`,
       asOf: lastTrades.length ? lastTrades[lastTrades.length - 1] : asOf,
       modeled: rows.some((r) => r.premiumMethod === 'modeled'),
-      note:
-        spec.assetClass === 'crypto'
+      note: futuresBacked
+        ? "Premium = last price vs the fund's published NAV. Futures-based funds hold deferred contracts, so tracking vs the front future includes roll yield."
+        : spec.assetClass === 'crypto'
           ? 'Premium = last price vs latest published NAV (reference rate, prior business day)'
           : 'Premium = last price vs latest published NAV (LBMA PM, prior business day)',
     },

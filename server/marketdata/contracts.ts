@@ -1,13 +1,16 @@
-import { MONTH_CODES } from '../../shared/universe.js'
+import { MONTH_CODES, type DatabentoDataset } from '../../shared/universe.js'
 import type { ContractRow } from '../db/shared-repo.js'
 import { contractExpiry as quantContractExpiry } from '../quant/universe/contracts.js'
 
-// Contract-month symbology and COMEX expiry rules (ported from
+// Contract-month symbology and exchange expiry rules (ported from
 // CommodityFutures lib/universe/contracts.ts). PURE: never reads "now".
 //
 // CME raw symbols carry a 1-digit year ("GCZ6") that recycles every decade. We
 // store the canonical 2-digit form ("GCZ26") and resolve the decade from the
-// date of the record the symbol appeared on.
+// date of the record the symbol appeared on. ICE Futures US (IFUS.IMPACT) raw
+// symbols are "SB  FMH0027!" (root padded to 4, "FM", month code, 4-digit
+// zero-padded 2-digit year, "!" for the outright leg) — verified live against
+// symbology.resolve in the CommodityFutures project.
 
 const CODES = MONTH_CODES.join('')
 
@@ -39,7 +42,15 @@ export function outrightRegex(root: string): RegExp {
  * match and whose contract month is on/after the record month. Returns null
  * for anything that isn't an outright of `root`.
  */
-export function parseRawSymbol(raw: string, root: string, recordDate: string): ParsedContract | null {
+export function parseRawSymbol(raw: string, root: string, recordDate: string, dataset: DatabentoDataset = 'GLBX.MDP3'): ParsedContract | null {
+  if (dataset === 'IFUS.IMPACT') {
+    // No century ambiguity: IFUS history starts in 2018 and the year has two digits.
+    const i = new RegExp(`^${root}\\s+FM([${CODES}])0*(\\d{2})!$`).exec(raw)
+    if (!i) return null
+    const month = CODES.indexOf(i[1]) + 1
+    const year = 2000 + Number(i[2])
+    return { root, month, year, symbol: canonicalSymbol(root, month, year) }
+  }
   const m = outrightRegex(root).exec(raw)
   if (!m) return null
   const month = CODES.indexOf(m[1]) + 1

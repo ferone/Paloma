@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import clsx from 'clsx'
 import { RiEqualizerLine } from 'react-icons/ri'
-import { UNIVERSE, type AssetId } from '@shared/universe'
+import { UNIVERSE, pairScale, type AssetId } from '@shared/universe'
 import { useQuoteMap } from '../features/markets/hooks'
-import { fmtNum, fmtPctSigned, fmtRatio } from '../design/format'
+import { fmtPctSigned, fmtQuote, fmtRatio } from '../design/format'
 import { signColor } from '../design/tokens'
 import { useModules } from '../store/modules-context'
 import { useSettings } from '../store/settings-context'
@@ -43,11 +43,13 @@ function quoteOf(item: TickerItem, price: PriceOf): { value: string; change: num
   if (item.kind === 'asset') {
     const spec = UNIVERSE[item.asset]
     const q = price(spec.displaySpot ?? spec.spot)
-    return { value: q?.price ? `$${fmtNum(q.price, spec.displayDecimals)}` : '—', change: q?.changePercent ?? null }
+    // Native quote unit: dollars for metals, a cents suffix for CBOT grains and ICE sugar.
+    return { value: q?.price ? fmtQuote(q.price, spec.unitLabel, spec.displayDecimals) : '—', change: q?.changePercent ?? null }
   }
   const n = price(UNIVERSE[item.pair.numerator].spot)
   const d = price(UNIVERSE[item.pair.denominator].spot)
-  return { value: fmtRatio(n && d && d.price > 0 ? n.price / d.price : null), change: null }
+  const k = pairScale(item.pair) // tonne factors for a USD/t pair (soybean meal / corn), else 1/1
+  return { value: fmtRatio(n && d && d.price > 0 ? (n.price * k.num) / (d.price * k.den) : null), change: null }
 }
 
 function TickerValue({ item, price }: { item: TickerItem; price: PriceOf }) {

@@ -1,7 +1,7 @@
 import { CHART_INITIAL_SIZE } from '../../../design/tokens'
 import { useId, useMemo, useState } from 'react'
 import { Area, AreaChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { UNIVERSE, type PriceUnit, type RelativeValuePair } from '@shared/universe'
+import { UNIVERSE, pairScale, type PriceUnit, type RelativeValuePair } from '@shared/universe'
 import { ErrorNote, HelpTip, Panel, Segmented, Skeleton, Stat } from '../../../ui'
 import { fmtDate, fmtPct, fmtRatio } from '../../../design/format'
 import { useHistory, useQuote } from '../hooks'
@@ -9,7 +9,7 @@ import { percentileRank, ratioSeries } from '../lib/series'
 import { useChartTheme } from '../charts/chartTheme'
 import { dateTick, rechartsStyle } from '../charts/recharts'
 
-const UNIT_WORD: Record<PriceUnit, string> = { oz: 'Ounce', lb: 'Pound', BTC: 'Bitcoin' }
+const UNIT_WORD: Record<PriceUnit, string> = { oz: 'Ounce', lb: 'Pound', BTC: 'Bitcoin', bu: 'Bushel', st: 'Short ton', t: 'Tonne' }
 
 /** Relative-value ratio (numerator ÷ denominator reference prices): live value, full daily history (or 5Y weekly), percentile and range. */
 export function RatioPanel({ pair }: { pair: RelativeValuePair }) {
@@ -25,13 +25,17 @@ export function RatioPanel({ pair }: { pair: RelativeValuePair }) {
   const color = t.asset[pair.numerator]
   const s = rechartsStyle(t)
   const gid = useId().replace(/:/g, '')
+  // Legs in different units (soybean meal $/st vs corn ¢/bu) are compared per metric tonne.
+  const scale = pairScale(pair)
+  const k = scale.num / scale.den
+  const perTonne = pair.basis === 'usdPerTonne'
 
-  const series = useMemo(() => (gh.data && sh.data ? ratioSeries(gh.data, sh.data) : []), [gh.data, sh.data])
+  const series = useMemo(() => (gh.data && sh.data ? ratioSeries(gh.data, sh.data).map((p) => (k === 1 ? p : { ...p, value: p.value * k })) : []), [gh.data, sh.data, k])
   // Statistics use every day; the chart thins long daily history to about weekly points.
   const plotted = useMemo(() => (series.length > 1500 ? series.filter((_, i) => i % 5 === 0 || i === series.length - 1) : series), [series])
   const span = range === 'MAX' && series.length ? `since ${series[0].date.slice(0, 4)}` : '5Y'
   const spanLabel = range === 'MAX' ? 'Full-history' : '5Y'
-  const live = numQ.data && denQ.data && denQ.data.price > 0 ? numQ.data.price / denQ.data.price : null
+  const live = numQ.data && denQ.data && denQ.data.price > 0 ? (numQ.data.price / denQ.data.price) * k : null
   const current = live ?? series.at(-1)?.value ?? null
   const values = series.map((p) => p.value)
   const pct = current != null ? percentileRank(values, current) : null
@@ -46,9 +50,11 @@ export function RatioPanel({ pair }: { pair: RelativeValuePair }) {
       density="dense"
       title={
         <HelpTip term={`${num.label}/${den.label.toLowerCase()} ratio`}>
-          {num.priceUnit === den.priceUnit
-            ? `${UNIT_WORD[den.priceUnit]}s of ${den.label.toLowerCase()} one ${UNIT_WORD[num.priceUnit].toLowerCase()} of ${num.label.toLowerCase()} buys`
-            : `${num.label} price (${num.unitLabel}) divided by ${den.label.toLowerCase()} price (${den.unitLabel})`}{' '}
+          {perTonne
+            ? `${num.label} price divided by ${den.label.toLowerCase()} price, both legs converted to USD per metric tonne`
+            : num.priceUnit === den.priceUnit
+              ? `${UNIT_WORD[den.priceUnit]}s of ${den.label.toLowerCase()} one ${UNIT_WORD[num.priceUnit].toLowerCase()} of ${num.label.toLowerCase()} buys`
+              : `${num.label} price (${num.unitLabel}) divided by ${den.label.toLowerCase()} price (${den.unitLabel})`}{' '}
           ({num.spot} ÷ {den.spot}). A high ratio means {den.label.toLowerCase()} is cheap relative to {num.label.toLowerCase()}; the fund uses it for
           relative-value switches between the two.
         </HelpTip>

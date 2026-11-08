@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import { getHistorical } from '../services/yahoo-finance.service.js'
+import { cashHistory, isCashSeries } from '../services/cash-series.js'
 import { cacheMiddleware } from '../middleware/cache.js'
 import { readDailyBars } from '../db/repo.js'
 
@@ -20,6 +21,8 @@ historicalRouter.get('/:symbol', cacheMiddleware('daily'), async (req, res) => {
   try {
     const symbol = req.params.symbol as string
     const range = (req.query.range as string) || '1M'
+    // A monthly cash series (barley): stored points, never Yahoo.
+    if (isCashSeries(symbol)) return void res.json(cashHistory(symbol, range))
     if (range === 'MAX') {
       // Full daily history from the local DB (Yahoo closes stored by the history job);
       // fall back to Yahoo daily when the symbol has little stored history.

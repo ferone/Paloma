@@ -1,16 +1,17 @@
 import {
   familywiseFalsePassRate,
-  ML_ALPHA_ADJUSTED,
   ML_BASELINE_LABEL,
   ML_FAMILY_LABEL,
   ML_GATE,
-  ML_TEST_COUNT,
+  mlAlphaAdjusted,
+  mlTestCount,
   type MlCompute,
   type MlFamily,
   type MlFold,
   type MlGate,
   type MlRunDetail,
 } from '@shared/ml'
+import { moduleOfAsset, type ModuleId } from '@shared/modules'
 import { fmtDate, fmtNum, fmtPct } from '../../../design/format'
 import { devicesLong, fmtDuration } from '../components/compute'
 import { PALETTE } from '../../../design/tokens'
@@ -32,13 +33,13 @@ function gateAlpha(gate: MlGate): number {
   return gate.multipleTesting?.alphaAdjusted ?? ML_GATE.pValue
 }
 
-function MultipleTestingNote({ gate, p }: { gate: MlGate; p: number | null }) {
+function MultipleTestingNote({ gate, p, module }: { gate: MlGate; p: number | null; module: ModuleId }) {
   const mt = gate.multipleTesting
   if (!mt) {
     return (
       <p className="mt-3 text-2xs text-muted">
         This run predates the multiple-testing correction and was gated at p &lt; {fmtNum(ML_GATE.pValue, 2)}. Retrain to apply the
-        corrected threshold ({fmtP(ML_ALPHA_ADJUSTED)}).
+        corrected threshold ({fmtP(mlAlphaAdjusted(module))}).
       </p>
     )
   }
@@ -146,7 +147,7 @@ function GatePanel({ run, gate }: { run: MlRunDetail; gate: MlGate }) {
         </p>
       )}
       <DataTable dense columns={columns} rows={rows} rowKey={(c) => c.id} />
-      <MultipleTestingNote gate={gate} p={run.metrics!.permutation?.pValue ?? null} />
+      <MultipleTestingNote gate={gate} p={run.metrics!.permutation?.pValue ?? null} module={moduleOfAsset(run.metal)} />
     </Panel>
   )
 }
@@ -272,10 +273,11 @@ export default function ValidationPage() {
               </p>
               <p>
                 <HelpTip term="Why the threshold is not 0.05">Bonferroni correction for multiple testing.</HelpTip> We test{' '}
-                {countWord(ML_TEST_COUNT)} markets, so a 1-in-20 fluke would be expected to pass about{' '}
-                {fmtPct(familywiseFalsePassRate(ML_TEST_COUNT), 0)} of the time across them, even if none of the models had any skill. To
-                keep that chance near 5%, each model must reach p &lt; 0.05 / {ML_TEST_COUNT} = {fmtP(ML_ALPHA_ADJUSTED)}. A model with p
-                between that and 0.05 is reported as failed. The raw p is still shown so you can see how close it came.
+                {countWord(run.params?.nTests ?? mlTestCount(moduleOfAsset(run.metal)))} markets in this module, so a 1-in-20 fluke would be
+                expected to pass about {fmtPct(familywiseFalsePassRate(run.params?.nTests ?? mlTestCount(moduleOfAsset(run.metal))), 0)} of the
+                time across them, even if none of the models had any skill. To keep that chance near 5%, each model must reach p &lt; 0.05 /{' '}
+                {run.params?.nTests ?? mlTestCount(moduleOfAsset(run.metal))} = {fmtP(gateAlpha(m.gate))}. A model with p between that and 0.05 is
+                reported as failed. The raw p is still shown so you can see how close it came.
               </p>
             </Explainer>
           </div>

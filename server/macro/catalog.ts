@@ -131,11 +131,49 @@ export const FRED_SERIES: MacroSeriesMeta[] = [
     source: 'fred',
     url: fredUrl('INDPRO'),
   },
+  {
+    id: 'DCOILWTICO',
+    label: 'WTI crude oil',
+    description: 'West Texas Intermediate spot price, USD per barrel. Drives ethanol and biodiesel demand for corn and vegetable oils, farm input costs and Brazilian mills’ sugar-vs-ethanol choice.',
+    unit: 'usd',
+    changeKind: 'pct',
+    frequency: 'daily',
+    source: 'fred',
+    url: fredUrl('DCOILWTICO'),
+  },
+  {
+    id: 'DEXBZUS',
+    label: 'Brazilian real per USD',
+    description: 'Brazilian reais per US dollar (noon buying rate). A weaker real raises the local-currency price Brazilian sugar and grain exporters receive, so they sell more into the world market.',
+    unit: 'index',
+    changeKind: 'pct',
+    frequency: 'daily',
+    source: 'fred',
+    url: fredUrl('DEXBZUS'),
+  },
+  {
+    id: 'PBARLUSDM',
+    label: 'Feed barley (IMF, monthly)',
+    description:
+      'IMF primary commodity price for barley: US No. 2 feed barley delivered Minneapolis, USD per metric tonne, monthly (Canadian No. 1 Western before the 2012-06 series change). The reference series of the barley asset — a feed-barley price, not a malt price.',
+    unit: 'usd',
+    changeKind: 'pct',
+    frequency: 'monthly',
+    source: 'fred',
+    url: fredUrl('PBARLUSDM'),
+  },
 ]
 
 const yahooUrl = (symbol: string) => `https://finance.yahoo.com/quote/${encodeURIComponent(symbol)}`
 
-const UNIT_WORD: Record<PriceUnit, [string, string]> = { oz: ['ounce', 'Ounces'], lb: ['pound', 'Pounds'], BTC: ['bitcoin', 'Bitcoins'] }
+const UNIT_WORD: Record<PriceUnit, [string, string]> = {
+  oz: ['ounce', 'Ounces'],
+  lb: ['pound', 'Pounds'],
+  BTC: ['bitcoin', 'Bitcoins'],
+  bu: ['bushel', 'Bushels'],
+  st: ['short ton', 'Short tons'],
+  t: ['tonne', 'Tonnes'],
+}
 
 /** Series id of a relative-value pair's price ratio (GS -> GSR). */
 export const ratioSeriesId = (p: RelativeValuePair): string => `${p.id}R`
@@ -154,10 +192,14 @@ export function ratioSeriesMeta(p: RelativeValuePair): MacroSeriesMeta {
   // "one ounce of gold", but "one bitcoin" (the unit already names the asset).
   const oneNum = UNIT_WORD[num.priceUnit][0] === numL ? `one ${numL}` : `one ${UNIT_WORD[num.priceUnit][0]} of ${numL}`
   const denQty = UNIT_WORD[den.priceUnit][1] === `${denL}s` || UNIT_WORD[den.priceUnit][1] === denL ? UNIT_WORD[den.priceUnit][1] : `${UNIT_WORD[den.priceUnit][1]} of ${denL}`
+  // Legs quoted in different units (soybean meal $/st vs corn ¢/bu) are compared per metric tonne.
+  const perTonne = p.basis === 'usdPerTonne' || num.priceUnit !== den.priceUnit
   return {
     id: ratioSeriesId(p),
     label: ratioLabel(p),
-    description: `${denQty} needed to buy ${oneNum} (${venue} ${num.spot} / ${den.spot}). A high ratio means ${denL} is cheap relative to ${numL}.`,
+    description: perTonne
+      ? `Price of one tonne of ${numL} divided by one tonne of ${denL}, both converted to USD per metric tonne from the exchange quotes (${venue} ${num.spot} / ${den.spot}). A high ratio means ${denL} is cheap relative to ${numL}.`
+      : `${denQty} needed to buy ${oneNum} (${venue} ${num.spot} / ${den.spot}). A high ratio means ${denL} is cheap relative to ${numL}.`,
     unit: 'ratio',
     changeKind: 'pct',
     frequency: 'daily',
@@ -228,6 +270,16 @@ export const DERIVED_SERIES: MacroSeriesMeta[] = [
     source: 'yahoo',
     url: 'https://finance.yahoo.com/quote/QQQ',
   },
+  {
+    id: 'USDPHP',
+    label: 'USD/PHP',
+    description: 'Philippine pesos per US dollar (Yahoo PHP=X, indicative): the landed-cost currency of the procurement module.',
+    unit: 'index',
+    changeKind: 'pct',
+    frequency: 'daily',
+    source: 'yahoo',
+    url: 'https://finance.yahoo.com/quote/PHP%3DX',
+  },
 ]
 
 export { priceSeriesId }
@@ -236,18 +288,22 @@ function assetPriceSeries(a: AssetId): MacroSeriesMeta & { symbol: string } {
   const s = UNIVERSE[a]
   const exchange = s.futures[0]?.exchange
   const isFront = !!exchange && s.futures.some((f) => f.yahoo === s.spot)
+  const cash = s.spotSource === 'fred'
   return {
     id: priceSeriesId(a),
     symbol: s.spot,
-    label: isFront ? `${s.label} (${exchange} front)` : s.label,
+    label: isFront ? `${s.label} (${exchange} front)` : cash ? `${s.label} (monthly cash)` : s.label,
     description: isFront
       ? `${exchange} ${s.label.toLowerCase()} front-month settlement proxy (Yahoo ${s.spot}), ${s.unitLabel}.`
-      : `${s.label} reference price (Yahoo ${s.spot}), ${s.unitLabel}.`,
-    unit: 'usd',
+      : cash
+        ? `${s.label} monthly cash price (IMF via FRED ${s.spot}), ${s.unitLabel}.`
+        : `${s.label} reference price (Yahoo ${s.spot}), ${s.unitLabel}.`,
+    // Cents-quoted contracts are not dollar amounts; a plain index keeps the unit honest.
+    unit: s.unitLabel.startsWith('¢') ? 'index' : 'usd',
     changeKind: 'pct',
-    frequency: 'daily',
-    source: 'yahoo',
-    url: yahooUrl(s.spot),
+    frequency: cash ? 'monthly' : 'daily',
+    source: cash ? 'fred' : 'yahoo',
+    url: cash ? fredUrl(s.spot) : yahooUrl(s.spot),
   }
 }
 
@@ -284,6 +340,11 @@ export const SERIES_CLASSES: Record<string, AssetClass[]> = {
   QQQ: ['crypto'],
   // GLD implied vol: shown for precious metals only (ML declares its own gold+silver list).
   GVZCLS: ['precious'],
+  // Agri drivers: energy (ethanol/biodiesel), the Brazilian real (exporter margins) and the peso (landed cost).
+  DCOILWTICO: ['grain', 'soft'],
+  DEXBZUS: ['grain', 'soft'],
+  USDPHP: ['grain', 'soft'],
+  PBARLUSDM: ['grain'],
 }
 
 /** Asset classes present in the universe. */

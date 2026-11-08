@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { CRYPTO_REGIME_WINDOWS, INDUSTRIAL_REGIME_WINDOWS, REGIMES_BY_CLASS, regimeOf, regimeRobustness, regimesFor, regimesForAsset, REGIME_WINDOWS } from "./regimes.js";
+import { CRYPTO_REGIME_WINDOWS, GRAIN_REGIME_WINDOWS, INDUSTRIAL_REGIME_WINDOWS, REGIMES_BY_CLASS, SOFT_REGIME_WINDOWS, regimeOf, regimeRobustness, regimesFor, regimesForAsset, REGIME_WINDOWS } from "./regimes.js";
 import type { AssetClass } from "../../../shared/universe.js";
 import type { WalkForwardResult, OosTrade } from "./walkForward.js";
 import { performance } from "./metrics.js";
@@ -49,6 +49,21 @@ describe("regimeOf (precious-metals shock windows)", () => {
 });
 
 describe("regimes keyed by asset class", () => {
+  it("grain and soft roots resolve to their own documented shocks; a grain pair stays grain", () => {
+    expect(REGIMES_BY_CLASS.grain).toBe(GRAIN_REGIME_WINDOWS);
+    expect(REGIMES_BY_CLASS.soft).toBe(SOFT_REGIME_WINDOWS);
+    expect(regimesFor("ZC")).toBe(GRAIN_REGIME_WINDOWS);
+    expect(regimesFor("ZM.cal.0-1")).toBe(GRAIN_REGIME_WINDOWS);
+    expect(regimesFor("SB.out")).toBe(SOFT_REGIME_WINDOWS);
+    expect(regimesFor("WC.ratio")).toBe(GRAIN_REGIME_WINDOWS);
+    expect(regimesForAsset("barley")).toBe(GRAIN_REGIME_WINDOWS);
+    for (const list of [GRAIN_REGIME_WINDOWS, SOFT_REGIME_WINDOWS]) {
+      for (const w of list) expect(w.start < w.end).toBe(true);
+      expect(new Set(list.map((w) => w.name)).size).toBe(list.length);
+    }
+    expect(GRAIN_REGIME_WINDOWS.map((w) => w.name)).toEqual(["US-Drought-2012", "COVID-Ethanol-2020", "Black-Sea-2022"]);
+  });
+
   it("precious keeps today's windows exactly", () => {
     expect(REGIMES_BY_CLASS.precious).toBe(REGIME_WINDOWS);
     expect(REGIME_WINDOWS.map((w) => w.name)).toEqual(["Silver-2011", "Taper-2013", "COVID-EFP", "Silver-Squeeze-2021", "Tariff-EFP-2025", "London-Squeeze-2025"]);

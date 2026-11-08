@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { Provenance } from './api.js'
 import type { PortfolioSummaryLite, Sleeve } from './artifacts.js'
 import { ASSETS, UNIVERSE, type AssetId, type AssetSpec, type InstrumentKind, type PhysicalSpec, type PriceUnit } from './universe.js'
+import { FUND_ASSETS } from './modules.js'
 
 export type { Sleeve } from './artifacts.js'
 
@@ -217,7 +218,7 @@ export interface PortfolioSettings {
 export const DEFAULT_BLEND_WEIGHTS: Partial<Record<AssetId, number>> = { gold: 0.7, silver: 0.3 }
 
 export function defaultBlend(): { symbol: string; weight: number }[] {
-  return ASSETS.filter((a) => DEFAULT_BLEND_WEIGHTS[a]).map((a) => ({ symbol: UNIVERSE[a].benchmarkEtf, weight: DEFAULT_BLEND_WEIGHTS[a]! }))
+  return FUND_ASSETS.filter((a) => DEFAULT_BLEND_WEIGHTS[a] && UNIVERSE[a].benchmarkEtf).map((a) => ({ symbol: UNIVERSE[a].benchmarkEtf!, weight: DEFAULT_BLEND_WEIGHTS[a]! }))
 }
 
 export const DEFAULT_PORTFOLIO_SETTINGS: PortfolioSettings = {
@@ -477,14 +478,17 @@ export function spotLabel(spec: AssetSpec): string {
 
 /** A Yahoo symbol listed in BENCHMARKS, or 'blend' (the settings blend). */
 export type BenchmarkId = string
-/** From the universe: each asset's benchmark ETF, then each asset's reference series, then the blend. */
+/** From the fund's universe: each asset's benchmark ETF (when listed), then each asset's reference series, then the blend. */
 export const BENCHMARKS: { id: BenchmarkId; label: string }[] = [
-  ...ASSETS.map((a) => ({ id: UNIVERSE[a].benchmarkEtf, label: UNIVERSE[a].benchmarkEtf })),
-  ...ASSETS.map((a) => ({ id: UNIVERSE[a].spot, label: spotLabel(UNIVERSE[a]) })),
+  ...FUND_ASSETS.flatMap((a) => {
+    const etf = UNIVERSE[a].benchmarkEtf
+    return etf ? [{ id: etf, label: etf }] : []
+  }),
+  ...FUND_ASSETS.map((a) => ({ id: UNIVERSE[a].spot, label: spotLabel(UNIVERSE[a]) })),
   { id: 'blend', label: 'Blend' },
 ]
-/** Default benchmark: the first asset's benchmark ETF. */
-export const DEFAULT_BENCHMARK: BenchmarkId = UNIVERSE[ASSETS[0]].benchmarkEtf
+/** Default benchmark: gold's benchmark ETF (gold always has one). */
+export const DEFAULT_BENCHMARK: BenchmarkId = UNIVERSE.gold.benchmarkEtf!
 
 export interface DrawdownInfo {
   maxDrawdown: number

@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { ASSETS, MACRO_SYMBOLS, RELATIVE_VALUE_PAIRS, UNIVERSE, type AssetId } from '../../shared/universe.js'
-import { featuresFor, isOptionalFor } from '../../shared/ml.js'
+import { MACRO_SYMBOLS, RELATIVE_VALUE_PAIRS, UNIVERSE, type AssetId } from '../../shared/universe.js'
+import { ML_ASSETS, featuresFor, isOptionalFor } from '../../shared/ml.js'
 import { getSetting, readDailyBars, setSetting, upsertDailyBars, type DailyBar } from '../db/repo.js'
 import { listContracts, readMacro, readRootBars } from '../db/shared-repo.js'
 import { readSpeculator } from '../macro/cot-repo.js'
@@ -12,15 +12,15 @@ import { buildFeatureMatrix, matrixToCsv, type FeatureMatrix, type MacroId, type
 // Loads the ML inputs from SQLite (fetching Yahoo history when missing or
 // stale) and writes the feature matrix for the Python pipeline.
 
-/** Yahoo inputs: every asset's reference series, the cross-asset factors, every benchmark ETF. */
+/** Yahoo inputs: every modelled asset's reference series, the cross-asset factors, every listed benchmark ETF. */
 export const ML_SYMBOLS: readonly string[] = [
   ...new Set([
-    ...ASSETS.map((a) => UNIVERSE[a].spot),
+    ...ML_ASSETS.map((a) => UNIVERSE[a].spot),
     MACRO_SYMBOLS.dxy,
     MACRO_SYMBOLS.us10y,
     MACRO_SYMBOLS.vix,
     MACRO_SYMBOLS.spx,
-    ...ASSETS.map((a) => UNIVERSE[a].benchmarkEtf),
+    ...ML_ASSETS.flatMap((a) => (UNIVERSE[a].benchmarkEtf ? [UNIVERSE[a].benchmarkEtf] : [])),
   ]),
 ]
 const MACRO_IDS: MacroId[] = ['DFII10', 'T10YIE', 'DTWEXBGS', 'VIXCLS', 'GVZCLS']
@@ -134,7 +134,8 @@ export function loadFeatureMatrix(metal: AssetId): FeatureMatrix {
     tnx: toPoints(yahooBars(MACRO_SYMBOLS.us10y)),
     vix: toPoints(yahooBars(MACRO_SYMBOLS.vix)),
     spy: toPoints(yahooBars(MACRO_SYMBOLS.spx)),
-    etf: toPoints(yahooBars(spec.benchmarkEtf)),
+    // No listed fund (soybean meal): the ETF flow/premium features stay empty and are dropped as optional.
+    etf: spec.benchmarkEtf ? toPoints(yahooBars(spec.benchmarkEtf)) : [],
     macro,
     // Speculator positions: managed money (disagg) or leveraged funds (TFF).
     cot: spec.cot

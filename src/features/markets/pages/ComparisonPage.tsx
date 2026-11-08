@@ -16,7 +16,7 @@ import { dateTick, rechartsStyle } from '../charts/recharts'
 // (gold/silver: GC=F, SI=F, GLD, SLV, SPY, DXY).
 const DEFAULT_PAIR = RELATIVE_VALUE_PAIRS[0]
 const DEFAULT_ASSETS = DEFAULT_PAIR ? [UNIVERSE[DEFAULT_PAIR.numerator], UNIVERSE[DEFAULT_PAIR.denominator]] : [UNIVERSE[ASSETS[0]]]
-const DEFAULT = [...DEFAULT_ASSETS.map((u) => u.spot), ...DEFAULT_ASSETS.map((u) => u.benchmarkEtf), 'SPY', MACRO_SYMBOLS.dxy]
+const DEFAULT = [...DEFAULT_ASSETS.map((u) => u.spot), ...DEFAULT_ASSETS.flatMap((u) => (u.benchmarkEtf ? [u.benchmarkEtf] : [])), 'SPY', MACRO_SYMBOLS.dxy]
 const RANGES = ['1M', '3M', '6M', '1Y', '5Y', 'MAX'] as const satisfies readonly TimeRange[]
 const GROUPS = [
   ...ASSETS.map((a) => ({ label: UNIVERSE[a].label, symbols: assetInstruments(a) })),

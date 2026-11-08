@@ -39,8 +39,8 @@ function displayName(f: FuturesProduct): string {
   return f.name.replace(new RegExp(`^${f.exchange} `), "");
 }
 
-function structures(root: string, metal: AssetId, name: string, pointValue: number): Instrument[] {
-  const base = { product: root, metal, pointValue, dataset: GLBX, stypeIn: "continuous" } as const;
+function structures(root: string, metal: AssetId, name: string, pointValue: number, dataset: string = GLBX): Instrument[] {
+  const base = { product: root, metal, pointValue, dataset, stypeIn: "continuous" } as const;
   return [
     { ...base, id: `${root}.out`, label: `${name} — front outright`, kind: "outright", legs: [{ symbol: leg(root, 0), weight: 1 }] },
     {
@@ -81,7 +81,7 @@ function structures(root: string, metal: AssetId, name: string, pointValue: numb
 export const RELATIVE_VALUE: Instrument[] = resolvedPairs().flatMap(pairInstruments);
 
 export const REGISTRY: Instrument[] = [
-  ...ASSETS.flatMap((asset) => UNIVERSE[asset].futures.flatMap((f) => structures(f.root, asset, displayName(f), f.pointValue))),
+  ...ASSETS.flatMap((asset) => UNIVERSE[asset].futures.flatMap((f) => structures(f.root, asset, displayName(f), f.pointValue, f.dataset))),
   ...RELATIVE_VALUE,
 ];
 

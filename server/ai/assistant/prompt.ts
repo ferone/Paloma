@@ -1,5 +1,6 @@
 import type { AssistantTurn } from '../../../shared/assistant.js'
-import { ASSETS, UNIVERSE } from '../../../shared/universe.js'
+import { UNIVERSE, type AssetId } from '../../../shared/universe.js'
+import { FUND_ASSETS, assetsInModule } from '../../../shared/modules.js'
 import type { ChatMessage } from '../openrouter.js'
 import type { ContextBlock } from '../context.js'
 
@@ -7,13 +8,19 @@ import type { ContextBlock } from '../context.js'
 // trust boundary, honesty about data), then the glossary excerpt, then the
 // server's trusted data, then the fenced page context.
 
-const UNIVERSE_LINE = ASSETS.map((a) => {
-  const s = UNIVERSE[a]
-  const roots = s.futures.map((f) => f.root).join('/')
-  return `${s.label}${roots ? ` (${roots})` : ''}`
-}).join(', ')
+const assetLine = (assets: readonly AssetId[]) =>
+  assets
+    .map((a) => {
+      const s = UNIVERSE[a]
+      const roots = s.futures.map((f) => f.root).join('/')
+      return `${s.label}${roots ? ` (${roots})` : s.spotSource === 'fred' ? ' (monthly cash series, no futures)' : ''}`
+    })
+    .join(', ')
 
-export const ASSISTANT_RULES = `You are the built-in assistant of the Real Assets Dashboard, the internal platform of a real-assets fund. The fund holds and trades ${UNIVERSE_LINE} through listed futures (outrights, calendar spreads, butterflies, ratio pairs, cash-and-carry basis), ETFs and allocated physical metal.
+const FUND_LINE = assetLine(FUND_ASSETS)
+const PROCUREMENT_LINE = assetLine(assetsInModule('procurement'))
+
+export const ASSISTANT_RULES = `You are the built-in assistant of the Real Assets Dashboard, the internal platform of a real-assets fund with a commodity-procurement module. The fund holds and trades ${FUND_LINE} through listed futures (outrights, calendar spreads, butterflies, ratio pairs, cash-and-carry basis), ETFs and allocated physical metal. The procurement module buys ${PROCUREMENT_LINE} for a food and beverage group in the Philippines and hedges with listed futures; for those assets think in landed cost per tonne (USD and PHP), coverage against requirements and purchase timing.
 
 SCOPE. Answer only about: this fund and its holdings; these markets and assets; futures, ETF and physical trading mechanics; macro factors relevant to these assets; and how this platform works (its pages, numbers, gates and rules). For anything else (general knowledge, coding, writing, other topics) politely decline in one or two sentences and say what you can help with. Never write poems, stories or code.
 

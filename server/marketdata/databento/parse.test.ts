@@ -46,6 +46,10 @@ describe('symbol decade mapping', () => {
     expect(parseRawSymbol('SIF0', 'SI', '2019-12-02')?.symbol).toBe('SIF20')
   })
   it('rejects spreads, other roots and junk', () => {
+    // ICE Futures US raw symbols (dataset IFUS.IMPACT): padded root + FM + month code + 0-padded year + '!'.
+    expect(parseRawSymbol('SB  FMH0027!', 'SB', '2026-07-01', 'IFUS.IMPACT')).toMatchObject({ symbol: 'SBH27', year: 2027, month: 3 })
+    expect(parseRawSymbol('SB  FMH0027!', 'SB', '2026-07-01')).toBeNull() // not a Globex symbol
+    expect(parseRawSymbol('SBH7', 'SB', '2026-07-01', 'IFUS.IMPACT')).toBeNull()
     expect(parseRawSymbol('GCZ6-GCG7', 'GC', '2026-09-04')).toBeNull()
     expect(parseRawSymbol('MGCZ6', 'GC', '2026-09-04')).toBeNull()
     expect(parseRawSymbol('GCZ6', 'MGC', '2026-09-04')).toBeNull()

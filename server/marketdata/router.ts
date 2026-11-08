@@ -177,7 +177,7 @@ router.get('/symbols', (_req, res) => {
 })
 
 function sourceLabel(s: string): string {
-  return s === 'databento' ? 'Databento GLBX.MDP3' : s === 'yahoo' ? 'Yahoo Finance' : s
+  return s === 'databento' ? 'Databento (GLBX.MDP3 · IFUS.IMPACT)' : s === 'yahoo' ? 'Yahoo Finance' : s === 'fred' ? 'FRED (IMF cash series)' : s
 }
 
 // ── Export ──────────────────────────────────────────────────────────────────

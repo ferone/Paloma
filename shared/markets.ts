@@ -104,7 +104,8 @@ export type PremiumMethod = 'nav' | 'modeled' | 'none'
 export interface EtfRow {
   symbol: string
   name: string
-  kind: 'physical' | 'miners'
+  /** physical: holds the metal/coins; futures: holds a strip of futures (Teucrium grain funds); miners: equity proxy. */
+  kind: 'physical' | 'futures' | 'miners'
   price: number
   changePercent: number | null
   volume: number | null

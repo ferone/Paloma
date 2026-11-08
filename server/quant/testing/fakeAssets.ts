@@ -33,6 +33,7 @@ export const FAKE_CASH: FuturesProduct = {
   root: "BTC",
   name: "CME Fake Bitcoin",
   exchange: "CME",
+  dataset: "GLBX.MDP3",
   yahoo: "BTC=F",
   contractSize: 5,
   pointValue: 5,

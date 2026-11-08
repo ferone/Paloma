@@ -1,4 +1,4 @@
-import { ASSETS, MACRO_SYMBOLS, RELATIVE_VALUE_PAIRS, UNIVERSE, assetsInClass, type AssetId, type AssetSpec, type CotSpec } from '../../shared/universe.js'
+import { ASSETS, MACRO_SYMBOLS, RELATIVE_VALUE_PAIRS, UNIVERSE, assetsInClass, pairScale, type AssetId, type AssetSpec, type CotSpec } from '../../shared/universe.js'
 import { ARTIFACTS, type MacroDashboardLite } from '../../shared/artifacts.js'
 import type {
   CorrelationFactor,
@@ -38,10 +38,16 @@ import { buildRegime, buildScorecard } from './scorecard.js'
 
 // ── Reading ────────────────────────────────────────────────────────────────
 
-/** Points for a catalog id: macro_series for FRED/derived ids, prices_daily (yahoo) closes for price ids. */
+/** Points for a catalog id: macro_series for FRED/derived ids, prices_daily closes for price ids (yahoo, or fred for a cash series). */
 export function readSeriesPoints(id: string, from?: string): SeriesPoint[] {
   const px = PRICE_SERIES.find((p) => p.id === id)
-  if (px) return readDailyBars(px.symbol, { source: 'yahoo', from }).map((b) => ({ date: b.date, value: b.close }))
+  if (px) {
+    if (px.source === 'fred') {
+      const daily = readDailyBars(px.symbol, { source: 'fred', from })
+      return daily.length ? daily.map((b) => ({ date: b.date, value: b.close })) : readMacro(px.symbol, from).map((p) => ({ date: p.date, value: p.value }))
+    }
+    return readDailyBars(px.symbol, { source: 'yahoo', from }).map((b) => ({ date: b.date, value: b.close }))
+  }
   return readMacro(id, from).map((p) => ({ date: p.date, value: p.value }))
 }
 
@@ -55,8 +61,9 @@ function sourceLabel(meta: MacroSeriesMeta): string {
   if (pair) return `Yahoo ${UNIVERSE[pair.numerator].spot} / ${UNIVERSE[pair.denominator].spot}`
   if (meta.id === 'DXY') return 'Yahoo DX-Y.NYB'
   if (meta.id === 'QQQ') return 'Yahoo QQQ'
+  if (meta.id === 'USDPHP') return 'Yahoo PHP=X (indicative)'
   const px = PRICE_SERIES.find((p) => p.id === meta.id)
-  return px ? `Yahoo ${px.symbol}` : meta.source
+  return px ? `${px.source === 'fred' ? 'FRED' : 'Yahoo'} ${px.symbol}` : meta.source
 }
 
 export function provenanceFor(meta: MacroSeriesMeta, points: SeriesPoint[]): Provenance {
@@ -334,11 +341,17 @@ async function fetchYahooCloses(symbol: string): Promise<SeriesPoint[]> {
   return [...byDate.entries()].map(([date, b]) => ({ date, value: b.close })).sort((a, b) => (a.date < b.date ? -1 : 1))
 }
 
-/** Yahoo symbols the macro refresh caches: every asset's reference price, DXY, SPY (+ QQQ once crypto exists). */
+/** Yahoo symbols the macro refresh caches: every asset's Yahoo reference price, DXY, SPY (+ QQQ once crypto exists, + PHP=X once an agri asset exists). */
 export function macroYahooSymbols(): string[] {
-  const syms = [...ASSETS.map((a) => UNIVERSE[a].spot), MACRO_SYMBOLS.dxy, MACRO_SYMBOLS.spx]
+  const syms = [...ASSETS.filter((a) => (UNIVERSE[a].spotSource ?? 'yahoo') === 'yahoo').map((a) => UNIVERSE[a].spot), MACRO_SYMBOLS.dxy, MACRO_SYMBOLS.spx]
   if (seriesActive('QQQ')) syms.push('QQQ')
+  if (seriesActive('USDPHP')) syms.push(MACRO_SYMBOLS.usdphp)
   return [...new Set(syms)]
+}
+
+/** FRED series that double as an asset's reference price (barley): mirrored into prices_daily (source 'fred') so quotes and charts read one table. */
+function cashSpotSeries(): string[] {
+  return ASSETS.filter((a) => UNIVERSE[a].spotSource === 'fred').map((a) => UNIVERSE[a].spot)
 }
 
 export async function refreshFred(ctx: JobContext = noop): Promise<string> {
@@ -356,6 +369,7 @@ export async function refreshFred(ctx: JobContext = noop): Promise<string> {
       via = r.via
       fetched.set(s.id, r.points)
       n += upsertMacro(r.points.map((p) => ({ seriesId: s.id, date: p.date, value: p.value, source: 'fred' })))
+      if (cashSpotSeries().includes(s.id)) upsertDailyBars(r.points.map((p) => ({ symbol: s.id, date: p.date, close: p.value, source: 'fred' })))
     } catch (err) {
       errors.push(`${s.id}: ${err instanceof Error ? err.message : String(err)}`)
       ctx.log(`FRED ${s.id} failed: ${err instanceof Error ? err.message : String(err)}`)
@@ -386,7 +400,11 @@ export async function refreshFred(ctx: JobContext = noop): Promise<string> {
   for (const p of RELATIVE_VALUE_PAIRS) {
     const num = yahoo.get(UNIVERSE[p.numerator].spot)
     const den = yahoo.get(UNIVERSE[p.denominator].spot)
-    if (num && den) n += upsertMacro(ratioSeries(num, den).map((x) => ({ seriesId: ratioSeriesId(p), date: x.date, value: x.value, source: 'yahoo' })))
+    if (!num || !den) continue
+    // Pairs compared per tonne (soybean meal / corn) scale each leg by its tonne factor first.
+    const k = pairScale(p)
+    const scaled = (pts: SeriesPoint[], f: number) => (f === 1 ? pts : pts.map((x) => ({ date: x.date, value: x.value * f })))
+    n += upsertMacro(ratioSeries(scaled(num, k.num), scaled(den, k.den)).map((x) => ({ seriesId: ratioSeriesId(p), date: x.date, value: x.value, source: 'yahoo' })))
   }
   const store = (seriesId: string, symbol: string) => {
     const s = yahoo.get(symbol)
@@ -394,6 +412,7 @@ export async function refreshFred(ctx: JobContext = noop): Promise<string> {
   }
   store('DXY', MACRO_SYMBOLS.dxy)
   if (seriesActive('QQQ')) store('QQQ', 'QQQ')
+  if (seriesActive('USDPHP')) store('USDPHP', MACRO_SYMBOLS.usdphp)
 
   const ok = fredSeries.length - errors.filter((e) => fredSeries.some((s) => e.startsWith(`${s.id}:`))).length
   const msg = `FRED ${ok}/${fredSeries.length} series via ${via || 'n/a'} · ${n} points upserted${errors.length ? ` · ${errors.length} error(s): ${errors.join('; ').slice(0, 300)}` : ''}`

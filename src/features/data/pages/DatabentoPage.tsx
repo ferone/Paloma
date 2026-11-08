@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { futuresProduct } from '@shared/universe'
+import clsx from 'clsx'
+import { datasetOfRoot, futuresProduct } from '@shared/universe'
 import { DATABENTO_ROOTS, DATABENTO_SCHEMAS, type CostEstimate, type DatabentoRoot, type DatabentoSchema } from '@shared/marketdata'
-import { fmtAge, fmtDate, fmtUsd } from '../../../design/format'
+import { fmtAge, fmtDate, fmtPct, fmtUsd } from '../../../design/format'
 import { Button, Chip, DataTable, ErrorNote, Explainer, Field, Input, NotConfiguredState, Panel, PanelSkeleton, Stat, isNotConfigured, type Column } from '../../../ui'
 import { JobProgress } from '../JobProgress'
 import { OpenInterestNote } from '../OpenInterestNote'
@@ -71,18 +72,36 @@ export default function DatabentoPage() {
 
   const invalid = !roots.length || !schemas.length || !start || (!!end && end <= start)
   const cap = est ? capFor(est.total) : 0
+  const ceiling = s.ceilingUsd ?? 100
+  const used = ceiling > 0 ? Math.min(1, s.spend.totalUsd / ceiling) : 1
+  const historyStarts = s.historyStarts ?? {}
+  const withHistory = new Set(s.rootsWithHistory ?? [])
+  // The earliest licensed date among the selected roots (an ICE root clamps later than Globex).
+  const minStart = roots.length ? roots.map((r) => historyStarts[r] ?? s.historyStart).sort()[0] : s.historyStart
 
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-4 rounded-lg border border-border bg-surface p-4 sm:grid-cols-4">
         <Stat size="sm" label="Budget per pull" value={fmtUsd(s.budget)} hint="DATABENTO_BUDGET; larger pulls need explicit confirmation" />
-        <Stat size="sm" label="Spent to date" value={usd(s.spend.totalUsd)} hint="Sum of pre-pull estimates" />
+        <div>
+          <Stat size="sm" label="Spent to date" value={`${usd(s.spend.totalUsd)} of ${fmtUsd(ceiling, 0)}`} hint="Cumulative ledger of pre-pull estimates; imports count $0" />
+          <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-surface-2" role="img" aria-label={`${fmtPct(used, 0)} of the Databento ceiling used`}>
+            <div className={clsx('h-full rounded-full', used >= 0.9 ? 'bg-neg' : 'bg-brand')} style={{ width: `${Math.round(used * 100)}%` }} />
+          </div>
+        </div>
         <Stat size="sm" label="Paid pulls" value={s.spend.pulls} hint={s.spend.lastPullAt ? `last ${fmtAge(s.spend.lastPullAt)}` : 'none yet'} />
-        <Stat size="sm" label="History from" value={<span className="text-base">{fmtDate(s.historyStart)}</span>} hint="GLBX.MDP3 licensed start" />
+        <Stat
+          size="sm"
+          label="History from"
+          value={<span className="text-base">{fmtDate(s.historyStart)}</span>}
+          hint={Object.entries(s.datasets ?? {})
+            .map(([ds, d]) => `${ds} ${fmtDate(d.historyStart)}`)
+            .join(' · ')}
+        />
       </div>
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <Panel title="Backfill contract history" eyebrow="GLBX.MDP3 · parent symbology" density="dense" provenance={{ source: 'Cost from Databento metadata.get_cost (free, nothing downloaded)' }}>
+        <Panel title="Backfill contract history" eyebrow="GLBX.MDP3 · IFUS.IMPACT · parent symbology" density="dense" provenance={{ source: 'Cost from Databento metadata.get_cost (free, nothing downloaded)' }}>
           <form
             className="space-y-4"
             onSubmit={(e) => {
@@ -108,7 +127,13 @@ export default function DatabentoPage() {
                       }}
                     />
                     <span className="num font-medium">{r}</span>
-                    <span className="text-xs text-muted">{futuresProduct(r)?.name}</span>
+                    <span className="text-xs text-muted">{futuresProduct(r)?.name ?? (r === 'ZS' ? 'CBOT Soybeans (history only)' : r)}</span>
+                    {datasetOfRoot(r) === 'IFUS.IMPACT' && <Chip tone="neutral">ICE</Chip>}
+                    {!withHistory.has(r) && (
+                      <span className="text-2xs text-faint" title="The nightly job only extends roots that already hold history; start this one with a backfill here">
+                        no history yet
+                      </span>
+                    )}
                   </label>
                 ))}
               </div>
@@ -134,8 +159,8 @@ export default function DatabentoPage() {
               </div>
             </fieldset>
             <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Start" hint={`Earliest ${s.historyStart}`}>
-                <Input type="date" className="num" min={s.historyStart} value={start} onChange={(e) => {
+              <Field label="Start" hint={`Earliest ${minStart} for the selected roots (each dataset clamps to its own licence)`}>
+                <Input type="date" className="num" min={minStart} value={start} onChange={(e) => {
                     setStart(e.target.value)
                     resetEstimate()
                   }} required />
@@ -257,8 +282,14 @@ export default function DatabentoPage() {
               (2010 → today): GC bars ≈ $1.55, GC open interest ≈ $0.99, SI bars ≈ $1.13, MGC bars ≈ $0.54.
             </p>
             <p>
-              The daily incremental job resumes from the last stored date for bars and open interest of every root, and is capped at $1 in total (or the
-              budget, if lower). Open interest was never backfilled; it accrues from the first incremental run onward.
+              The daily incremental job resumes from the last stored date for bars and open interest of every root that <em>already has</em> stored history
+              (or is on the auto-pull list in Settings), and is capped at $1 in total (or the budget, if lower). A new root is never pulled by accident:
+              start it with a backfill here. Open interest was never backfilled; it accrues from the first incremental run onward.
+            </p>
+            <p>
+              Every download also checks the <strong>cumulative ceiling</strong> ({fmtUsd(ceiling, 0)}, Settings → Data spend guard): no pull starts once the
+              ledger plus its estimate would pass it. History imported from the CommodityFutures project is recorded at $0 so those windows are never paid
+              for again.
             </p>
           </Explainer>
         </div>

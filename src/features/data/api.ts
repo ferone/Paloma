@@ -35,9 +35,18 @@ export type RegisteredJob = JobStatus & { description: string }
 export interface DatabentoStatus {
   configured: boolean
   budget: number
+  /** Cumulative ceiling the ledger may reach, and what is left under it. */
+  ceilingUsd: number
+  remainingUsd: number
   roots: DatabentoRoot[]
   schemas: DatabentoSchema[]
+  /** Earliest licensed date of any dataset (GLBX); per-root starts in `historyStarts`. */
   historyStart: string
+  historyStarts: Record<string, string>
+  datasets: Record<string, { label: string; historyStart: string }>
+  /** Roots that already hold Databento-sourced bars (the nightly job extends only these, plus `autoRoots`). */
+  rootsWithHistory: string[]
+  autoRoots: string[]
   spend: DatabentoSpend
   backfill: JobStatus | null
   /** Open interest collected per root (going forward; never backfilled). */

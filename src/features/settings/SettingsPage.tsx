@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import type { IntegrationStatus } from '@shared/api'
+import { DATABENTO_ROOTS } from '@shared/marketdata'
 import { api } from '../../api/client'
 import { requestAdminToken, setAdminToken } from '../../api/admin'
 import { Button, Chip, Field, Input, PageHeader, Panel } from '../../ui'
@@ -55,29 +56,65 @@ export default function SettingsPage() {
 function BudgetPanel() {
   const general = useGeneralSettings()
   const save = useSaveGeneral()
-  // null = untouched, so the field shows the saved value without syncing state.
+  // null = untouched, so the fields show the saved values without syncing state.
   const [edit, setEdit] = useState<string | null>(null)
+  const [editCeiling, setEditCeiling] = useState<string | null>(null)
   const draft = edit ?? (general.data ? String(general.data.databentoBudget) : '')
-  const setDraft = setEdit
+  const draftCeiling = editCeiling ?? (general.data ? String(general.data.databentoCeilingUsd) : '')
   const n = Number(draft)
-  const dirty = general.data !== undefined && draft !== '' && Number.isFinite(n) && n !== general.data.databentoBudget
+  const c = Number(draftCeiling)
+  const dirtyBudget = general.data !== undefined && draft !== '' && Number.isFinite(n) && n !== general.data.databentoBudget
+  const dirtyCeiling = general.data !== undefined && draftCeiling !== '' && Number.isFinite(c) && c !== general.data.databentoCeilingUsd
+  const dirty = dirtyBudget || dirtyCeiling
+  const autoRoots = general.data?.databentoAutoRoots ?? []
 
   function submit(e: FormEvent) {
     e.preventDefault()
-    if (dirty) save.mutate({ databentoBudget: n }, { onSuccess: () => setEdit(null) })
+    if (!dirty) return
+    save.mutate(
+      { ...(dirtyBudget ? { databentoBudget: n } : {}), ...(dirtyCeiling ? { databentoCeilingUsd: c } : {}) },
+      {
+        onSuccess: () => {
+          setEdit(null)
+          setEditCeiling(null)
+        },
+      },
+    )
+  }
+
+  const toggleRoot = (root: string) => {
+    const next = autoRoots.includes(root) ? autoRoots.filter((r) => r !== root) : [...autoRoots, root]
+    save.mutate({ databentoAutoRoots: next })
   }
 
   return (
     <Panel title="Data spend guard" eyebrow="Databento">
       <form onSubmit={submit} className="flex flex-wrap items-end gap-3">
         <Field label="Max cost per pull (USD)" hint="Any download estimated above this is refused unless explicitly overridden." className="w-56">
-          <Input type="number" min={0} max={1000} step={0.5} value={draft} onChange={(e) => setDraft(e.target.value)} />
+          <Input type="number" min={0} max={1000} step={0.5} value={draft} onChange={(e) => setEdit(e.target.value)} />
+        </Field>
+        <Field label="Cumulative ceiling (USD)" hint="Total the Databento ledger may reach; set it to the free quota you have left." className="w-56">
+          <Input type="number" min={0} max={10000} step={1} value={draftCeiling} onChange={(e) => setEditCeiling(e.target.value)} />
         </Field>
         <Button type="submit" size="sm" variant="primary" disabled={!dirty || save.isPending}>
           Save
         </Button>
         {save.isSuccess && !dirty && <span className="text-xs text-pos-text">Saved</span>}
       </form>
+      <fieldset className="mt-4 border-t border-border pt-3">
+        <legend className="label mb-1.5">Auto-pull roots</legend>
+        <p className="mb-2 text-xs leading-relaxed text-muted">
+          Roots with stored history are pulled nightly anyway. Tick a root here to let the nightly job <em>start</em> it from scratch — that is a paid pull.
+        </p>
+        <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+          {DATABENTO_ROOTS.map((r) => (
+            <label key={r} className="flex cursor-pointer items-center gap-1.5 text-sm">
+              <input type="checkbox" className="size-3.5 accent-brand" checked={autoRoots.includes(r)} disabled={save.isPending || !general.data} onChange={() => toggleRoot(r)} />
+              <span className="num">{r}</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
     </Panel>
   )
 }

@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { DATABENTO_ROOTS } from '../../shared/marketdata.js'
+import { ASSETS } from '../../shared/universe.js'
 import { useTestDb } from '../db/client.js'
 import { upsertContractBars, upsertContracts } from '../db/shared-repo.js'
 import { contractRow } from './contracts.js'
 import { DatabentoClient } from './databento/client.js'
 import { incrementalRequests } from './databento/ingest.js'
-import { INCREMENTAL_CAP, runIncremental } from './jobs.js'
+import { INCREMENTAL_CAP, candidateRoots, runIncremental } from './jobs.js'
 import { incrementalResumeDate, oiCoverage, openInterestCoverage } from './open-interest.js'
 import { databentoSpend } from './repo.js'
 
@@ -106,18 +106,44 @@ describe('daily Databento incremental job', () => {
     expect(await runIncremental(noCtx, {}, { client: null, budget: 5 })).toMatch(/^Skipped: Databento is not configured/)
   })
 
-  it('pulls bars AND open interest (statistics) for every universe root', async () => {
+  // Every enabled asset's root, as if each already held Databento history (the nightly job extends, never starts, a root).
+  const ROOTS = candidateRoots(ASSETS)
+  const withHistory = { history: new Set(ROOTS), autoRoots: [] as string[] }
+
+  it('pulls bars AND open interest (statistics) for every universe root with history', async () => {
     const { client, ranges } = fakeClient(0.0001)
-    await runIncremental(noCtx, {}, { client, budget: 5, today: '2026-09-30' })
-    for (const root of DATABENTO_ROOTS) {
+    await runIncremental(noCtx, {}, { client, budget: 5, today: '2026-09-30', ...withHistory })
+    for (const root of ROOTS) {
       expect(ranges.filter((r) => r.root === root).map((r) => r.schema)).toContain('statistics')
       expect(ranges.filter((r) => r.root === root).map((r) => r.schema)).toContain('ohlcv-1d')
     }
+    // The history-only extra root (ZS) is never part of the nightly plan unless allowed.
+    expect(ranges.some((r) => r.root === 'ZS')).toBe(false)
+  })
+
+  it('never starts a root without stored history: it is listed, not pulled', async () => {
+    const { client, ranges } = fakeClient(0.0001)
+    const out = await runIncremental(noCtx, {}, { client, budget: 5, today: '2026-09-30', history: new Set(['GC']), autoRoots: [] })
+    expect(new Set(ranges.map((r) => r.root))).toEqual(new Set(['GC']))
+    expect(out).toMatch(/ZM: no stored history yet/)
+    // An allow-listed root is started from today − 30 d; GC's window was already covered above, so it is not paid for twice.
+    const again = fakeClient(0.0001)
+    const out2 = await runIncremental(noCtx, {}, { client: again.client, budget: 5, today: '2026-09-30', history: new Set(['GC']), autoRoots: ['ZM'] })
+    expect(new Set(again.ranges.map((r) => r.root))).toEqual(new Set(['ZM']))
+    expect(out2).toMatch(/ZM from 2026-08-31/)
+    expect(out2).not.toMatch(/ZM: no stored history/)
+  })
+
+  it('stops at the cumulative ceiling and says so', async () => {
+    const { client } = fakeClient(0.3)
+    const out = await runIncremental(noCtx, {}, { client, budget: 5, today: '2026-09-30', ceilingUsd: 0.1, ...withHistory })
+    expect(databentoSpend().totalUsd).toBe(0)
+    expect(out).toMatch(/cumulative ceiling is reached/)
   })
 
   it('shares one cap across roots: what does not fit is skipped, total spend never passes the cap', async () => {
     const { client } = fakeClient(0.3)
-    const out = await runIncremental(noCtx, {}, { client, budget: 5, today: '2026-09-30' })
+    const out = await runIncremental(noCtx, {}, { client, budget: 5, today: '2026-09-30', ...withHistory })
     expect(databentoSpend().totalUsd).toBeLessThanOrEqual(INCREMENTAL_CAP + 1e-9)
     expect(databentoSpend().totalUsd).toBeGreaterThan(0)
     expect(out).toMatch(/skipped, \$0\.6000 is over the \$0\.\d+ left/)
@@ -125,8 +151,8 @@ describe('daily Databento incremental job', () => {
 
   it('a budget below the cap is the cap', async () => {
     const { client, ranges } = fakeClient(0.3)
-    const out = await runIncremental(noCtx, {}, { client, budget: 0.5, today: '2026-09-30' })
+    const out = await runIncremental(noCtx, {}, { client, budget: 0.5, today: '2026-09-30', ...withHistory })
     expect(ranges).toHaveLength(0)
-    expect(out.match(/skipped/g)).toHaveLength(DATABENTO_ROOTS.length)
+    expect(out.match(/skipped/g)).toHaveLength(ROOTS.length)
   })
 })

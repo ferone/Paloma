@@ -4,8 +4,9 @@ import { useTestDb } from '../../db/client.js'
 import { readDailyBars } from '../../db/repo.js'
 import { listContracts, readContractBars } from '../../db/shared-repo.js'
 import { DatabentoClient } from './client.js'
-import { OverBudgetError, assertWithinBudget, clampRange, costLimit, estimate } from './cost.js'
-import { ingestDatabento, monthlyWindows, resumeStart, saturdayOnOrBefore } from './ingest.js'
+import { OverBudgetError, OverCeilingError, assertUnderCeiling, assertWithinBudget, clampRange, costLimit, estimate } from './cost.js'
+import { ifusCandidates, incrementalRequests, ingestDatabento, monthlyWindows, resumeStart, saturdayOnOrBefore } from './ingest.js'
+import { decodeOhlcv, foldWeekendBars, parseJsonLines, pickDailyBar, type DbnOhlcvRecord } from './parse.js'
 import { databentoSpend } from '../repo.js'
 import type { CostEstimate } from '../../../shared/marketdata.js'
 
@@ -71,6 +72,53 @@ describe('cost guard', () => {
     const gc = calls.find((c) => c.path === 'metadata.get_cost')!
     expect(gc.params.get('symbols')).toBe('GC.FUT')
     expect(gc.params.get('stype_in')).toBe('parent')
+    expect(gc.params.get('dataset')).toBe('GLBX.MDP3')
+  })
+
+  it('groups roots by dataset: one range call per dataset, ICE sugar clamped to its own licence start', async () => {
+    const { client, calls } = fakeClient({ costPerCall: 0.5 })
+    const e = await estimate(client, { roots: ['GC', 'SB'], start: '2010-06-06', schemas: ['ohlcv-1d'] }, 10)
+    const ranges = calls.filter((c) => c.path === 'metadata.get_dataset_range').map((c) => c.params.get('dataset'))
+    expect(ranges.sort()).toEqual(['GLBX.MDP3', 'IFUS.IMPACT'])
+    const sb = calls.find((c) => c.path === 'metadata.get_cost' && c.params.get('symbols') === 'SB.FUT')!
+    expect(sb.params.get('dataset')).toBe('IFUS.IMPACT')
+    expect(sb.params.get('start')).toBe('2018-12-23')
+    const gc = calls.find((c) => c.path === 'metadata.get_cost' && c.params.get('symbols') === 'GC.FUT')!
+    expect(gc.params.get('start')).toBe('2010-06-06')
+    expect(e.dataset).toBe('GLBX.MDP3 · IFUS.IMPACT')
+    expect(e.start).toBe('2010-06-06')
+    expect(e.lines.map((l) => l.dataset)).toEqual(['GLBX.MDP3', 'IFUS.IMPACT'])
+  })
+
+  it('the cumulative ceiling is never passed; it is checked against the ledger', () => {
+    expect(() => assertUnderCeiling(14.59, 3.2, 100)).not.toThrow()
+    expect(() => assertUnderCeiling(99, 1.5, 100)).toThrow(OverCeilingError)
+    expect(() => assertUnderCeiling(100, 0.0001, 100)).toThrow(/ceiling/)
+  })
+})
+
+describe('ICE raw symbols and duplicate daily records', () => {
+  it('lists the sugar contracts plausibly listed in a window as ICE raw symbols', () => {
+    const syms = ifusCandidates('SB', { start: '2026-07-01', end: '2026-08-01' })
+    expect(syms).toContain('SB  FMV0026!')
+    expect(syms).toContain('SB  FMH0027!')
+    expect(syms.every((s) => /^SB {2}FM[HKNV]00\d\d!$/.test(s))).toBe(true)
+    // Nothing that expired before the window.
+    expect(syms).not.toContain('SB  FMK0026!')
+  })
+
+  it('keeps one bar per contract and date from the ICE double records (positive low wins, then volume)', () => {
+    const records = parseJsonLines<DbnOhlcvRecord>(fixture('sb-ohlcv-1d.jsonl'))
+    const dec = decodeOhlcv(records, 'SB', {}, 'IFUS.IMPACT')
+    expect(dec.rows).toHaveLength(4)
+    expect(dec.rows[0].contract.symbol).toBe('SBH27')
+    const bars = foldWeekendBars(dec.rows)
+    expect(bars.map((b) => [b.date, b.low, b.volume])).toEqual([
+      ['2026-09-04', 17.99, 41230],
+      ['2026-09-07', 18.1, 39870],
+    ])
+    expect(pickDailyBar([{ close: 0, low: 1, volume: 5 }])).toBeNull()
+    expect(pickDailyBar([{ close: 18, low: 0, volume: 9 }, { close: 18, low: 17.5, volume: 2 }])?.low).toBe(17.5)
   })
 })
 
@@ -163,6 +211,24 @@ describe('ingestDatabento (fixture payloads, in-memory DB)', () => {
       ingestDatabento({ roots: ['SIL'], start: '2026-09-04', end: '2026-09-09', schemas: ['ohlcv-1d', 'statistics'] }, { client, budget: 5 }),
     ).rejects.toThrow(OverBudgetError)
     expect(calls.some((c) => c.path === 'timeseries.get_range')).toBe(false)
+  })
+
+  it('refuses before downloading anything when the cumulative ceiling would be passed', async () => {
+    const { client, calls } = fakeClient({ costPerCall: 0.4 })
+    await expect(
+      ingestDatabento({ roots: ['SIL'], start: '2026-09-04', end: '2026-09-09', schemas: ['ohlcv-1d', 'statistics'], maxCost: 5 }, { client, budget: 5, ceilingUsd: 0.5 }),
+    ).rejects.toThrow(OverCeilingError)
+    expect(calls.some((c) => c.path === 'timeseries.get_range')).toBe(false)
+    expect(databentoSpend().pulls).toBe(0)
+  })
+
+  it('plans the nightly pull only for roots with stored history or on the allow-list', () => {
+    const today = '2026-09-30'
+    const all = incrementalRequests(['GC', 'ZM'], today)
+    expect(all.map((r) => r.root)).toEqual(['GC', 'ZM'])
+    const gated = incrementalRequests(['GC', 'ZM', 'SB'], today, { history: new Set(['GC']), autoRoots: ['SB'] })
+    expect(gated.map((r) => r.root)).toEqual(['GC', 'SB'])
+    expect(gated[1].start).toBe('2026-08-31') // nothing stored: today − 30 d, allowed only because SB is on the list
   })
 
   it('writes contracts, outright bars with OI and the front-month series; records spend', async () => {

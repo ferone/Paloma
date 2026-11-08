@@ -1,9 +1,11 @@
 import { DATABENTO_DATASET, type DatabentoSchema } from '../../../shared/marketdata.js'
+import type { DatabentoDataset } from '../../../shared/universe.js'
 import { decodeSymbology } from './parse.js'
 
 // Thin Databento Historical HTTP client (hist.databento.com, HTTP Basic auth
 // with the API key as the username). Server-only. `fetchImpl` is injectable so
-// the cost guard can be tested without network.
+// the cost guard can be tested without network. Every request names its
+// dataset (CME Globex by default; ICE Futures US for softs).
 
 const HOST = 'https://hist.databento.com/v0'
 
@@ -24,6 +26,15 @@ export class DatabentoHttpError extends Error {
   ) {
     super(message)
   }
+}
+
+export interface RangeQuery {
+  symbols: string[]
+  stypeIn: string
+  schema: DatabentoSchema
+  start: string
+  end: string
+  dataset?: DatabentoDataset
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -68,9 +79,9 @@ export class DatabentoClient {
   }
 
   /** FREE: USD cost of a query, without downloading anything. */
-  async getCost(q: { symbols: string[]; stypeIn: string; schema: DatabentoSchema; start: string; end: string }): Promise<number> {
+  async getCost(q: RangeQuery): Promise<number> {
     const text = await this.get('metadata.get_cost', {
-      dataset: DATABENTO_DATASET,
+      dataset: q.dataset ?? DATABENTO_DATASET,
       symbols: q.symbols.join(','),
       stype_in: q.stypeIn,
       schema: q.schema,
@@ -83,9 +94,9 @@ export class DatabentoClient {
     return cost
   }
 
-  /** FREE: the available history window, per schema when reported. */
-  async getDatasetRange(): Promise<{ start: string; end: string; schema: Record<string, { start: string; end: string }> }> {
-    const body = JSON.parse(await this.get('metadata.get_dataset_range', { dataset: DATABENTO_DATASET })) as {
+  /** FREE: the available history window of a dataset, per schema when reported. */
+  async getDatasetRange(dataset: DatabentoDataset = DATABENTO_DATASET): Promise<{ start: string; end: string; schema: Record<string, { start: string; end: string }> }> {
+    const body = JSON.parse(await this.get('metadata.get_dataset_range', { dataset })) as {
       start: string
       end: string
       schema?: Record<string, { start: string; end: string }>
@@ -94,9 +105,9 @@ export class DatabentoClient {
   }
 
   /** PAID: raw JSON-lines body of timeseries.get_range (symbols mapped onto records). */
-  async getRange(q: { symbols: string[]; stypeIn: string; schema: DatabentoSchema; start: string; end: string }): Promise<string> {
+  async getRange(q: RangeQuery): Promise<string> {
     return this.get('timeseries.get_range', {
-      dataset: DATABENTO_DATASET,
+      dataset: q.dataset ?? DATABENTO_DATASET,
       symbols: q.symbols.join(','),
       stype_in: q.stypeIn,
       schema: q.schema,
@@ -110,11 +121,11 @@ export class DatabentoClient {
   }
 
   /** FREE: instrument_id → raw_symbol over a date range (fallback when records lack `symbol`). */
-  async resolveInstrumentIds(ids: number[], start: string, end: string): Promise<Record<number, string>> {
+  async resolveInstrumentIds(ids: number[], start: string, end: string, dataset: DatabentoDataset = DATABENTO_DATASET): Promise<Record<number, string>> {
     const uniq = [...new Set(ids)].filter((id) => Number.isFinite(id) && id > 0)
     if (!uniq.length) return {}
     const text = await this.get('symbology.resolve', {
-      dataset: DATABENTO_DATASET,
+      dataset,
       symbols: uniq.join(','),
       stype_in: 'instrument_id',
       stype_out: 'raw_symbol',
@@ -122,5 +133,27 @@ export class DatabentoClient {
       end_date: end,
     })
     return decodeSymbology(JSON.parse(text))
+  }
+
+  /**
+   * FREE: do parent symbols (`SB.FUT`) resolve on this dataset? ICE Futures US
+   * is not guaranteed to support parent symbology, so the ingest probes once and
+   * falls back to raw contract symbols when the resolve fails.
+   */
+  async parentSymbologyWorks(root: string, dataset: DatabentoDataset, start: string, end: string): Promise<boolean> {
+    try {
+      const text = await this.get('symbology.resolve', {
+        dataset,
+        symbols: `${root}.FUT`,
+        stype_in: 'parent',
+        stype_out: 'raw_symbol',
+        start_date: start,
+        end_date: end,
+      })
+      return Object.keys(decodeSymbology(JSON.parse(text))).length > 0 || Object.keys((JSON.parse(text) as { result?: object }).result ?? {}).length > 0
+    } catch (err) {
+      if (err instanceof DatabentoHttpError && err.status === 422) return false
+      throw err
+    }
   }
 }

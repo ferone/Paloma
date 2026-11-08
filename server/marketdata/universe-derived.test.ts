@@ -34,9 +34,11 @@ const btc: AssetSpec = {
 }
 
 describe('Databento roots and COT markets come from the universe', () => {
-  it('DATABENTO_ROOTS equals futuresRoots() in universe order', () => {
-    expect([...DATABENTO_ROOTS]).toEqual(futuresRoots())
+  it('DATABENTO_ROOTS starts with futuresRoots() in universe order, then the history-only extras', () => {
+    expect(DATABENTO_ROOTS.slice(0, futuresRoots().length)).toEqual(futuresRoots())
+    expect(DATABENTO_ROOTS.slice(futuresRoots().length)).toEqual(['ZS'])
     for (const r of futuresRoots()) expect(isDatabentoRoot(r)).toBe(true)
+    expect(isDatabentoRoot('ZS')).toBe(true)
     expect(isDatabentoRoot('PLTR')).toBe(false)
   })
 

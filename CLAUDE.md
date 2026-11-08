@@ -51,7 +51,7 @@ DB_PATH=data/demo.db npm run portfolio:seed-demo   # demo ledger in a SEPARATE d
 ```
 - **Databento:**
   - Arguments are `key=value`, because npm swallows `--flags` on Windows.
-  - Every pull is estimated for free first and capped by `DATABENTO_BUDGET` (default $1) unless `maxCost` is given.
+  - Every pull is estimated for free first and capped by `DATABENTO_BUDGET` (default $1) unless `maxCost` is given. On top of that, a **cumulative ceiling** (`databento.ceilingUsd`, env `DATABENTO_CEILING`, default $100 — set it to the free quota left on the account) is checked against the ledger right before every download and can never be overridden per pull. The nightly incremental job only extends roots that already hold Databento history (or are on the `databento.autoRoots` allow-list): a new asset is never pulled from scratch by accident. Roots carry their dataset (`GLBX.MDP3` from 2010-06-06; ICE sugar on `IFUS.IMPACT` from 2018-12-23) and are clamped to it.
   - Backfilling is idempotent (upserts), but re-pulling history is paid again, so check `databento_pulls` before re-running.
   - Use `windowMonths=12` for ohlcv-1d history. The `statistics` schema (open interest) is slow server-side (~90 s per month), so pull it only incrementally.
 - **ML** (`ml/`, `server/ml/`):

@@ -58,13 +58,25 @@ export function recordDatabentoPull(p: {
   estimatedCost: number
   records: number
   rowsWritten: number
+  /** 'databento' (paid here, default) or 'cf-import' (history imported for $0). */
+  source?: string
+  note?: string | null
 }): void {
   getDb()
     .prepare(
-      `INSERT INTO databento_pulls (job_run_id, root, schema, start, end, estimated_cost, records, rows_written)
-       VALUES (@jobRunId, @root, @schema, @start, @end, @estimatedCost, @records, @rowsWritten)`,
+      `INSERT INTO databento_pulls (job_run_id, root, schema, start, end, estimated_cost, records, rows_written, source, note)
+       VALUES (@jobRunId, @root, @schema, @start, @end, @estimatedCost, @records, @rowsWritten, @source, @note)`,
     )
-    .run(p)
+    .run({ ...p, source: p.source ?? 'databento', note: p.note ?? null })
+}
+
+/** Roots that already hold Databento-sourced contract bars (paid pulls or the CF import): the nightly job only extends these. */
+export function rootsWithDatabentoHistory(): string[] {
+  return (
+    getDb()
+      .prepare(`SELECT DISTINCT c.root AS root FROM contract_bars b JOIN contracts c ON c.symbol = b.symbol WHERE b.source = 'databento' ORDER BY c.root`)
+      .all() as { root: string }[]
+  ).map((r) => r.root)
 }
 
 export function databentoSpend(): DatabentoSpend {

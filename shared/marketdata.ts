@@ -1,21 +1,38 @@
 // Contracts for the market-data domain (/api/marketdata). Owned by the
 // marketdata workstream. Server and client both import from here.
-import { ASSETS, UNIVERSE, futuresRoots } from './universe.js'
+import { ASSETS, UNIVERSE, datasetOfRoot, futuresRoots, type DatabentoDataset } from './universe.js'
 
 /**
- * Futures roots pulled from Databento GLBX.MDP3 (`<root>.FUT` parent
- * symbology): every futures product in the universe, in universe order.
+ * Roots with stored Databento history that are not an asset's futures product:
+ * soybeans (ZS) come with the CommodityFutures import as crush context for
+ * soybean meal. Never part of the nightly plan unless on the auto-pull list.
  */
-export const DATABENTO_ROOTS = futuresRoots() as unknown as readonly [string, ...string[]]
+export const EXTRA_DATABENTO_ROOTS: readonly string[] = ['ZS']
+
+/**
+ * Futures roots the Databento domain knows: every futures product in the
+ * universe (`<root>.FUT` parent symbology), in universe order, then the extras.
+ */
+export const DATABENTO_ROOTS = [...futuresRoots(), ...EXTRA_DATABENTO_ROOTS] as unknown as readonly [string, ...string[]]
 /** A futures root from the universe (validated at the API boundary with `isDatabentoRoot`). */
 export type DatabentoRoot = string
 
 export const DATABENTO_SCHEMAS = ['ohlcv-1d', 'statistics'] as const
 export type DatabentoSchema = (typeof DATABENTO_SCHEMAS)[number]
 
-export const DATABENTO_DATASET = 'GLBX.MDP3'
-/** First date GLBX.MDP3 history is licensed from. */
-export const DATABENTO_HISTORY_START = '2010-06-06'
+/** Per-dataset licence window: history is clamped to `historyStart`, so an ICE root never asks for 2010. */
+export const DATASET_INFO: Record<DatabentoDataset, { label: string; historyStart: string }> = {
+  'GLBX.MDP3': { label: 'CME Globex (CME, CBOT, NYMEX, COMEX)', historyStart: '2010-06-06' },
+  'IFUS.IMPACT': { label: 'ICE Futures US', historyStart: '2018-12-23' },
+}
+
+/** First licensed date of a root's dataset (CME Globex when the root is unknown). */
+export const historyStartOf = (root: string): string => DATASET_INFO[datasetOfRoot(root)].historyStart
+
+/** @deprecated The Globex dataset; roots carry their own dataset (`datasetOfRoot`). */
+export const DATABENTO_DATASET: DatabentoDataset = 'GLBX.MDP3'
+/** @deprecated First date GLBX.MDP3 history is licensed from; use `historyStartOf(root)`. */
+export const DATABENTO_HISTORY_START = DATASET_INFO['GLBX.MDP3'].historyStart
 
 /** Symbol of the continuous front-month series written to prices_daily (source 'databento'). */
 export function continuousSymbol(root: string): string {
@@ -39,10 +56,14 @@ export interface CostLine {
   schema: DatabentoSchema
   /** USD, from the free metadata.get_cost endpoint. */
   cost: number
+  /** Dataset the root lives on. */
+  dataset: DatabentoDataset
 }
 
 export interface CostEstimate {
+  /** Dataset(s) covered, ' · '-joined when the request spans both. */
   dataset: string
+  /** Earliest clamped start over the roots (each root is clamped to its own dataset's licence start). */
   start: string
   /** Exclusive end (YYYY-MM-DD). */
   end: string
@@ -72,16 +93,16 @@ export interface BackfillRequest extends EstimateRequest {
   windowMonths?: number
 }
 
-/** 402 body when a pull would exceed its allowed cost. */
+/** 402 body when a pull would exceed its allowed cost (per-pull budget) or the cumulative ceiling. */
 export interface OverBudgetBody {
-  error: 'over_budget'
+  error: 'over_budget' | 'over_ceiling'
   message: string
   limit: number
   estimate: CostEstimate
 }
 
 export interface DatabentoSpend {
-  /** Sum of estimated cost of every pull actually downloaded. */
+  /** Sum of estimated cost of every pull actually downloaded (imports count $0). */
   totalUsd: number
   pulls: number
   lastPullAt: string | null

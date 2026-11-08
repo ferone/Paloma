@@ -1,19 +1,23 @@
 import {
   DATABENTO_SCHEMAS,
+  historyStartOf,
   type BackfillRequest,
   type CostEstimate,
   type DatabentoRoot,
   type DatabentoSchema,
 } from '../../../shared/marketdata.js'
+import { datasetOfRoot, futuresProduct, type DatabentoDataset } from '../../../shared/universe.js'
 import { upsertContracts, upsertContractBars, type ContractBar, type ContractRow } from '../../db/shared-repo.js'
 import type { JobContext } from '../../jobs/registry.js'
+import { env } from '../../lib/env.js'
+import { contractExpiry as quantContractExpiry, rawSymbolFor } from '../../quant/universe/contracts.js'
 import { contractRow } from '../contracts.js'
 import { refreshFrontMonth } from '../continuous.js'
 import { incrementalResumeDate, latestOpenInterestDate } from '../open-interest.js'
-import { latestContractDate, pullCovers, recordDatabentoPull, updateOpenInterest } from '../repo.js'
+import { databentoSpend, latestContractDate, pullCovers, recordDatabentoPull, updateOpenInterest } from '../repo.js'
 import { DatabentoHttpError } from './client.js'
 import type { DatabentoClient } from './client.js'
-import { OverBudgetError, assertWithinBudget, costLimit, estimate, todayUtc } from './cost.js'
+import { OverBudgetError, assertUnderCeiling, assertWithinBudget, costLimit, estimate, todayUtc } from './cost.js'
 import {
   decodeOhlcv,
   decodeOpenInterest,
@@ -74,7 +78,10 @@ export function resumeStart(latest: string | null, today: string, fallbackDays =
 
 export interface IngestDeps {
   client: DatabentoClient
+  /** Per-pull budget (USD) a request may not exceed without an explicit maxCost. */
   budget: number
+  /** Cumulative ceiling (USD) the ledger may reach; defaults to Settings → Data spend guard. */
+  ceilingUsd?: number
   jobRunId?: number | null
 }
 
@@ -92,24 +99,82 @@ export interface IngestResult {
 
 const noopCtx: JobContext = { progress() {}, log() {} }
 
+/** Raw ICE contract symbols plausibly listed in a window: active months whose last trade falls in [start, end + 3 years). */
+export function ifusCandidates(root: string, w: { start: string; end: string }): string[] {
+  const months = futuresProduct(root)?.activeMonths ?? []
+  const y0 = Number(w.start.slice(0, 4)) - 1
+  const y1 = Number(w.end.slice(0, 4)) + 3
+  const horizon = addMonths(w.end, 36)
+  const out: string[] = []
+  for (let y = y0; y <= y1; y++) {
+    for (const m of months) {
+      const exp = quantContractExpiry(root, m, y)
+      if (!exp?.lastTrade) continue
+      if (exp.lastTrade >= w.start && exp.lastTrade <= horizon) out.push(rawSymbolFor({ product: root, dataset: 'IFUS.IMPACT' }, m, y))
+    }
+  }
+  return out
+}
+
+/** Whether `SB.FUT`-style parent symbology resolves on a dataset; probed once per dataset and root per process. */
+const parentOk = new Map<string, boolean>()
+
 /**
  * Cost-guarded pull. The FREE estimate for the whole request is checked first
  * (refused over budget unless maxCost allows it); each monthly chunk is then
- * re-estimated (free) and the running total may never exceed the limit.
+ * re-estimated (free), the running total may never exceed the limit, and no
+ * chunk starts once the install's cumulative ledger would pass its ceiling.
  */
 export async function ingestDatabento(req: BackfillRequest, deps: IngestDeps, ctx: JobContext = noopCtx): Promise<IngestResult> {
   const schemas = DATABENTO_SCHEMAS.filter((s) => req.schemas.includes(s)) // ohlcv before statistics
-  const range = await deps.client.getDatasetRange()
-  const est = await estimate(deps.client, { ...req, schemas }, deps.budget, range.end)
+  const ceiling = deps.ceilingUsd ?? env.databentoCeilingUsd
+  const est = await estimate(deps.client, { ...req, schemas }, deps.budget)
   assertWithinBudget(est, req.maxCost)
+  assertUnderCeiling(databentoSpend().totalUsd, est.total, ceiling)
   const limit = costLimit(deps.budget, req.maxCost)
-  ctx.log(`Estimate $${est.total.toFixed(4)} for ${req.roots.join(',')} ${est.start}→${est.end} (limit $${limit.toFixed(2)})`)
+  ctx.log(`Estimate $${est.total.toFixed(4)} for ${req.roots.join(',')} ${est.start}→${est.end} (limit $${limit.toFixed(2)}, ceiling $${ceiling.toFixed(2)})`)
 
-  const windows = monthlyWindows(est.start, est.end, req.windowMonths)
-  const steps = req.roots.length * windows.length * schemas.length
+  // Each root is windowed from its own dataset's licence start (an ICE root never asks for 2010).
+  const windowsOf = (root: string) => {
+    const from = est.start < historyStartOf(root) ? historyStartOf(root) : est.start
+    return from < est.end ? monthlyWindows(from, est.end, req.windowMonths) : []
+  }
+  const steps = req.roots.reduce((n, r) => n + windowsOf(r).length * schemas.length, 0)
   let done = 0
   const result: IngestResult = { estimate: est, spent: 0, bars: 0, openInterest: 0, contracts: 0, frontMonthRows: 0, skippedSpreads: 0, skippedWindows: 0 }
   const seenContracts = new Set<string>()
+
+  // Symbols for one window: parent symbology (`SB.FUT`) when the dataset supports it, else
+  // the raw contract symbols listed in the window (ICE), each checked with a free get_cost.
+  const symbolsFor = async (root: DatabentoRoot, dataset: DatabentoDataset, schema: DatabentoSchema, w: { start: string; end: string }): Promise<{ symbols: string[]; stypeIn: string; cost: number } | null> => {
+    const parent = { symbols: [`${root}.FUT`], stypeIn: 'parent', schema, start: w.start, end: w.end, dataset }
+    const key = `${dataset}:${root}`
+    if (dataset === 'GLBX.MDP3' || parentOk.get(key) !== false) {
+      try {
+        const cost = await deps.client.getCost(parent)
+        parentOk.set(key, true)
+        return { symbols: parent.symbols, stypeIn: 'parent', cost }
+      } catch (err) {
+        // Before a product was listed (e.g. micro contracts in 2010) Databento cannot resolve
+        // the parent symbol: there is simply no data for that window, so skip it.
+        if (!(err instanceof DatabentoHttpError && err.status === 422 && /symbology_invalid|could not be resolved|could be resolved/i.test(err.message))) throw err
+        if (dataset === 'GLBX.MDP3') return null
+        parentOk.set(key, false)
+      }
+    }
+    // Raw-symbol path (ICE): keep the contracts Databento can price; unresolvable ones are not listed.
+    const symbols: string[] = []
+    let cost = 0
+    for (const sym of ifusCandidates(root, w)) {
+      try {
+        cost += await deps.client.getCost({ symbols: [sym], stypeIn: 'raw_symbol', schema, start: w.start, end: w.end, dataset })
+        symbols.push(sym)
+      } catch (err) {
+        if (!(err instanceof DatabentoHttpError && err.status === 422)) throw err
+      }
+    }
+    return symbols.length ? { symbols, stypeIn: 'raw_symbol', cost } : null
+  }
 
   // One window: skip it when an earlier pull covered it (resuming never pays twice);
   // when the download keeps failing (dropped connections on very large or slow
@@ -119,22 +184,19 @@ export async function ingestDatabento(req: BackfillRequest, deps: IngestDeps, ct
       result.skippedWindows++
       return 0
     }
-    const q = { symbols: [`${root}.FUT`], stypeIn: 'parent', schema, start: w.start, end: w.end }
-    let cost: number
-    try {
-      cost = await deps.client.getCost(q)
-    } catch (err) {
-      // Before a product was listed (e.g. micro contracts in 2010) Databento cannot resolve
-      // the parent symbol: there is simply no data for that window, so skip it.
-      if (err instanceof DatabentoHttpError && err.status === 422 && /symbology_invalid|could not be resolved|could be resolved/i.test(err.message)) {
-        result.skippedWindows++
-        return 0
-      }
-      throw err
+    const dataset = datasetOfRoot(root)
+    const resolved = await symbolsFor(root, dataset, schema, w)
+    if (!resolved) {
+      result.skippedWindows++
+      return 0
     }
+    const { symbols, stypeIn, cost } = resolved
     if (result.spent + cost > limit + 1e-9) {
       throw new OverBudgetError({ ...est, total: Math.round((result.spent + cost) * 1e6) / 1e6 }, limit)
     }
+    // The ceiling is checked against the LEDGER right before every paid download.
+    assertUnderCeiling(databentoSpend().totalUsd, cost, ceiling)
+    const q = { symbols, stypeIn, schema, start: w.start, end: w.end, dataset }
     let body: string
     try {
       body = await deps.client.getRange(q)
@@ -146,7 +208,7 @@ export async function ingestDatabento(req: BackfillRequest, deps: IngestDeps, ct
       return (await pull(root, schema, { start: w.start, end: mid })) + (await pull(root, schema, { start: mid, end: w.end }))
     }
     result.spent += cost
-    const written = await applyChunk(root, schema, body, w, deps, result, seenContracts)
+    const written = await applyChunk(root, schema, body, w, deps, result, seenContracts, dataset)
     recordDatabentoPull({
       jobRunId: deps.jobRunId ?? null,
       root,
@@ -161,7 +223,7 @@ export async function ingestDatabento(req: BackfillRequest, deps: IngestDeps, ct
   }
 
   for (const root of req.roots) {
-    for (const w of windows) {
+    for (const w of windowsOf(root)) {
       for (const schema of schemas) {
         const rows = await pull(root, schema, w)
         done++
@@ -185,11 +247,12 @@ async function applyChunk(
   deps: IngestDeps,
   result: IngestResult,
   seen: Set<string>,
+  dataset: DatabentoDataset,
 ): Promise<{ records: number; rows: number }> {
   if (schema === 'ohlcv-1d') {
     const records = parseJsonLines<DbnOhlcvRecord>(body)
-    let dec = decodeOhlcv(records, root)
-    if (dec.unmapped.length) dec = decodeOhlcv(records, root, await deps.client.resolveInstrumentIds(dec.unmapped, w.start, w.end))
+    let dec = decodeOhlcv(records, root, {}, dataset)
+    if (dec.unmapped.length) dec = decodeOhlcv(records, root, await deps.client.resolveInstrumentIds(dec.unmapped, w.start, w.end, dataset), dataset)
     result.skippedSpreads += dec.skippedSpreads
     const bars = foldWeekendBars(dec.rows)
     const contracts = new Map<string, ContractRow>()
@@ -214,19 +277,30 @@ async function applyChunk(
     return { records: records.length, rows: rows.length }
   }
   const records = parseJsonLines<DbnStatRecord>(body)
-  let dec = decodeOpenInterest(records, root)
-  if (dec.unmapped.length) dec = decodeOpenInterest(records, root, await deps.client.resolveInstrumentIds(dec.unmapped, w.start, w.end))
+  let dec = decodeOpenInterest(records, root, {}, dataset)
+  if (dec.unmapped.length) dec = decodeOpenInterest(records, root, await deps.client.resolveInstrumentIds(dec.unmapped, w.start, w.end, dataset), dataset)
   result.skippedSpreads += dec.skippedSpreads
   const n = updateOpenInterest(dec.rows.map((r) => ({ symbol: r.contract.symbol, date: r.date, openInterest: r.openInterest })))
   result.openInterest += n
   return { records: records.length, rows: n }
 }
 
+export interface IncrementalGate {
+  /** Roots that already hold Databento history (extended nightly). */
+  history: ReadonlySet<string>
+  /** Roots the operator allows the nightly job to START (a paid pull from today − 30 d). */
+  autoRoots: readonly string[]
+}
+
 /**
  * Incremental request per root: resume from the latest stored Databento date
  * (or a slightly older latest open interest, see incrementalResumeDate). Both
- * schemas are pulled from there, so open interest accrues going forward.
+ * schemas are pulled from there, so open interest accrues going forward. With a
+ * gate, a root with nothing stored is planned only when it is on the allow-list:
+ * a new asset is never pulled "from today − 30 d" by accident.
  */
-export function incrementalRequests(roots: readonly DatabentoRoot[], today = todayUtc()): { root: DatabentoRoot; start: string }[] {
-  return roots.map((root) => ({ root, start: resumeStart(incrementalResumeDate(latestContractDate(root, 'databento'), latestOpenInterestDate(root)), today) }))
+export function incrementalRequests(roots: readonly DatabentoRoot[], today = todayUtc(), gate?: IncrementalGate): { root: DatabentoRoot; start: string }[] {
+  return roots
+    .filter((root) => !gate || gate.history.has(root) || gate.autoRoots.includes(root))
+    .map((root) => ({ root, start: resumeStart(incrementalResumeDate(latestContractDate(root, 'databento'), latestOpenInterestDate(root)), today) }))
 }

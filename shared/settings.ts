@@ -43,7 +43,12 @@ export interface AdminUnlockResponse {
 }
 
 export interface GeneralSettings {
+  /** Max USD per pull without an explicit override. */
   databentoBudget: number
+  /** Cumulative USD the Databento ledger may reach (the free quota left on the account). */
+  databentoCeilingUsd: number
+  /** Roots the nightly job may start from scratch (a paid pull). */
+  databentoAutoRoots: string[]
   /** ML training/inference device: auto (benchmark per run), cuda (GPU) or cpu. */
   mlDevice: 'auto' | 'cuda' | 'cpu'
   /** Enabled product modules (at least one). */

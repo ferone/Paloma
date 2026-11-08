@@ -1,13 +1,17 @@
+import type { DatabentoDataset } from '../../../shared/universe.js'
 import { parseRawSymbol, type ParsedContract } from '../contracts.js'
 
-// PURE decoders for Databento GLBX.MDP3 JSON-lines payloads (encoding=json,
+// PURE decoders for Databento JSON-lines payloads (encoding=json,
 // map_symbols=true). Verified against real records (see __fixtures__):
 //  - prices are fixed-point integers in units of 1e-9, serialized as strings;
 //  - timestamps are nanoseconds since the Unix epoch, serialized as strings
 //    (beyond Number's safe range, so they go through BigInt);
-//  - `symbol` is the raw symbol (1-digit year) when map_symbols=true;
+//  - `symbol` is the raw symbol (GLBX: 1-digit year "GCZ6"; IFUS: "SB  FMH0027!")
+//    when map_symbols=true;
 //  - statistics: open interest is stat_type 9, value in `quantity`, keyed to
-//    the SESSION date in `ts_ref` (the record is published the next morning).
+//    the SESSION date in `ts_ref` (the record is published the next morning);
+//  - ICE Futures US emits TWO daily records per contract and date (one with
+//    low 0); `pickDailyBar` keeps the real one.
 
 export const PRICE_SCALE = 1e-9
 export const STAT_OPEN_INTEREST = 9
@@ -89,7 +93,7 @@ export interface DecodeResult<T> {
  * come from the record (`map_symbols`) or, failing that, `symbolById`
  * (symbology.resolve). Unresolved instrument ids are reported, never guessed.
  */
-export function decodeOhlcv(records: DbnOhlcvRecord[], root: string, symbolById: Record<number, string> = {}): DecodeResult<DecodedBar> {
+export function decodeOhlcv(records: DbnOhlcvRecord[], root: string, symbolById: Record<number, string> = {}, dataset: DatabentoDataset = 'GLBX.MDP3'): DecodeResult<DecodedBar> {
   const rows: DecodedBar[] = []
   const unmapped = new Set<number>()
   let skippedSpreads = 0
@@ -101,7 +105,7 @@ export function decodeOhlcv(records: DbnOhlcvRecord[], root: string, symbolById:
       continue
     }
     const date = nsToDate(r.hd.ts_event)
-    const contract = parseRawSymbol(raw, root, date)
+    const contract = parseRawSymbol(raw, root, date, dataset)
     if (!contract) {
       skippedSpreads++
       continue
@@ -135,7 +139,7 @@ export interface DecodedOi {
  * ones (ordered by ts_recv, then sequence). Non-OI stats and sentinels are
  * ignored; spreads are dropped.
  */
-export function decodeOpenInterest(records: DbnStatRecord[], root: string, symbolById: Record<number, string> = {}): DecodeResult<DecodedOi> {
+export function decodeOpenInterest(records: DbnStatRecord[], root: string, symbolById: Record<number, string> = {}, dataset: DatabentoDataset = 'GLBX.MDP3'): DecodeResult<DecodedOi> {
   const best = new Map<string, { oi: DecodedOi; key: bigint }>()
   const unmapped = new Set<number>()
   let skippedSpreads = 0
@@ -153,7 +157,7 @@ export function decodeOpenInterest(records: DbnStatRecord[], root: string, symbo
     }
     const ref = r.ts_ref && r.ts_ref !== UINT64_UNDEF ? r.ts_ref : r.hd.ts_event
     const date = nsToDate(ref)
-    const contract = parseRawSymbol(raw, root, date)
+    const contract = parseRawSymbol(raw, root, date, dataset)
     if (!contract) {
       skippedSpreads++
       continue
@@ -181,16 +185,37 @@ function addDays(date: string, n: number): string {
 }
 
 /**
+ * One bar per (contract, date) when a feed emits several (ICE Futures US sends
+ * two daily records, the second with low 0, and a zero close on the last trading
+ * day): keep rows with a plausible close, prefer a positive low, then the largest
+ * volume. Null when nothing survives. PURE; shared with the CommodityFutures importer.
+ */
+export function pickDailyBar<T extends { close: number; low: number | null; volume: number }>(rows: T[]): T | null {
+  const ok = rows.filter((r) => r.close > 0 && r.close < 1e8)
+  if (!ok.length) return null
+  const withLow = ok.filter((r) => r.low != null && r.low > 0)
+  const pool = withLow.length ? withLow : ok
+  return pool.reduce((best, r) => (r.volume > best.volume ? r : best), pool[0])
+}
+
+/**
  * Databento daily bars are UTC-day aggregates, so the Sunday-evening Globex
  * open produces a small Sunday-dated bar. Fold it into the following Monday
  * (open from Sunday, high/low extremes, volumes summed) so the series only has
  * weekday dates. A weekend bar with no Monday bar in the batch is dropped
  * (ingest windows end on Saturdays so Sunday and Monday always travel together).
+ * Duplicate records for one (contract, date) are first reduced with `pickDailyBar`.
  */
 export function foldWeekendBars(bars: DecodedBar[]): DecodedBar[] {
+  const grouped = new Map<string, DecodedBar[]>()
+  for (const b of bars) {
+    const k = `${b.contract.symbol}|${b.date}`
+    grouped.set(k, [...(grouped.get(k) ?? []), b])
+  }
+  const deduped = [...grouped.values()].map((g) => (g.length === 1 ? g[0] : pickDailyBar(g))).filter((b): b is DecodedBar => b !== null)
   const byKey = new Map<string, DecodedBar>()
   const weekend: DecodedBar[] = []
-  for (const b of bars) {
+  for (const b of deduped) {
     const w = isWeekendDate(b.date)
     if (w === 0 || w === 6) weekend.push(b)
     else byKey.set(`${b.contract.symbol}|${b.date}`, { ...b })

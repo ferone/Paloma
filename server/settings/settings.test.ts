@@ -112,6 +112,23 @@ describe('admin PIN', () => {
     expect((await call<{ mlDevice: string }>('GET', '/api/settings/general')).body.mlDevice).toBe('cpu')
   })
 
+  it('switching a module off needs the PIN, answers 403 module_disabled on its routers and shows in /api/status', async () => {
+    expect((await call('PUT', '/api/settings/general', { modules: ['procurement'] })).status).toBe(401)
+    const { body } = await call<{ token: string }>('POST', '/api/admin/pin', { pin: '2468' })
+    expect((await call('GET', '/api/portfolio/accounts')).status).toBe(200)
+    expect((await call('PUT', '/api/settings/general', { modules: [] }, body.token)).status).toBe(400)
+
+    const off = await call<{ modules: string[] }>('PUT', '/api/settings/general', { modules: ['procurement'] }, body.token)
+    expect(off.body.modules).toEqual(['procurement'])
+    const blocked = await call('GET', '/api/portfolio/accounts')
+    expect(blocked.status).toBe(403)
+    expect(blocked.body).toMatchObject({ status: 'module_disabled', module: 'fund' })
+    expect((await call<{ modules: unknown }>('GET', '/api/status')).body.modules).toMatchObject({ enabled: ['procurement'], source: 'settings' })
+
+    await call('PUT', '/api/settings/general', { modules: ['fund', 'procurement'] }, body.token)
+    expect((await call('GET', '/api/portfolio/accounts')).status).toBe(200)
+  })
+
   it('changing the PIN needs the current one', async () => {
     await call('POST', '/api/admin/pin', { pin: '2468' })
     expect((await call('POST', '/api/admin/pin', { pin: '1357' })).status).toBe(403)

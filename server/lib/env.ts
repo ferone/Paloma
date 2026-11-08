@@ -1,6 +1,8 @@
 import 'dotenv/config'
 import type { IntegrationStatus, KeySource } from '../../shared/api.js'
+import { isDatabentoRoot } from '../../shared/marketdata.js'
 import { dbPath, getDb, isDbReady } from '../db/client.js'
+import { getSetting } from '../db/repo.js'
 import { enabledModules } from './modules.js'
 import { secretValue, type SecretName } from './secrets.js'
 
@@ -49,6 +51,23 @@ export const env = {
   /** Max USD a single Databento pull may cost without an explicit override (Settings → databento.budget). */
   get databentoBudget() {
     return numberSetting('databento.budget', Number(process.env.DATABENTO_BUDGET || 1))
+  },
+  /**
+   * Cumulative ceiling (USD) the Databento ledger may reach across every pull of this
+   * install: no download starts once spend + its estimate would pass it. Set it to the
+   * free quota left on the account (Settings → Data spend guard; env DATABENTO_CEILING).
+   */
+  get databentoCeilingUsd() {
+    return numberSetting('databento.ceilingUsd', Number(process.env.DATABENTO_CEILING || 100))
+  },
+  /** Roots the nightly job may START from scratch (a paid pull); roots with stored history are pulled anyway. */
+  get databentoAutoRoots(): string[] {
+    try {
+      const v = getSetting<unknown>('databento.autoRoots', [])
+      return Array.isArray(v) ? v.filter(isDatabentoRoot) : []
+    } catch {
+      return []
+    }
   },
 }
 

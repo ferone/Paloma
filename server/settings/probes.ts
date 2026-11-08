@@ -18,8 +18,14 @@ function isoDaysAgo(days: number): string {
 }
 
 async function testDatabento(key: string, f: typeof fetch): Promise<SecretTestResult> {
-  const r = await new DatabentoClient({ apiKey: key, fetchImpl: f, tries: 1, timeoutMs: 20_000 }).getDatasetRange()
-  return { ok: true, message: `Connected. GLBX.MDP3 data available to ${r.end.slice(0, 10)}.` }
+  const client = new DatabentoClient({ apiKey: key, fetchImpl: f, tries: 1, timeoutMs: 20_000 })
+  const glbx = await client.getDatasetRange('GLBX.MDP3')
+  // ICE Futures US (sugar) is a separate licence; a failure there is reported, not fatal.
+  const ifus = await client.getDatasetRange('IFUS.IMPACT').catch(() => null)
+  return {
+    ok: true,
+    message: `Connected. GLBX.MDP3 data available to ${glbx.end.slice(0, 10)}${ifus ? `; IFUS.IMPACT to ${ifus.end.slice(0, 10)}` : '; IFUS.IMPACT not available on this key'}.`,
+  }
 }
 
 async function testOpenRouter(key: string, f: typeof fetch): Promise<SecretTestResult> {

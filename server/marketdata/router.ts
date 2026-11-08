@@ -6,6 +6,8 @@ import {
   DATABENTO_ROOTS,
   DATABENTO_SCHEMAS,
   DATABENTO_HISTORY_START,
+  DATASET_INFO,
+  historyStartOf,
   type OverBudgetBody,
   type SeriesResponse,
 } from '../../shared/marketdata.js'
@@ -13,12 +15,12 @@ import { readArtifact } from '../db/repo.js'
 import { env } from '../lib/env.js'
 import { JobBusyError, jobStatus, runJob } from '../jobs/registry.js'
 import { getScheduleStatus, runScheduledJobs, scheduleSchema, setScheduleConfig } from '../jobs/scheduler.js'
-import { assertWithinBudget, estimate, OverBudgetError } from './databento/cost.js'
+import { assertUnderCeiling, assertWithinBudget, estimate, OverBudgetError, OverCeilingError } from './databento/cost.js'
 import { ExportNotFoundError, buildExportQuery, exportFilename, streamExport } from './export.js'
 import { freshness } from './freshness.js'
 import { openInterestCoverage } from './open-interest.js'
 import { JOB_DATABENTO_BACKFILL, backfillSchema, databentoClient, registerMarketdataJobs } from './jobs.js'
-import { contractBarsRange, contractSummaries, dailySeries, databentoSpend, priceSymbols, recentJobRuns } from './repo.js'
+import { contractBarsRange, contractSummaries, dailySeries, databentoSpend, priceSymbols, recentJobRuns, rootsWithDatabentoHistory } from './repo.js'
 
 // /api/marketdata — market data ingest, freshness, exports and scheduling.
 registerMarketdataJobs()
@@ -50,13 +52,21 @@ router.get('/freshness', (_req, res) => {
 
 // ── Databento ───────────────────────────────────────────────────────────────
 router.get('/databento/status', (_req, res) => {
+  const spend = databentoSpend()
+  const ceilingUsd = env.databentoCeilingUsd
   res.json({
     configured: !!env.databentoKey,
     budget: env.databentoBudget,
+    ceilingUsd,
+    remainingUsd: Math.max(0, Math.round((ceilingUsd - spend.totalUsd) * 1e4) / 1e4),
     roots: DATABENTO_ROOTS,
     schemas: DATABENTO_SCHEMAS,
     historyStart: DATABENTO_HISTORY_START,
-    spend: databentoSpend(),
+    historyStarts: Object.fromEntries(DATABENTO_ROOTS.map((r) => [r, historyStartOf(r)])),
+    datasets: DATASET_INFO,
+    rootsWithHistory: rootsWithDatabentoHistory(),
+    autoRoots: env.databentoAutoRoots,
+    spend,
     backfill: jobStatus(JOB_DATABENTO_BACKFILL) ?? null,
     openInterest: openInterestCoverage(),
   })
@@ -97,14 +107,19 @@ router.post('/databento/backfill', async (req, res) => {
   if (jobStatus(JOB_DATABENTO_BACKFILL)?.state === 'running') {
     return void res.status(409).json({ error: 'busy', message: 'A Databento backfill is already running', job: jobStatus(JOB_DATABENTO_BACKFILL) })
   }
-  // Pre-flight the free estimate so an over-budget request is refused before a job starts.
+  // Pre-flight the free estimate so an over-budget or over-ceiling request is refused before a job starts.
   try {
     const est = await estimate(client, body, env.databentoBudget)
     try {
       assertWithinBudget(est, body.maxCost)
+      assertUnderCeiling(databentoSpend().totalUsd, est.total, env.databentoCeilingUsd)
     } catch (err) {
       if (err instanceof OverBudgetError) {
         const payload: OverBudgetBody = { error: 'over_budget', message: err.message, limit: err.limit, estimate: est }
+        return void res.status(402).json(payload)
+      }
+      if (err instanceof OverCeilingError) {
+        const payload: OverBudgetBody = { error: 'over_ceiling', message: err.message, limit: err.ceilingUsd, estimate: est }
         return void res.status(402).json(payload)
       }
       throw err

@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { z } from 'zod'
 import type { GeneralSettings, SecretsResponse, SecretView } from '../../shared/settings.js'
 import { MODULE_IDS, type ModuleId } from '../../shared/modules.js'
+import { DATABENTO_ROOTS } from '../../shared/marketdata.js'
 import { getSetting, setSetting } from '../db/repo.js'
 import { adminStatus, lock, requireAdmin, setPin, tokenOf, unlock } from '../lib/admin.js'
 import { env, keySource } from '../lib/env.js'
@@ -120,7 +121,13 @@ const mlDevice = (): GeneralSettings['mlDevice'] => {
   const v = getSetting<string>('ml.device', 'auto')
   return v === 'cuda' || v === 'cpu' ? v : 'auto'
 }
-const general = (): GeneralSettings => ({ databentoBudget: env.databentoBudget, mlDevice: mlDevice(), modules: enabledModules().enabled })
+const general = (): GeneralSettings => ({
+  databentoBudget: env.databentoBudget,
+  databentoCeilingUsd: env.databentoCeilingUsd,
+  databentoAutoRoots: env.databentoAutoRoots,
+  mlDevice: mlDevice(),
+  modules: enabledModules().enabled,
+})
 
 router.get('/general', (_req, res) => {
   res.json(general())
@@ -128,6 +135,8 @@ router.get('/general', (_req, res) => {
 
 const generalSchema = z.object({
   databentoBudget: z.number().min(0).max(1000).optional(),
+  databentoCeilingUsd: z.number().min(0).max(10_000).optional(),
+  databentoAutoRoots: z.array(z.enum(DATABENTO_ROOTS)).optional(),
   mlDevice: z.enum(['auto', 'cuda', 'cpu']).optional(),
   // Product modules: at least one stays on (the UI disables the last checkbox).
   modules: z.array(z.enum(MODULE_IDS as [ModuleId, ...ModuleId[]])).min(1, 'At least one module must stay enabled').optional(),
@@ -137,6 +146,8 @@ router.put('/general', requireAdmin, (req, res) => {
   const parsed = generalSchema.safeParse(req.body ?? {})
   if (!parsed.success) return void res.status(400).json({ error: 'invalid', message: parsed.error.issues[0].message })
   if (parsed.data.databentoBudget !== undefined) setSetting('databento.budget', parsed.data.databentoBudget)
+  if (parsed.data.databentoCeilingUsd !== undefined) setSetting('databento.ceilingUsd', parsed.data.databentoCeilingUsd)
+  if (parsed.data.databentoAutoRoots !== undefined) setSetting('databento.autoRoots', [...new Set(parsed.data.databentoAutoRoots)])
   if (parsed.data.mlDevice !== undefined) setSetting('ml.device', parsed.data.mlDevice)
   if (parsed.data.modules !== undefined) setEnabledModules(parsed.data.modules)
   res.json(general())

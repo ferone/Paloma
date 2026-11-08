@@ -46,6 +46,21 @@ describe('budget', () => {
   })
 })
 
+describe('block providers', () => {
+  it('a registered section provider is reached by serverBlocks; unknown sections stay empty', async () => {
+    const { __resetProvidersForTests, registerBlockProvider } = await import('../analyst/providers.js')
+    const { serverBlocks } = await import('./context.js')
+    __resetProvidersForTests()
+    expect(serverBlocks('/procurement/prices', 'gold')).toEqual([])
+    registerBlockProvider('procurement', (route, asset) => [{ name: 'Procurement prices', present: true, asOf: '2026-11-06', text: `${route} ${asset}`, urls: [] }])
+    const blocks = serverBlocks('/procurement/prices?asset=corn', 'corn')
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0]).toMatchObject({ name: 'Procurement prices', present: true, asOf: '2026-11-06', text: '/procurement/prices?asset=corn corn' })
+    expect(serverBlocks('/nowhere', 'gold')).toEqual([])
+    __resetProvidersForTests()
+  })
+})
+
 describe('retrieval', () => {
   it('finds OU for "what is OU fail"', () => {
     const r = retrieve('what is OU fail?', '/quant/i/GC.fly.0-1-2')

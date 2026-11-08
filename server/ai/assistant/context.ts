@@ -2,6 +2,7 @@ import { ASSISTANT_LIMITS, type AssistantPage } from '../../../shared/assistant.
 import { ARTIFACTS, type QuantOpportunityLite, type QuantSnapshotLite } from '../../../shared/artifacts.js'
 import { isAssetId, parseAssetId, type AssetId } from '../../../shared/universe.js'
 import { readArtifact } from '../../db/repo.js'
+import { providerFor } from '../analyst/providers.js'
 import { cotBlock, macroBlock, mlBlock, portfolioBlock, quantBlock, type ContextBlock } from '../context.js'
 
 // Context for an assistant question: TRUSTED blocks the server rebuilds from
@@ -42,8 +43,16 @@ export function serverBlocks(route: string, assetRaw: unknown): ContextBlock[] {
       return [safe('Portfolio summary', () => portfolioBlock())]
     case 'intelligence':
       return [safe('ML predictions', () => mlBlock(asset))]
-    default:
-      return []
+    default: {
+      // Sections owned by other domains (procurement) register a provider at boot.
+      const provider = providerFor(section)
+      if (!provider) return []
+      try {
+        return provider(route, asset).map((b) => safe(b.name, () => b))
+      } catch (err) {
+        return [{ name: section, present: false, asOf: null, text: `${section.toUpperCase()}: not available (${err instanceof Error ? err.message : 'error'}).`, urls: [] }]
+      }
+    }
   }
 }
 

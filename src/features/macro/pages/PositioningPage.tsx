@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { CartesianGrid, Line, LineChart, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { CotCategoryRow, CotResponse } from '@shared/macro'
-import { ASSETS, UNIVERSE, type AssetId } from '@shared/universe'
+import { UNIVERSE, type AssetId } from '@shared/universe'
+import { useModules } from '../../../store/modules-context'
 import { useSettings } from '../../../store/settings-context'
 import { Chip, DataTable, EmptyState, ErrorNote, Explainer, HelpTip, Panel, PanelSkeleton, Segmented, Stat, type Column } from '../../../ui'
 import { fmtCompact, fmtDate, fmtNum, fmtPct, fmtPctSigned, fmtSigned } from '../../../design/format'
@@ -12,8 +13,9 @@ import { cotStanceLabel } from '../cot'
 
 export default function PositioningPage() {
   const { asset } = useSettings()
-  // Asset in focus first, then every other asset with a CFTC market.
-  const order: AssetId[] = [asset, ...ASSETS.filter((a) => a !== asset)].filter((a) => UNIVERSE[a].cot != null)
+  const { assets } = useModules()
+  // Asset in focus first, then every other enabled asset with a CFTC market (barley has none).
+  const order: AssetId[] = [asset, ...assets.filter((a) => a !== asset)].filter((a) => UNIVERSE[a].cot != null)
   return (
     <div className="space-y-6">
       <Explainer title="How to read positioning">

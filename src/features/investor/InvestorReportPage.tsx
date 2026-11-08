@@ -2,7 +2,8 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import clsx from 'clsx'
 import { DEFAULT_BENCHMARK, assetBucketLabel as assetLabel, dominantAssetBeta, type HoldingsResponse, type PerformanceResponse, type PortfolioSummary, type RiskResponse } from '@shared/portfolio'
-import { ASSETS, ASSET_CLASS_LABEL, UNIVERSE } from '@shared/universe'
+import { ASSET_CLASS_LABEL, UNIVERSE } from '@shared/universe'
+import { FUND_ASSETS } from '@shared/modules'
 import type { AiReport, AiReportSummary, PortfolioCommentaryBody } from '@shared/ai'
 import { api } from '../../api/client'
 import { Button, EmptyState, ErrorNote, PanelSkeleton } from '../../ui'
@@ -12,8 +13,8 @@ import { NavChart } from './NavChart'
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const SLEEVE_LABEL: Record<string, string> = { physical: 'Direct holdings', etf: 'ETFs', futures: 'Futures', equity: 'Equities', cash: 'Cash' }
-/** Asset classes the fund's universe spans, e.g. "Precious metals". */
-const CLASSES = [...new Set(ASSETS.map((a) => ASSET_CLASS_LABEL[UNIVERSE[a].assetClass]))].join(' · ')
+/** Asset classes the fund's universe spans, e.g. "Precious metals · Industrial metals · Digital assets" (never the procurement module's grains). */
+const CLASSES = [...new Set(FUND_ASSETS.map((a) => ASSET_CLASS_LABEL[UNIVERSE[a].assetClass]))].join(' · ')
 
 /**
  * Read-only investor factsheet. Composes the portfolio and AI APIs; prints to a

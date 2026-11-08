@@ -2,38 +2,31 @@ import { useMemo, useState } from 'react'
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import clsx from 'clsx'
 import type { OHLCV, TimeRange } from '@shared/markets'
-import { ASSETS, MACRO_SYMBOLS, RELATIVE_VALUE_PAIRS, UNIVERSE } from '@shared/universe'
+import { UNIVERSE } from '@shared/universe'
+import { useModules } from '../../../store/modules-context'
 import { DataTable, EmptyState, ErrorBoundary, Explainer, Panel, Segmented, Skeleton, type Column } from '../../../ui'
 import { fmtDate, fmtNum, fmtPctSigned } from '../../../design/format'
 import { signColor, CHART_INITIAL_SIZE } from '../../../design/tokens'
 import { useHistories } from '../hooks'
+import { comparisonGroups, defaultComparison, futureSpots } from '../lib/comparison'
 import { PERIODS, periodReturns, rebase, returnCorrelation, type Period } from '../lib/series'
-import { MACRO_COMPARISON, assetInstruments, seriesColor, shortSymbol, symbolLabel } from '../lib/symbols'
+import { seriesColor, shortSymbol, symbolLabel } from '../lib/symbols'
 import { useChartTheme } from '../charts/chartTheme'
 import { dateTick, rechartsStyle } from '../charts/recharts'
 
-// Default: the first relative-value pair's reference quotes and benchmark ETFs, plus SPY and the dollar
-// (gold/silver: GC=F, SI=F, GLD, SLV, SPY, DXY).
-const DEFAULT_PAIR = RELATIVE_VALUE_PAIRS[0]
-const DEFAULT_ASSETS = DEFAULT_PAIR ? [UNIVERSE[DEFAULT_PAIR.numerator], UNIVERSE[DEFAULT_PAIR.denominator]] : [UNIVERSE[ASSETS[0]]]
-const DEFAULT = [...DEFAULT_ASSETS.map((u) => u.spot), ...DEFAULT_ASSETS.flatMap((u) => (u.benchmarkEtf ? [u.benchmarkEtf] : [])), 'SPY', MACRO_SYMBOLS.dxy]
 const RANGES = ['1M', '3M', '6M', '1Y', '5Y', 'MAX'] as const satisfies readonly TimeRange[]
-const GROUPS = [
-  ...ASSETS.map((a) => ({ label: UNIVERSE[a].label, symbols: assetInstruments(a) })),
-  { label: 'Macro', symbols: [...MACRO_COMPARISON] },
-]
-// Assets whose reference series is a front future (their returns include the roll).
-const FUTURE_SPOTS = ASSETS.filter((a) => UNIVERSE[a].futures.some((f) => f.yahoo === UNIVERSE[a].spot))
 
 export default function ComparisonPage() {
-  const [selected, setSelected] = useState<string[]>(DEFAULT)
+  const { assets } = useModules()
+  const groups = useMemo(() => comparisonGroups(assets), [assets])
+  const [selected, setSelected] = useState<string[]>(() => defaultComparison(assets))
   const toggle = (s: string) => setSelected((cur) => (cur.includes(s) ? cur.filter((x) => x !== s) : [...cur, s]))
 
   return (
     <div className="space-y-4">
       <Panel density="dense" title="Instruments" provenance={{ source: 'Yahoo Finance · spot proxies are front futures where the asset has them' }}>
         <div className="grid gap-3 md:grid-cols-3 2xl:grid-cols-4">
-          {GROUPS.map((g) => (
+          {groups.map((g) => (
             <div key={g.label}>
               <div className="label mb-1.5">{g.label}</div>
               <div className="flex flex-wrap gap-1.5" role="group" aria-label={`${g.label} instruments`}>
@@ -219,16 +212,24 @@ function ReturnsAndCorrelation({ symbols }: { symbols: string[] }) {
       <div className="xl:col-span-2">
         <Explainer title="Notes on the comparison">
           <p>
-            {FUTURE_SPOTS.length > 0 && (
-              <>
-                {FUTURE_SPOTS.map((a) => `${UNIVERSE[a].label} (${UNIVERSE[a].spot})`).join(', ')} use the front future as the spot proxy; their returns
-                include the monthly roll.{' '}
-              </>
-            )}
+            <FutureSpotsNote />
             DXY is the ICE US Dollar Index. Correlations use only dates on which both instruments traded, so futures and US-listed funds line up on US sessions.
           </p>
         </Explainer>
       </div>
     </div>
+  )
+}
+
+/** Which enabled assets are compared through a front future rather than a spot series. */
+function FutureSpotsNote() {
+  const { assets } = useModules()
+  const spots = futureSpots(assets)
+  if (!spots.length) return null
+  return (
+    <>
+      {spots.map((a) => `${UNIVERSE[a].label} (${UNIVERSE[a].spot})`).join(', ')} use the front future as the spot proxy; their returns include the monthly
+      roll.{' '}
+    </>
   )
 }

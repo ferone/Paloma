@@ -1,19 +1,21 @@
 import { useMemo } from 'react'
 import type { CurvePointView, CurveView } from '@shared/quant'
-import { ASSETS, UNIVERSE, futuresProduct } from '@shared/universe'
+import { UNIVERSE, futuresProduct } from '@shared/universe'
 import { ASSET_COLOR, PALETTE } from '../../../design/tokens'
 import { fmtCompact, fmtDate, fmtNum, fmtPctSigned } from '../../../design/format'
 import { ForwardCurveChart, type CurveSeries } from '../../../charts'
+import { useModules } from '../../../store/modules-context'
 import { Chip, DataTable, Panel, type Column } from '../../../ui'
 import { useCurve } from '../api'
 import { QuantQuery } from '../components/QuantQuery'
 import { ContangoExplainer } from '../components/glossary'
 import { useQuantContext } from '../QuantLayout'
 
-/** Term structure of every asset with listed futures, the asset in focus first. */
+/** Term structure of every enabled asset with listed futures, the asset in focus first (a cash-only asset such as barley has none). */
 export default function CurvePage() {
   const { asset } = useQuantContext()
-  const order = [asset, ...ASSETS.filter((a) => a !== asset)].filter((a) => UNIVERSE[a].futures.length > 0)
+  const { assets } = useModules()
+  const order = [asset, ...assets.filter((a) => a !== asset)].filter((a) => UNIVERSE[a].futures.length > 0)
   return (
     <div className="space-y-4">
       {order.map((m) => (

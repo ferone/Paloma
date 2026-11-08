@@ -2,7 +2,8 @@ import { CHART_INITIAL_SIZE } from '../../../design/tokens'
 import { useId, useMemo, useState } from 'react'
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { LiquidityHistoryResponse, LiquiditySnapshot, ModeledSplit } from '@shared/markets'
-import { ASSETS, UNIVERSE } from '@shared/universe'
+import { UNIVERSE, type AssetId } from '@shared/universe'
+import { useModules } from '../../../store/modules-context'
 import { useSettings } from '../../../store/settings-context'
 import { Chip, EmptyState, ErrorBoundary, ErrorNote, Explainer, Panel, PanelSkeleton, Segmented, Skeleton, Stat } from '../../../ui'
 import { fmtCompact, fmtDate, fmtNum, fmtPct, fmtUsdCompact } from '../../../design/format'
@@ -10,10 +11,15 @@ import { useLiquidity, useLiquidityHistory } from '../hooks'
 import { useChartTheme, type ChartTheme } from '../charts/chartTheme'
 import { dateTick, rechartsStyle } from '../charts/recharts'
 
-const POINT_VALUES = ASSETS.flatMap((a) => {
-  const f = UNIVERSE[a].futures[0]
-  return f ? [`${f.root} $${f.pointValue.toLocaleString('en-US')} = ${f.contractSize.toLocaleString('en-US')} ${UNIVERSE[a].priceUnit}`] : []
-}).join(', ')
+/** "GC $100 = 100 oz, ZC $50 = 5,000 bu, …" for the enabled assets with futures. */
+function pointValuesLine(assets: readonly AssetId[]): string {
+  return assets
+    .flatMap((a) => {
+      const f = UNIVERSE[a].futures[0]
+      return f ? [`${f.root} $${f.pointValue.toLocaleString('en-US')} = ${f.contractSize.toLocaleString('en-US')} ${UNIVERSE[a].priceUnit}`] : []
+    })
+    .join(', ')
+}
 const PROVENANCE_LINE = 'Yahoo Finance volumes · source split modeled from World Gold Council shares'
 const RANGES = ['1M', '3M', '6M', '1Y', '5Y', 'ALL'] as const
 type Range = (typeof RANGES)[number]
@@ -399,11 +405,12 @@ function HistoryBody({ data: d, view }: { data: LiquidityHistoryResponse; view: 
 }
 
 function LiquidityExplainer() {
+  const { assets } = useModules()
   return (
     <Explainer title="What is measured and what is modeled">
       <p>
         <strong>Observed:</strong> share and contract volumes from Yahoo Finance for the front future and the physically backed ETFs. Dollar
-        volume is shares × price, or contracts × point value (dollars per 1.00 move: {POINT_VALUES}) × price. OTC trading (London for metals),
+        volume is shares × price, or contracts × point value (dollars per 1.00 move: {pointValuesLine(assets)}) × price. OTC trading (London for metals),
         which is most of the physical market, is not visible here.
       </p>
       <p>

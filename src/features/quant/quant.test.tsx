@@ -99,4 +99,25 @@ describe('Quant Lab pages', () => {
     expect(await screen.findByText('QT gate ablation')).toBeTruthy()
     cleanup()
   })
+
+  it('a cash-only asset in focus (barley) gets named empty states; the curve page still lists the other assets', async () => {
+    localStorage.setItem('gid.asset', 'barley')
+    try {
+      await renderAt('/quant/spreads')
+      expect(await screen.findByText('No listed futures for Barley', {}, { timeout: 10_000 })).toBeTruthy()
+      expect(screen.getByText(/builds calendars and butterflies from futures contracts/)).toBeTruthy()
+      cleanup()
+      await renderAt('/quant/seasonality')
+      expect(await screen.findByText('No listed futures for Barley', {}, { timeout: 10_000 })).toBeTruthy()
+      cleanup()
+      await renderAt('/quant/relative-value')
+      expect(await screen.findByText('No relative-value pair includes Barley', {}, { timeout: 10_000 })).toBeTruthy()
+      cleanup()
+      await renderAt('/quant/curve')
+      expect(await screen.findByText(/COMEX Gold term structure/, {}, { timeout: 10_000 })).toBeTruthy()
+      cleanup()
+    } finally {
+      localStorage.removeItem('gid.asset')
+    }
+  })
 })

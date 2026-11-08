@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import clsx from 'clsx'
+import { DATABENTO_SOURCE_LABEL } from '@shared/marketdata'
 import { pairRatio, type OverviewResponse } from '@shared/overview'
 import { MACRO_SYMBOLS, RELATIVE_VALUE_PAIRS, UNIVERSE, assetOfSymbol, type AssetId } from '@shared/universe'
 import { assetBucketLabel as assetLabel } from '@shared/portfolio'
@@ -234,7 +235,7 @@ function OpportunitiesPanel({ ops, generatedAt, dataThrough }: { ops: QuantOppor
       eyebrow="Quant Lab"
       title="Where the models see an edge"
       actions={<Link to="/quant" className="text-xs text-muted hover:text-foreground">Open scanner →</Link>}
-      provenance={{ source: 'Quant engine · Databento GLBX.MDP3', asOf: dataThrough, note: generatedAt ? `run ${fmtAge(generatedAt)}` : undefined }}
+      provenance={{ source: `Quant engine · ${DATABENTO_SOURCE_LABEL}`, asOf: dataThrough, note: generatedAt ? `run ${fmtAge(generatedAt)}` : undefined }}
     >
       {!ops ? (
         <EmptyState compact title="The quant engine hasn’t run yet" action={<Link to="/data" className="text-sm text-brand underline underline-offset-2">Load contract history in the Data Center</Link>}>

@@ -33,6 +33,9 @@ const SHORT: Record<string, string> = { [MACRO_SYMBOLS.dxy]: 'DXY', [MACRO_SYMBO
 export const shortSymbol = (s: string) => SHORT[s] ?? s
 export const symbolLabel = (s: string) => LABELS[s] ?? s
 
+/** A monthly FRED cash series (barley's PBARLUSDM): no intraday bars, not a Yahoo symbol. */
+export const isCashSeries = (s: string) => ASSETS.some((a) => UNIVERSE[a].spotSource === 'fred' && UNIVERSE[a].spot === s)
+
 /** Reference spot, the asset's funds and miners (when the asset has them). */
 export function assetInstruments(asset: AssetId): string[] {
   const u = UNIVERSE[asset]

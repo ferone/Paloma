@@ -174,6 +174,19 @@ describe('macro pages render', { timeout: 30_000 }, () => {
     expect(screen.getByText('Gold · COMEX')).toBeTruthy()
   })
 
+  it('positioning with a cash-only asset in focus (barley): the other markets render, barley is never a COT market', async () => {
+    localStorage.setItem('gid.asset', 'barley')
+    try {
+      const { default: Page } = await import('./PositioningPage')
+      await wrap(<Page />)
+      await waitFor(() => expect(screen.getAllByText('Positions by trader category').length).toBeGreaterThan(0))
+      expect(screen.getByText('Gold · COMEX')).toBeTruthy()
+      expect(screen.queryByText(/^Barley ·/)).toBeNull()
+    } finally {
+      localStorage.removeItem('gid.asset')
+    }
+  })
+
   it('correlations: matrix with text values', async () => {
     const { default: Page } = await import('./CorrelationsPage')
     await wrap(<Page />)

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 // Smoke tests: every Markets page renders real (recorded) API payloads without
 // throwing, shows its key figures and labels modeled data.
-import { describe, expect, it, vi, beforeAll } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi, beforeAll } from 'vitest'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import type { ReactNode } from 'react'
@@ -14,6 +14,7 @@ import liquidity from '../__fixtures__/liquidity-gold.json'
 import liquidityHistory from '../__fixtures__/liquidity-history-gold-1m.json'
 import gld from '../__fixtures__/history-gld-1y.json'
 import quote from '../__fixtures__/quote-gc.json'
+import { fetchQuote } from '../api'
 import CurvePage from './CurvePage'
 import EtfsPage from './EtfsPage'
 import LiquidityPage from './LiquidityPage'
@@ -112,5 +113,33 @@ describe('Markets pages', () => {
     expect(await screen.findByText(/COMEX front future \(GC=F\)/)).toBeTruthy()
     expect(screen.getByText('Gold ETFs & miners')).toBeTruthy()
     expect(await screen.findByText('Gold/silver ratio')).toBeTruthy()
+  })
+})
+
+// The asset in focus is read from localStorage when the provider mounts; 'gid.asset' wins over the legacy 'gid.metal'.
+describe('Markets pages for a grain and for a cash-only asset', () => {
+  afterEach(() => localStorage.removeItem('gid.asset'))
+
+  it('corn quotes in cents per bushel off the CBOT front future', async () => {
+    localStorage.setItem('gid.asset', 'corn')
+    vi.mocked(fetchQuote).mockResolvedValueOnce({ ...quote, symbol: 'ZC=F', price: 455.75, previousClose: 450.25, change: 5.5, changePercent: 1.2216 })
+    renderAt(<PricesPage />)
+    expect(await screen.findByText('455.75¢')).toBeTruthy()
+    expect(screen.getByText(/CBOT front future \(ZC=F\)/)).toBeTruthy()
+    expect(screen.getByText(/\+5\.50¢/)).toBeTruthy()
+  })
+
+  it('barley shows the monthly cash series without a day range, and no term structure', async () => {
+    localStorage.setItem('gid.asset', 'barley')
+    renderAt(<PricesPage />)
+    expect(await screen.findByText(/monthly cash series \(US No\. 2 feed barley, Minneapolis\)/)).toBeTruthy()
+    expect(screen.queryByText('Day range')).toBeNull()
+    // The chart panel names the real source and offers no intraday ranges for a monthly series.
+    expect(await screen.findByText(/IMF via FRED · PBARLUSDM · monthly cash series/)).toBeTruthy()
+    expect(within(screen.getByRole('group', { name: 'Range' })).queryByText('1D')).toBeNull()
+    cleanup()
+    renderAt(<CurvePage />)
+    expect(await screen.findByText('No listed futures for barley')).toBeTruthy()
+    expect(screen.getByText(/no futures product in the universe/)).toBeTruthy()
   })
 })

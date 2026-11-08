@@ -1,5 +1,5 @@
 // Human labels for datasets and sources shown across the Data Center.
-import { DATABENTO_ROOTS } from '@shared/marketdata'
+import { DATABENTO_ROOTS, DATABENTO_SOURCE_LABEL } from '@shared/marketdata'
 
 export const DATASET_LABEL: Record<string, { label: string; detail: string }> = {
   prices_daily: { label: 'Daily prices', detail: 'Futures fronts, ETFs, miners, macro references; Databento continuous front months; FRED cash series (barley)' },
@@ -23,7 +23,7 @@ export function datasetLabel(name: string): string {
 
 export const SOURCE_LABEL: Record<string, string> = {
   yahoo: 'Yahoo Finance',
-  databento: 'Databento (GLBX.MDP3 · IFUS.IMPACT)',
+  databento: DATABENTO_SOURCE_LABEL,
   fred: 'FRED',
   cftc: 'CFTC',
   derived: 'Derived',

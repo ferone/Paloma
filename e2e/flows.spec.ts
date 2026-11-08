@@ -1,4 +1,110 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+
+// Offline mode answers some live-quote endpoints with errors on purpose; the
+// browser logs those as failed resources. Anything else is a real failure.
+const IGNORED = [/Failed to load resource/i, /Download the React DevTools/i]
+
+function watchConsole(page: Page): string[] {
+  const errors: string[] = []
+  page.on('console', (m) => {
+    if (m.type() === 'error' && !IGNORED.some((re) => re.test(m.text()))) errors.push(m.text())
+  })
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+  return errors
+}
+
+/** Pick the asset in focus from the top-bar listbox. */
+async function pickAsset(page: Page, label: string) {
+  await page.getByRole('button', { name: /^Asset in focus:/ }).click()
+  const list = page.getByRole('listbox', { name: 'Asset in focus' })
+  await list.getByRole('option', { name: new RegExp(`^${label}\\b`) }).click()
+  await expect(page.getByRole('button', { name: `Asset in focus: ${label}` })).toBeVisible()
+}
+
+/**
+ * Type the admin PIN into the gate (first run creates it, later runs unlock). The
+ * unlock token lasts 30 minutes and survives navigation, so after the first save the
+ * gate may not appear at all: `required: false` tolerates that.
+ */
+async function answerPin(page: Page, pin: string, { required = true } = {}) {
+  const gate = page.getByRole('dialog', { name: /admin PIN/i })
+  const shown = await gate.waitFor({ state: 'visible', timeout: required ? 15_000 : 4_000 }).then(() => true, () => false)
+  if (!shown) {
+    expect(required, 'the admin PIN gate did not open').toBe(false)
+    return
+  }
+  await gate.getByLabel('PIN', { exact: true }).fill(pin)
+  const repeat = gate.getByLabel('Repeat PIN')
+  if (await repeat.count()) await repeat.fill(pin)
+  await gate.getByRole('button', { name: /^(Set PIN|Unlock)$/ }).click()
+  await expect(gate).toBeHidden()
+}
+
+test.describe('modules', () => {
+  test('switching the fund off hides its nav and pages; switching it back restores them', async ({ page }) => {
+    await page.goto('/settings')
+    const fund = page.getByLabel('Real Assets Fund', { exact: true })
+    await expect(fund).toBeChecked()
+    await expect(page.getByRole('link', { name: 'Portfolio', exact: true }).first()).toBeVisible()
+
+    // The checkbox stays checked until the save lands: the 401 opens the PIN gate, the request replays.
+    await fund.click()
+    await answerPin(page, '2468')
+    await expect(fund).not.toBeChecked()
+    await expect(page.getByRole('link', { name: 'Portfolio', exact: true })).toHaveCount(0)
+
+    // Deep links keep working and say why the page is gone.
+    await page.goto('/portfolio')
+    await expect(page.getByText('Real Assets Fund is switched off')).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Open Settings → Modules' })).toBeVisible()
+
+    // Procurement is the last module on: it cannot be switched off.
+    await page.goto('/settings')
+    await expect(page.getByLabel('Commodity Procurement', { exact: true })).toBeDisabled()
+
+    // Restore for the rest of the suite (still unlocked from the first save, so the gate usually stays closed).
+    await page.getByLabel('Real Assets Fund', { exact: true }).click()
+    await answerPin(page, '2468', { required: false })
+    await expect(page.getByLabel('Real Assets Fund', { exact: true })).toBeChecked()
+    await expect(page.getByRole('link', { name: 'Portfolio', exact: true }).first()).toBeVisible()
+  })
+})
+
+test.describe('asset in focus', () => {
+  const ROUTES = ['/markets', '/markets/curve', '/markets/liquidity', '/quant', '/quant/spreads', '/quant/seasonality', '/macro', '/macro/positioning', '/intelligence']
+
+  test('corn: every research page renders in cents without console errors', async ({ page }) => {
+    const errors = watchConsole(page)
+    await page.goto('/')
+    await pickAsset(page, 'Corn')
+    for (const route of ROUTES) {
+      await page.goto(route)
+      await expect(page.locator('main h1').first()).toBeVisible()
+      await page.waitForLoadState('networkidle').catch(() => {})
+    }
+    await expect(page.getByRole('button', { name: 'Asset in focus: Corn' })).toBeVisible()
+    await expect(page.locator('main')).toContainText(/CBOT|ZC/)
+    expect(errors, 'console errors').toEqual([])
+  })
+
+  test('barley: a cash-only asset gets named empty states, never a crash', async ({ page }) => {
+    const errors = watchConsole(page)
+    await page.goto('/')
+    await pickAsset(page, 'Barley')
+    for (const route of ROUTES) {
+      await page.goto(route)
+      await expect(page.locator('main h1').first()).toBeVisible()
+      await page.waitForLoadState('networkidle').catch(() => {})
+    }
+    await page.goto('/markets/curve')
+    await expect(page.getByText('No listed futures for barley')).toBeVisible()
+    await page.goto('/quant/spreads')
+    await expect(page.getByText('No listed futures for Barley')).toBeVisible()
+    await page.goto('/intelligence')
+    await expect(page.getByText('No model for barley')).toBeVisible()
+    expect(errors, 'console errors').toEqual([])
+  })
+})
 
 test.describe('ledger', () => {
   test('recording a subscription adds a row to the ledger', async ({ page }) => {

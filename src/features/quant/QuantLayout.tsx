@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Outlet, useOutletContext } from 'react-router-dom'
+import { DATABENTO_SOURCE_LABEL } from '@shared/marketdata'
 import type { QuantMode } from '@shared/quant'
 import { UNIVERSE, type AssetId } from '@shared/universe'
 import { useSettings } from '../../store/settings-context'
@@ -79,7 +80,7 @@ export function QuantLayout() {
         {running
           ? `Engine running${status.data?.job?.message ? ` — ${status.data.job.message}` : ''}…`
           : run
-            ? `Engine run ${fmtAge(run.generatedAt)} · ${run.instruments} instruments · data through ${fmtDate(run.dataThrough)} · Databento GLBX.MDP3`
+            ? `Engine run ${fmtAge(run.generatedAt)} · ${run.instruments} instruments · data through ${fmtDate(run.dataThrough)} · ${DATABENTO_SOURCE_LABEL}`
             : 'The engine has not run yet.'}
         {failed && !running && <span className="ml-2 text-neg-text">Last run failed: {status.data?.job?.message}</span>}
       </p>

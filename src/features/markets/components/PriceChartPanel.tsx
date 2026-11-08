@@ -5,22 +5,29 @@ import { fmtNum, fmtPctSigned } from '../../../design/format'
 import { signColor } from '../../../design/tokens'
 import { useHistory } from '../hooks'
 import { PriceChart, type PriceChartType } from '../charts/PriceChart'
-import { shortSymbol } from '../lib/symbols'
+import { isCashSeries, shortSymbol } from '../lib/symbols'
 
 interface Props {
   symbols: string[]
   defaultSymbol?: string
 }
 
+const INTRADAY: readonly TimeRange[] = ['1D', '1W']
+/** A monthly cash series has no intraday bars: those ranges are not offered. */
+const MONTHLY_RANGES = TIME_RANGES.filter((r) => !INTRADAY.includes(r))
+
 /** Instrument picker + range + chart type around the lightweight-charts price chart. */
 export function PriceChartPanel({ symbols, defaultSymbol }: Props) {
   const [picked, setSymbol] = useState<string | null>(null)
   // Follow the metal switch: an out-of-universe pick falls back to the default.
   const symbol = picked && symbols.includes(picked) ? picked : (defaultSymbol ?? symbols[0])
-  const [range, setRange] = useState<TimeRange>('6M')
+  const [pickedRange, setRange] = useState<TimeRange>('6M')
   const [type, setType] = useState<PriceChartType>('area')
+  const cash = isCashSeries(symbol)
+  const range: TimeRange = cash && INTRADAY.includes(pickedRange) ? '6M' : pickedRange
   const q = useHistory(symbol, range)
-  const intraday = range === '1D' || range === '1W'
+  const intraday = INTRADAY.includes(range)
+  const cadence = cash ? 'monthly cash series' : `${intraday ? 'intraday' : range === '5Y' ? 'weekly' : range === 'ALL' ? 'monthly' : range === 'MAX' ? 'daily, full stored history' : 'daily'} bars`
 
   const stats = useMemo(() => {
     const bars = (q.data ?? []).filter((b) => b.close > 0)
@@ -51,11 +58,11 @@ export function PriceChartPanel({ symbols, defaultSymbol }: Props) {
       actions={
         <div className="flex flex-wrap items-center justify-end gap-2">
           <Segmented ariaLabel="Chart type" value={type} onChange={setType} options={[{ value: 'area', label: 'Area' }, { value: 'candle', label: 'Candles' }]} />
-          <Segmented ariaLabel="Range" value={range} onChange={setRange} options={TIME_RANGES} />
+          <Segmented ariaLabel="Range" value={range} onChange={setRange} options={cash ? MONTHLY_RANGES : TIME_RANGES} />
         </div>
       }
       provenance={{
-        source: `Yahoo Finance · ${symbol} · ${intraday ? 'intraday' : range === '5Y' ? 'weekly' : range === 'ALL' ? 'monthly' : range === 'MAX' ? 'daily, full stored history' : 'daily'} bars`,
+        source: `${cash ? 'IMF via FRED' : 'Yahoo Finance'} · ${symbol} · ${cadence}`,
         asOf: stats?.asOf ?? null,
       }}
     >

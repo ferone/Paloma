@@ -20,14 +20,29 @@ function profile(symbol: string): Promise<FundProfile | null> {
   return memo(`markets:profile:${symbol}`, 6 * HOUR, () => getFundProfile(symbol)).catch(() => null)
 }
 
+const NO_RETURNS: EtfRow['returns'] = { m1: null, m3: null, ytd: null, y1: null }
+
 export async function buildEtfs(asset: AssetId): Promise<EtfsResponse> {
   const spec = UNIVERSE[asset]
   const spotSymbol = spec.spot
   const etfs = spec.miners ? [...spec.etfs, spec.miners] : spec.etfs
+  // A FRED cash series (barley) is not a Yahoo symbol: never ask Yahoo for it.
+  const yahooSpot = (spec.spotSource ?? 'yahoo') === 'yahoo'
+
+  // Nothing to quote: an explicit empty answer, no Yahoo round trip (which would fail on a FRED id).
+  if (etfs.length === 0) {
+    return {
+      metal: asset,
+      spotSymbol,
+      spotReturns: NO_RETURNS,
+      rows: [],
+      provenance: { source: `No ETF or miners proxy for ${spec.label.toLowerCase()} in the universe`, asOf: null },
+    }
+  }
 
   const [quotes, spotBars, ...rest] = await Promise.all([
-    getDetailedQuotes([spotSymbol, ...etfs]),
-    yearOfBars(spotSymbol),
+    getDetailedQuotes(yahooSpot ? [spotSymbol, ...etfs] : etfs),
+    yahooSpot ? yearOfBars(spotSymbol) : Promise.resolve([] as DailyBarLite[]),
     ...etfs.map((s) => Promise.all([yearOfBars(s).catch(() => [] as DailyBarLite[]), profile(s)])),
   ])
   const bySymbol = new Map(quotes.map((q) => [q.symbol, q]))

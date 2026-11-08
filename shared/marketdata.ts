@@ -26,6 +26,9 @@ export const DATASET_INFO: Record<DatabentoDataset, { label: string; historyStar
   'IFUS.IMPACT': { label: 'ICE Futures US', historyStart: '2018-12-23' },
 }
 
+/** "Databento (GLBX.MDP3 · IFUS.IMPACT)" — the one way the UI names the contract-history source. */
+export const DATABENTO_SOURCE_LABEL = `Databento (${Object.keys(DATASET_INFO).join(' · ')})`
+
 /** First licensed date of a root's dataset (CME Globex when the root is unknown). */
 export const historyStartOf = (root: string): string => DATASET_INFO[datasetOfRoot(root)].historyStart
 

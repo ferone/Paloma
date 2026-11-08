@@ -7,6 +7,7 @@ import { registerJob, type JobContext } from '../jobs/registry.js'
 import { DatabentoClient } from './databento/client.js'
 import { OverBudgetError, OverCeilingError, todayUtc } from './databento/cost.js'
 import { incrementalRequests, ingestDatabento } from './databento/ingest.js'
+import { cfRootsPresent, defaultCfDataDir, formatCfImport, importCfHistory } from './import/cf.js'
 import { databentoSpend, rootsWithDatabentoHistory } from './repo.js'
 import { ingestYahoo } from './yahoo.js'
 
@@ -15,6 +16,7 @@ import { ingestYahoo } from './yahoo.js'
 export const JOB_YAHOO = 'marketdata.yahoo'
 export const JOB_DATABENTO_INCREMENTAL = 'marketdata.databento.incremental'
 export const JOB_DATABENTO_BACKFILL = 'marketdata.databento.backfill'
+export const JOB_CF_IMPORT = 'marketdata.databento.import-cf'
 
 /** Default cap for the unattended daily incremental pull (USD). */
 export const INCREMENTAL_CAP = 1
@@ -30,6 +32,22 @@ export const backfillSchema = z.object({
   maxCost: z.number().nonnegative().optional(),
   windowMonths: z.number().int().min(1).max(24).optional(),
 })
+
+export const cfImportSchema = z.object({
+  cfDataDir: z.string().min(1).optional(),
+  roots: z.array(z.enum(DATABENTO_ROOTS)).min(1).optional(),
+  dryRun: z.boolean().default(true),
+})
+
+/** $0 import of the CommodityFutures Databento store (every root with files unless `roots` is given); a dry run unless `dryRun` is false. */
+export async function runCfImport(ctx: JobContext, params: unknown): Promise<string> {
+  const p = cfImportSchema.parse(params ?? {})
+  const cfDataDir = p.cfDataDir ?? defaultCfDataDir()
+  const roots = p.roots ?? cfRootsPresent(cfDataDir)
+  const result = importCfHistory({ cfDataDir, roots, dryRun: p.dryRun }, ctx)
+  if (!roots.length) return `No CommodityFutures files for any universe root under ${result.cfDataDir}`
+  return formatCfImport(result)
+}
 
 export function databentoClient(): DatabentoClient | null {
   return env.databentoKey ? new DatabentoClient({ apiKey: env.databentoKey }) : null
@@ -133,4 +151,9 @@ export function registerMarketdataJobs(): void {
     (ctx, params) => runIncremental(ctx, params),
   )
   registerJob(JOB_DATABENTO_BACKFILL, 'Databento backfill (params: roots, start, end, schemas, maxCost)', runBackfill)
+  registerJob(
+    JOB_CF_IMPORT,
+    'Import the CommodityFutures Databento store for $0 (params: cfDataDir, roots, dryRun — a dry run unless dryRun is false); never scheduled',
+    (ctx, params) => runCfImport(ctx, params),
+  )
 }

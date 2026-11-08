@@ -43,6 +43,7 @@ npm run db:migrate   # apply pending SQLite migrations (the server also does thi
 npm run data:estimate -- roots=GC,SI start=2010-06-06      # FREE Databento cost estimate
 npm run data:backfill -- roots=GC,SI schemas=ohlcv-1d start=2010-06-06 windowMonths=12 maxCost=3 confirm=yes   # PAID
 npm run data:yahoo          # Yahoo daily history (universe fronts/spots/ETFs/miners, DXY/10Y/VIX/SPY, listed futures months)
+npm run data:import-cf -- cf="C:/Development Projects/CommodityFutures/data" roots=ZC,ZW,ZS,SB confirm=yes   # FREE: the sibling repo's Databento store (dry run without confirm; $0 ledger rows, source cf-import)
 npm run macro:refresh       # FRED (keyless CSV unless FRED_API_KEY) + CFTC COT
 npm run quant:recompute     # quant engine over contract_bars (~35 s)
 npm run ml:train            # whole-history walk-forward + nested family selection + 480-shift permutation gate (~7 min/asset, see ML below); ml:infer for daily scoring

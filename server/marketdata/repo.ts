@@ -70,6 +70,38 @@ export function recordDatabentoPull(p: {
     .run({ ...p, source: p.source ?? 'databento', note: p.note ?? null })
 }
 
+/** Ledger source of history imported from the CommodityFutures store for $0. */
+export const CF_IMPORT_SOURCE = 'cf-import'
+
+/**
+ * The $0 coverage row of an import: one per (root, schema); a re-import widens
+ * the window and refreshes the counts instead of adding a row.
+ */
+export function recordImportCoverage(p: {
+  jobRunId: number | null
+  root: string
+  schema: string
+  start: string
+  end: string
+  records: number
+  rowsWritten: number
+  note: string | null
+}): 'inserted' | 'updated' {
+  const db = getDb()
+  const existing = db
+    .prepare('SELECT id FROM databento_pulls WHERE root = ? AND schema = ? AND source = ? ORDER BY id LIMIT 1')
+    .get(p.root, p.schema, CF_IMPORT_SOURCE) as { id: number } | undefined
+  if (existing) {
+    db.prepare(
+      `UPDATE databento_pulls SET job_run_id = @jobRunId, start = MIN(start, @start), end = MAX(end, @end),
+         records = @records, rows_written = @rowsWritten, note = @note WHERE id = @id`,
+    ).run({ ...p, id: existing.id })
+    return 'updated'
+  }
+  recordDatabentoPull({ ...p, estimatedCost: 0, source: CF_IMPORT_SOURCE })
+  return 'inserted'
+}
+
 /** Roots that already hold Databento-sourced contract bars (paid pulls or the CF import): the nightly job only extends these. */
 export function rootsWithDatabentoHistory(): string[] {
   return (

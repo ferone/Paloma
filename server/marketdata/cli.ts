@@ -3,7 +3,7 @@ import { env } from '../lib/env.js'
 import type { JobContext } from '../jobs/registry.js'
 import { estimate } from './databento/cost.js'
 import { freshness } from './freshness.js'
-import { databentoClient, runBackfill, runIncremental } from './jobs.js'
+import { databentoClient, runBackfill, runCfImport, runIncremental } from './jobs.js'
 import { ingestYahoo } from './yahoo.js'
 
 // npm run data:<cmd> -- key=value …   (key=value survives npm on Windows, unlike --flags)
@@ -12,6 +12,7 @@ import { ingestYahoo } from './yahoo.js'
 //   data:estimate  roots=GC,SI start=2010-06-06 [end=] [schemas=ohlcv-1d,statistics]   FREE
 //   data:backfill  roots=GC start=… [maxCost=5] confirm=yes                             PAID
 //   data:incremental [maxCost=1]                                                        PAID (small)
+//   data:import-cf [cf=<CommodityFutures/data>] [roots=ZC,ZW,ZS,SB] confirm=yes         FREE ($0 import of the sibling repo's store; dry run without confirm)
 
 const args = Object.fromEntries(
   process.argv
@@ -59,8 +60,14 @@ async function main(cmd: string | undefined): Promise<void> {
     case 'incremental':
       console.log(await runIncremental(ctx, { maxCost: args.maxCost ? Number(args.maxCost) : undefined }))
       return
+    case 'import-cf': {
+      const dryRun = args.confirm !== 'yes'
+      console.log(await runCfImport(ctx, { cfDataDir: args.cf, roots: args.roots ? args.roots.split(',') : undefined, dryRun }))
+      if (dryRun) console.log('Dry run: nothing written. Add confirm=yes to import.')
+      return
+    }
     default:
-      throw new Error(`Unknown command '${cmd}'. Use freshness | yahoo | estimate | backfill | incremental`)
+      throw new Error(`Unknown command '${cmd}'. Use freshness | yahoo | estimate | backfill | incremental | import-cf`)
   }
 }
 

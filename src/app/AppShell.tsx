@@ -2,13 +2,15 @@ import { NavLink, Outlet } from 'react-router-dom'
 import { useState } from 'react'
 import clsx from 'clsx'
 import { RiMenuLine, RiCloseLine } from 'react-icons/ri'
-import { NAV } from './nav'
+import { navFor } from './nav'
 import { TopBar } from './TopBar'
 import { AdminGate } from './AdminGate'
+import { useModules } from '../store/modules-context'
 import { AssistantDock, AssistantInset, AssistantLauncher, AssistantProvider } from '../features/assistant/AssistantProvider'
 
 export function AppShell() {
   const [open, setOpen] = useState(false)
+  const nav = navFor(useModules().enabled)
 
   return (
     <AssistantProvider>
@@ -29,7 +31,7 @@ export function AppShell() {
           </div>
 
           <nav className="flex-1 overflow-y-auto px-3 py-4">
-            {NAV.map((group) => (
+            {nav.map((group) => (
               <div key={group.label} className="mb-5">
                 <div className="label mb-1.5 px-2 text-faint">{group.label}</div>
                 <ul className="space-y-px">

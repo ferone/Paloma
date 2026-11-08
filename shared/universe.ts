@@ -2,6 +2,7 @@
 // quant, macro, ML, markets) is parameterized by `AssetId` and reads its
 // instruments, units, sessions and data sources from here. Adding an asset is
 // a data change: extend `AssetId`, add a `UNIVERSE` entry, done.
+import type { ModuleId } from './modules.js' // type-only: no runtime cycle (modules.ts imports UNIVERSE)
 
 export type AssetId = 'gold' | 'silver' | 'platinum' | 'palladium' | 'copper' | 'btc'
 export const ASSETS: readonly AssetId[] = ['gold', 'silver', 'platinum', 'palladium', 'copper', 'btc'] as const
@@ -89,6 +90,8 @@ export interface AssetSpec {
   /** Compact label for tickers and chips ("Au", "BTC"). */
   short: string
   assetClass: AssetClass
+  /** Product module that owns the asset (shared/modules.ts); hidden when that module is off. */
+  module: ModuleId
   /** Yahoo symbol of the reference price series (weekday bars; used for NAV, ML, correlations). */
   spot: string
   /** Optional 24/7 display quote (e.g. BTC-USD) shown in tickers; never used for calculations. */
@@ -121,6 +124,7 @@ export const UNIVERSE: Record<AssetId, AssetSpec> = {
     label: 'Gold',
     short: 'Au',
     assetClass: 'precious',
+    module: 'fund',
     spot: 'GC=F',
     priceUnit: 'oz',
     unitLabel: '$/oz',
@@ -142,6 +146,7 @@ export const UNIVERSE: Record<AssetId, AssetSpec> = {
     label: 'Silver',
     short: 'Ag',
     assetClass: 'precious',
+    module: 'fund',
     spot: 'SI=F',
     priceUnit: 'oz',
     unitLabel: '$/oz',
@@ -163,6 +168,7 @@ export const UNIVERSE: Record<AssetId, AssetSpec> = {
     label: 'Platinum',
     short: 'Pt',
     assetClass: 'precious',
+    module: 'fund',
     spot: 'PL=F',
     priceUnit: 'oz',
     unitLabel: '$/oz',
@@ -184,6 +190,7 @@ export const UNIVERSE: Record<AssetId, AssetSpec> = {
     label: 'Palladium',
     short: 'Pd',
     assetClass: 'precious',
+    module: 'fund',
     spot: 'PA=F',
     priceUnit: 'oz',
     unitLabel: '$/oz',
@@ -204,6 +211,7 @@ export const UNIVERSE: Record<AssetId, AssetSpec> = {
     label: 'Copper',
     short: 'Cu',
     assetClass: 'industrial',
+    module: 'fund',
     spot: 'HG=F',
     priceUnit: 'lb',
     unitLabel: '$/lb',
@@ -226,6 +234,7 @@ export const UNIVERSE: Record<AssetId, AssetSpec> = {
     label: 'Bitcoin',
     short: 'BTC',
     assetClass: 'crypto',
+    module: 'fund',
     // Reference series: the CME front future (weekday bars keep NAV, ML and
     // 252-day conventions consistent with the other assets). Spot trades 24/7
     // and is shown on tickers via displaySpot only.
@@ -362,6 +371,8 @@ export const MACRO_SYMBOLS = {
   vix: '^VIX',
   spx: 'SPY',
   tips: 'TIP',
+  /** Philippine pesos per US dollar: the landed-cost currency of the procurement module. */
+  usdphp: 'PHP=X',
 } as const
 
 export const TROY_OZ_PER_GRAM = 1 / 31.1034768

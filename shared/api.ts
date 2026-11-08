@@ -1,6 +1,8 @@
 // Cross-cutting API contracts shared by server and client.
 // Domain-specific contracts live in shared/<domain>.ts (owned by each domain).
 
+import type { ModuleId } from './modules.js'
+
 export type { KeySource } from './settings.js'
 
 /** Every server response that can be partial or unconfigured uses this envelope. */
@@ -20,6 +22,17 @@ export interface NotConfigured {
   message: string
 }
 
+/** 403 body of a route whose product module is switched off (server/lib/modules.ts requireModule). */
+export interface ModuleDisabled {
+  status: 'module_disabled'
+  module: ModuleId
+  message: string
+}
+
+export function isModuleDisabled(x: unknown): x is ModuleDisabled {
+  return typeof x === 'object' && x !== null && (x as { status?: unknown }).status === 'module_disabled'
+}
+
 export interface IntegrationStatus {
   databento: boolean
   openrouter: boolean
@@ -28,6 +41,8 @@ export interface IntegrationStatus {
   openrouterModel: string | null
   dbPath: string
   dbReady: boolean
+  /** Enabled product modules and where the choice came from. */
+  modules: { enabled: ModuleId[]; source: 'settings' | 'env' | 'default' }
 }
 
 export type JobState = 'idle' | 'running' | 'succeeded' | 'failed'

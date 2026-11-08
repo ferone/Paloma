@@ -32,6 +32,9 @@ export const ML_GATE = {
  */
 export const ML_TEST_COUNT = ASSETS.length
 
+/** Assets the ML pipeline models: those with a listed futures root (cash-only series have no daily features). */
+export const ML_ASSETS: readonly AssetId[] = ASSETS.filter((a) => UNIVERSE[a].futures.length > 0)
+
 /** Per-model permutation-p threshold after the Bonferroni correction. */
 export const ML_ALPHA_ADJUSTED = ML_GATE.pValue / ML_TEST_COUNT
 

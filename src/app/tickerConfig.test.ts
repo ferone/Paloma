@@ -30,7 +30,23 @@ describe('ticker strip config', () => {
     expect(defaultTickerKeys('silver')).toEqual(['asset:silver', 'asset:gold', 'asset:btc', 'pair:GS'])
     expect(defaultTickerKeys('copper')).toEqual(['asset:copper', 'asset:gold', 'asset:btc', 'pair:CG'])
     expect(defaultTickerKeys('palladium')).toEqual(['asset:palladium', 'asset:gold', 'asset:btc', 'pair:DP'])
-    expect(naturalPair('platinum').id).toBe('GP')
+    expect(naturalPair('platinum')?.id).toBe('GP')
+  })
+
+  it('limits the catalog, anchors and pairs to the enabled assets', () => {
+    const fundOnly = ['gold', 'silver', 'btc'] as const
+    expect(allTickerKeys(fundOnly)).toEqual(['asset:gold', 'asset:silver', 'asset:btc', 'pair:GS', 'pair:BG'])
+    // Anchors outside the enabled set drop out; a pair needs both legs.
+    expect(defaultTickerKeys('gold', ['gold', 'silver'])).toEqual(['asset:gold', 'pair:GS'])
+    expect(defaultTickerKeys('gold', ['gold', 'copper'])).toEqual(['asset:gold', 'pair:CG'])
+    expect(allTickerKeys(['gold', 'copper'])).not.toContain('pair:GS')
+    expect(naturalPair('gold', ['gold'])).toBeUndefined()
+    expect(defaultTickerKeys('gold', ['gold'])).toEqual(['asset:gold'])
+    const { visible, overflow } = resolveTicker({ mode: 'default' }, 'gold', ['gold', 'silver'])
+    expect(visible.map((i) => i.key)).toEqual(['asset:gold', 'pair:GS'])
+    expect(overflow.map((i) => i.key)).toEqual(['asset:silver'])
+    // A saved key of a switched-off asset is dropped from the custom list.
+    expect(parseTickerConfig('["asset:gold","asset:btc"]', ['gold', 'silver'])).toEqual({ mode: 'custom', keys: ['asset:gold'] })
   })
 
   it('default mode puts everything else behind the overflow, once', () => {

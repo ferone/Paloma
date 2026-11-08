@@ -1,10 +1,11 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import { parseAssetId, type AssetId } from '@shared/universe'
+import { ASSETS, parseAssetId, type AssetId } from '@shared/universe'
+import { useModules } from './modules-context'
 
 interface SettingsContextType {
   autoRefresh: boolean
   toggleAutoRefresh: () => void
-  /** Asset in focus for asset-parameterized views (Markets, Quant Lab, Macro, Intelligence). */
+  /** Asset in focus for asset-parameterized views (Markets, Quant Lab, Macro, Intelligence); always an enabled module's asset. */
   asset: AssetId
   setAsset: (a: AssetId) => void
 }
@@ -23,16 +24,20 @@ function readAsset(): AssetId {
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
   const [autoRefresh, setAutoRefresh] = useState(true)
-  const [asset, setAsset] = useState<AssetId>(readAsset)
+  const [stored, setAsset] = useState<AssetId>(readAsset)
+  // A stored asset whose module is off falls back to the first enabled asset (the
+  // stored choice is kept, so switching the module back on restores it).
+  const { assets } = useModules()
+  const asset = assets.includes(stored) ? stored : (assets[0] ?? ASSETS[0])
 
   useEffect(() => {
     try {
-      localStorage.setItem(ASSET_KEY, asset)
+      localStorage.setItem(ASSET_KEY, stored)
       localStorage.removeItem(LEGACY_METAL_KEY)
     } catch {
       // non-persistent is fine
     }
-  }, [asset])
+  }, [stored])
 
   return (
     <SettingsContext.Provider

@@ -1,6 +1,7 @@
 import 'dotenv/config'
 import type { IntegrationStatus, KeySource } from '../../shared/api.js'
 import { dbPath, getDb, isDbReady } from '../db/client.js'
+import { enabledModules } from './modules.js'
 import { secretValue, type SecretName } from './secrets.js'
 
 // Central, typed access to configuration. API keys resolve per read in the
@@ -60,5 +61,6 @@ export function integrationStatus(): IntegrationStatus {
     openrouterModel: env.openrouterKey ? env.openrouterModel : null,
     dbPath: dbPath(),
     dbReady: isDbReady(),
+    modules: enabledModules(),
   }
 }

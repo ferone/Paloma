@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { DATABENTO_HISTORY_START, DATABENTO_ROOTS, DATABENTO_SCHEMAS, type BackfillRequest } from '../../shared/marketdata.js'
+import { assetOfRoot } from '../../shared/universe.js'
 import { env } from '../lib/env.js'
+import { enabledAssets } from '../lib/modules.js'
 import { registerJob, type JobContext } from '../jobs/registry.js'
 import { DatabentoClient } from './databento/client.js'
 import { OverBudgetError, todayUtc } from './databento/cost.js'
@@ -51,6 +53,14 @@ export interface IncrementalDeps {
   today?: string
 }
 
+/** Databento roots that belong to the given assets, in universe order. PURE. */
+export function candidateRoots(assets: readonly string[]): string[] {
+  return DATABENTO_ROOTS.filter((r) => {
+    const a = assetOfRoot(r)
+    return a !== undefined && assets.includes(a)
+  })
+}
+
 /**
  * The unattended daily Databento pull: every root in DATABENTO_ROOTS, BOTH
  * schemas (ohlcv-1d bars and statistics = open interest), from the latest
@@ -68,7 +78,9 @@ export async function runIncremental(
   const { client, budget } = deps
   if (!client) return 'Skipped: Databento is not configured (add the key in Settings → API keys)'
   let remaining = p.maxCost ?? Math.min(budget, INCREMENTAL_CAP)
-  const plan = incrementalRequests(DATABENTO_ROOTS, deps.today ?? todayUtc())
+  // Only the roots of assets whose module is on: a switched-off module never spends.
+  const roots = candidateRoots(enabledAssets())
+  const plan = incrementalRequests(roots, deps.today ?? todayUtc())
   const parts: string[] = []
   let i = 0
   for (const { root, start } of plan) {

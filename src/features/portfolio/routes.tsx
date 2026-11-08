@@ -1,6 +1,7 @@
 import { lazy } from 'react'
 import type { RouteObject } from 'react-router-dom'
 import { page } from '../../app/page'
+import { ModuleGate } from '../../app/ModuleGate'
 import { PortfolioLayout } from './PortfolioLayout'
 
 // Routes for the portfolio section. Owned by the portfolio workstream.
@@ -13,7 +14,11 @@ const ScenarioPage = lazy(() => import('./scenario/ScenarioPage'))
 export const routes: RouteObject[] = [
   {
     path: 'portfolio',
-    element: <PortfolioLayout />,
+    element: (
+      <ModuleGate module="fund">
+        <PortfolioLayout />
+      </ModuleGate>
+    ),
     children: [
       { index: true, element: page(<HoldingsPage />) },
       { path: 'ledger', element: page(<LedgerPage />) },

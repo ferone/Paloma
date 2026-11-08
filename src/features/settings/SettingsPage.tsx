@@ -11,6 +11,7 @@ import { AssistantSettingsPanel } from '../assistant/AssistantSettingsPanel'
 import { SchedulerPanel } from './SchedulerPanel'
 import { TickerSettingsPanel } from './TickerSettingsPanel'
 import { MlDevicePanel } from './MlDevicePanel'
+import { ModulesPanel } from './ModulesPanel'
 import { useAdminStatus, useGeneralSettings, useLock, useSaveGeneral, useSecrets } from './api'
 
 export default function SettingsPage() {
@@ -19,11 +20,12 @@ export default function SettingsPage() {
       <PageHeader
         eyebrow="System"
         title="Settings"
-        description="API keys, AI model, data budget and fund configuration. Changes need the admin PIN and apply immediately."
+        description="Modules, API keys, AI model, data budget and fund configuration. Changes need the admin PIN and apply immediately."
       />
       <ApiKeysPanel />
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
+        <ModulesPanel />
         <Panel title="AI model" eyebrow="OpenRouter">
           <ModelPicker />
         </Panel>

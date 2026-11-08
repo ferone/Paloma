@@ -11,6 +11,7 @@ export function fakeAsset(over: Omit<Partial<AssetSpec>, "id"> & { id?: string }
     label: "Fake",
     short: "Fk",
     assetClass: "precious",
+    module: "fund",
     spot: "FAKE=F",
     priceUnit: "oz",
     unitLabel: "$/oz",

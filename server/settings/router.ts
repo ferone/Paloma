@@ -1,9 +1,11 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import type { GeneralSettings, SecretsResponse, SecretView } from '../../shared/settings.js'
+import { MODULE_IDS, type ModuleId } from '../../shared/modules.js'
 import { getSetting, setSetting } from '../db/repo.js'
 import { adminStatus, lock, requireAdmin, setPin, tokenOf, unlock } from '../lib/admin.js'
 import { env, keySource } from '../lib/env.js'
+import { enabledModules, setEnabledModules } from '../lib/modules.js'
 import { SECRET_NAMES, deleteSecret, getStoredSecret, isSecretName, keyPath, setSecret, type SecretName } from '../lib/secrets.js'
 import { testSecret } from './probes.js'
 
@@ -118,19 +120,25 @@ const mlDevice = (): GeneralSettings['mlDevice'] => {
   const v = getSetting<string>('ml.device', 'auto')
   return v === 'cuda' || v === 'cpu' ? v : 'auto'
 }
-const general = (): GeneralSettings => ({ databentoBudget: env.databentoBudget, mlDevice: mlDevice() })
+const general = (): GeneralSettings => ({ databentoBudget: env.databentoBudget, mlDevice: mlDevice(), modules: enabledModules().enabled })
 
 router.get('/general', (_req, res) => {
   res.json(general())
 })
 
-const generalSchema = z.object({ databentoBudget: z.number().min(0).max(1000).optional(), mlDevice: z.enum(['auto', 'cuda', 'cpu']).optional() })
+const generalSchema = z.object({
+  databentoBudget: z.number().min(0).max(1000).optional(),
+  mlDevice: z.enum(['auto', 'cuda', 'cpu']).optional(),
+  // Product modules: at least one stays on (the UI disables the last checkbox).
+  modules: z.array(z.enum(MODULE_IDS as [ModuleId, ...ModuleId[]])).min(1, 'At least one module must stay enabled').optional(),
+})
 
 router.put('/general', requireAdmin, (req, res) => {
   const parsed = generalSchema.safeParse(req.body ?? {})
   if (!parsed.success) return void res.status(400).json({ error: 'invalid', message: parsed.error.issues[0].message })
   if (parsed.data.databentoBudget !== undefined) setSetting('databento.budget', parsed.data.databentoBudget)
   if (parsed.data.mlDevice !== undefined) setSetting('ml.device', parsed.data.mlDevice)
+  if (parsed.data.modules !== undefined) setEnabledModules(parsed.data.modules)
   res.json(general())
 })
 

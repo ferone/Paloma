@@ -30,9 +30,9 @@ export function stripSymbol(asset: AssetId): string {
   return UNIVERSE[asset].displaySpot ?? UNIVERSE[asset].spot
 }
 
-/** Market-strip entries for every asset in the universe, in universe order. */
-export function assetTicks(): { symbol: string; label: string }[] {
-  return ASSETS.map((a) => ({ symbol: stripSymbol(a), label: UNIVERSE[a].label }))
+/** Market-strip entries for the given assets (default: the whole universe), in universe order. */
+export function assetTicks(assets: readonly AssetId[] = ASSETS): { symbol: string; label: string }[] {
+  return assets.map((a) => ({ symbol: stripSymbol(a), label: UNIVERSE[a].label }))
 }
 
 /** Relative-value tile: num/den from the strip quotes, with its unit caption ("oz silver per oz gold"). */

@@ -15,6 +15,7 @@ import { router as marketsRouter } from '../markets/router.js'
 import { router as settingsRouter, adminRouter } from '../settings/router.js'
 import { integrationStatus } from '../lib/env.js'
 import { requireAdmin } from '../lib/admin.js'
+import { requireModule } from '../lib/modules.js'
 
 // Single place where every API surface is mounted. Each domain owns its router
 // file; adding a domain = one import + one line here.
@@ -34,8 +35,10 @@ export function mountRoutes(app: Express): void {
   app.use('/api/settings', settingsRouter)
   app.use('/api/admin', adminRouter)
 
-  // Domains
-  app.use('/api/portfolio', portfolioRouter)
+  // Domains. Module-owned domains sit behind their module gate (403 module_disabled
+  // when switched off in Settings → Modules); Markets, Quant, Macro, ML, market data
+  // and the overview are shared by every module.
+  app.use('/api/portfolio', requireModule('fund'), portfolioRouter)
   app.use('/api/quant', quantRouter)
   app.use('/api/marketdata', marketdataRouter)
   app.use('/api/macro', macroRouter)

@@ -1,19 +1,22 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import clsx from 'clsx'
 import { RiArrowDownSLine, RiCheckLine } from 'react-icons/ri'
-import { ASSETS, ASSET_CLASS_LABEL, UNIVERSE, type AssetClass, type AssetId } from '@shared/universe'
+import { ASSET_CLASS_LABEL, UNIVERSE, type AssetClass, type AssetId } from '@shared/universe'
+import { useModules } from '../store/modules-context'
 import { useSettings } from '../store/settings-context'
 import { ASSET_COLOR } from '../design/tokens'
 
 const CLASS_ORDER: AssetClass[] = ['precious', 'industrial', 'crypto']
 
 /**
- * Global "asset in focus" control. A menu button (not a select) so options can
- * carry the asset's colour and class grouping. Keyboard: Enter/Space/↓ opens,
- * ↑/↓ move, Home/End jump, Enter selects, Escape closes and returns focus.
+ * Global "asset in focus" control over the assets of the enabled modules. A menu
+ * button (not a select) so options can carry the asset's colour and class
+ * grouping. Keyboard: Enter/Space/↓ opens, ↑/↓ move, Home/End jump, Enter
+ * selects, Escape closes and returns focus.
  */
 export function AssetPicker() {
   const { asset, setAsset } = useSettings()
+  const { assets } = useModules()
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
   const buttonRef = useRef<HTMLButtonElement>(null)
@@ -21,7 +24,7 @@ export function AssetPicker() {
   const menuId = useId()
 
   // Flattened, class-ordered options (group headings are not focusable).
-  const groups = CLASS_ORDER.map((cls) => ({ cls, ids: ASSETS.filter((a) => UNIVERSE[a].assetClass === cls) })).filter((g) => g.ids.length)
+  const groups = CLASS_ORDER.map((cls) => ({ cls, ids: assets.filter((a) => UNIVERSE[a].assetClass === cls) })).filter((g) => g.ids.length)
   const options: AssetId[] = groups.flatMap((g) => g.ids)
 
   useEffect(() => {

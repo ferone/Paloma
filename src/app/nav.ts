@@ -10,6 +10,7 @@ import {
   RiFileChartLine,
   RiSettings3Line,
 } from 'react-icons/ri'
+import type { ModuleId } from '@shared/modules'
 
 export interface NavItem {
   to: string
@@ -17,6 +18,8 @@ export interface NavItem {
   icon: IconType
   /** Match only the exact path (for "/"). */
   end?: boolean
+  /** Product module that owns the entry; hidden when that module is off. Shared entries have none. */
+  module?: ModuleId
 }
 
 export interface NavGroup {
@@ -24,15 +27,16 @@ export interface NavGroup {
   items: NavItem[]
 }
 
-// Information architecture. Fund = what we own; Research = where to act next;
-// System = plumbing. Order is deliberate: most-used first within each group.
+// Information architecture. Fund = what we own; Procurement = what we buy (module);
+// Research = where to act next; System = plumbing. Order is deliberate:
+// most-used first within each group.
 export const NAV: NavGroup[] = [
   {
     label: 'Fund',
     items: [
       { to: '/', label: 'Overview', icon: RiDashboardHorizontalLine, end: true },
-      { to: '/portfolio', label: 'Portfolio', icon: RiBriefcase4Line },
-      { to: '/investor', label: 'Investor report', icon: RiFileChartLine },
+      { to: '/portfolio', label: 'Portfolio', icon: RiBriefcase4Line, module: 'fund' },
+      { to: '/investor', label: 'Investor report', icon: RiFileChartLine, module: 'fund' },
     ],
   },
   {
@@ -52,3 +56,8 @@ export const NAV: NavGroup[] = [
     ],
   },
 ]
+
+/** The sidebar for a set of enabled modules: module-owned entries drop out, and so do groups left empty. */
+export function navFor(enabled: readonly ModuleId[], nav: NavGroup[] = NAV): NavGroup[] {
+  return nav.map((g) => ({ ...g, items: g.items.filter((i) => !i.module || enabled.includes(i.module)) })).filter((g) => g.items.length > 0)
+}

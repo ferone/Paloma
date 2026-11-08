@@ -1,4 +1,5 @@
 // Contracts for the editable configuration surface (Settings → API keys, admin PIN).
+import type { ModuleId } from './modules.js'
 
 export type KeySource = 'settings' | 'env' | 'none'
 
@@ -45,4 +46,6 @@ export interface GeneralSettings {
   databentoBudget: number
   /** ML training/inference device: auto (benchmark per run), cuda (GPU) or cpu. */
   mlDevice: 'auto' | 'cuda' | 'cpu'
+  /** Enabled product modules (at least one). */
+  modules: ModuleId[]
 }

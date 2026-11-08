@@ -5,21 +5,24 @@ import { UNIVERSE, type AssetId } from '@shared/universe'
 import { useQuoteMap } from '../features/markets/hooks'
 import { fmtNum, fmtPctSigned, fmtRatio } from '../design/format'
 import { signColor } from '../design/tokens'
+import { useModules } from '../store/modules-context'
 import { useSettings } from '../store/settings-context'
 import { resolveTicker, selectedKeys, tickerCatalog, tickerSymbols, toggleTickerKey, useTickerConfig, type TickerConfig, type TickerItem } from './tickerConfig'
 
 type PriceOf = (symbol: string) => { price: number; changePercent?: number } | undefined
 
 /**
- * Top-bar quote strip. By default: the asset in focus, gold and bitcoin and
- * one ratio, with every other item behind a "+N" overflow menu; a custom
- * selection (chosen here or in Settings) is shown in full. Assets show the
- * 24/7 display quote when they have one, else their reference spot.
+ * Top-bar quote strip. By default: the asset in focus, its module's anchors
+ * (fund: gold and bitcoin) and one ratio, with every other enabled item behind
+ * a "+N" overflow menu; a custom selection (chosen here or in Settings) is
+ * shown in full. Assets show the 24/7 display quote when they have one, else
+ * their reference spot.
  */
 export function TickerStrip() {
   const { asset, setAsset } = useSettings()
-  const [cfg, setCfg] = useTickerConfig()
-  const { visible, overflow } = resolveTicker(cfg, asset)
+  const { assets } = useModules()
+  const [cfg, setCfg] = useTickerConfig(assets)
+  const { visible, overflow } = resolveTicker(cfg, asset, assets)
   const quotes = useQuoteMap(tickerSymbols([...visible, ...overflow]))
   const price: PriceOf = (symbol) => quotes.get(symbol)?.data
 
@@ -181,8 +184,9 @@ function OverflowMenu({ items, price, onFocusAsset }: { items: TickerItem[]; pri
  * top-bar popover and Settings → Top-bar tickers.
  */
 export function TickerChooser({ cfg, focus, onChange, compact = false }: { cfg: TickerConfig; focus: AssetId; onChange: (c: TickerConfig) => void; compact?: boolean }) {
-  const on = new Set(selectedKeys(cfg, focus))
-  const catalog = tickerCatalog()
+  const { assets } = useModules()
+  const on = new Set(selectedKeys(cfg, focus, assets))
+  const catalog = tickerCatalog(assets)
   const groups: { label: string; items: TickerItem[] }[] = [
     { label: 'Assets', items: catalog.filter((i) => i.kind === 'asset') },
     { label: 'Ratios', items: catalog.filter((i) => i.kind === 'pair') },
@@ -196,7 +200,7 @@ export function TickerChooser({ cfg, focus, onChange, compact = false }: { cfg: 
             <legend className="label pb-1 text-faint">{g.label}</legend>
             {g.items.map((i) => (
               <label key={i.key} className="flex cursor-pointer items-center gap-2.5 py-1 text-[13px] text-muted hover:text-foreground">
-                <input type="checkbox" className="size-3.5 accent-brand" checked={on.has(i.key)} onChange={() => onChange(toggleTickerKey(cfg, focus, i.key))} />
+                <input type="checkbox" className="size-3.5 accent-brand" checked={on.has(i.key)} onChange={() => onChange(toggleTickerKey(cfg, focus, i.key, assets))} />
                 <span className="num w-12 text-foreground">{i.label}</span>
                 <span className="truncate text-2xs text-faint">{i.title}</span>
               </label>

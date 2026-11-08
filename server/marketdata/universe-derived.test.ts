@@ -16,6 +16,7 @@ const btc: AssetSpec = {
   label: 'Bitcoin',
   short: 'BTC',
   assetClass: 'crypto',
+  module: 'fund',
   spot: 'BTC=F',
   displaySpot: 'BTC-USD',
   priceUnit: 'BTC',

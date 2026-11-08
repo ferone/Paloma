@@ -2,11 +2,12 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import clsx from 'clsx'
 import { pairRatio, type OverviewResponse } from '@shared/overview'
-import { RELATIVE_VALUE_PAIRS } from '@shared/universe'
+import { MACRO_SYMBOLS, RELATIVE_VALUE_PAIRS, assetOfSymbol, type AssetId } from '@shared/universe'
 import { assetBucketLabel as assetLabel } from '@shared/portfolio'
 import type { PortfolioSummaryLite, QuantOpportunityLite, MlPredictionLite, MacroDriverLite, Sleeve } from '@shared/artifacts'
 import { api } from '../../api/client'
 import { useAutoRefresh } from '../../hooks/useAutoRefresh'
+import { useModules } from '../../store/modules-context'
 import { Chip, EmptyState, ErrorNote, PageHeader, Panel, PanelSkeleton, Stat, type ChipTone } from '../../ui'
 import { fmtAge, fmtNum, fmtPct, fmtPctSigned, fmtSigned, fmtUsd, fmtUsdCompact, fmtUsdSigned, fmtRatio } from '../../design/format'
 import { PALETTE, signColor, TIER } from '../../design/tokens'
@@ -37,10 +38,19 @@ export default function OverviewPage() {
   })
 
   const today = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date())
+  // Shared landing page: fund-owned panels show only when the fund module is on;
+  // shared panels (markets, opportunities, macro, model) are filtered to the enabled modules' assets.
+  const { enabled, assets } = useModules()
+  const fundOn = enabled.includes('fund')
+  const title = enabled.length > 1 ? 'Overview' : fundOn ? 'Fund overview' : 'Procurement overview'
+  const description = fundOn
+    ? 'Where the fund stands, what the market is doing, and where the models see an edge.'
+    : 'What the markets we buy are doing, and where the models see an edge.'
+  const inScope = (a: AssetId) => assets.includes(a)
 
   return (
     <>
-      <PageHeader eyebrow={today} title="Fund overview" description="Where the fund stands, what the market is doing, and where the models see an edge." />
+      <PageHeader eyebrow={today} title={title} description={description} />
 
       {q.isLoading ? (
         <PanelSkeleton rows={8} />
@@ -48,15 +58,19 @@ export default function OverviewPage() {
         <ErrorNote error={q.error} onRetry={() => q.refetch()} />
       ) : (
         <div className="space-y-6">
-          <FundPanel portfolio={q.data.portfolio?.data ?? null} generatedAt={q.data.portfolio?.generatedAt ?? null} />
-          <MarketStrip data={q.data} />
+          {fundOn && <FundPanel portfolio={q.data.portfolio?.data ?? null} generatedAt={q.data.portfolio?.generatedAt ?? null} />}
+          <MarketStrip data={q.data} assets={assets} />
           {/* Wide screens: three equal-height columns; laptops: opportunities above macro + model side by side. */}
           <div className="grid gap-6 lg:grid-cols-2 2xl:grid-cols-3">
             <div className="lg:col-span-2 2xl:col-span-1">
-              <OpportunitiesPanel ops={q.data.quant?.data.opportunities ?? null} generatedAt={q.data.quant?.generatedAt ?? null} dataThrough={q.data.quant?.data.dataThrough ?? null} />
+              <OpportunitiesPanel
+                ops={q.data.quant?.data.opportunities?.filter((o) => inScope(o.asset)) ?? null}
+                generatedAt={q.data.quant?.generatedAt ?? null}
+                dataThrough={q.data.quant?.data.dataThrough ?? null}
+              />
             </div>
             <MacroPanel regime={q.data.macro?.data.regime ?? null} drivers={q.data.macro?.data.drivers ?? null} generatedAt={q.data.macro?.generatedAt ?? null} />
-            <MlPanel predictions={q.data.ml?.data.predictions ?? null} generatedAt={q.data.ml?.generatedAt ?? null} />
+            <MlPanel predictions={q.data.ml?.data.predictions?.filter((p) => inScope(p.asset)) ?? null} generatedAt={q.data.ml?.generatedAt ?? null} />
           </div>
         </div>
       )}
@@ -151,31 +165,40 @@ function AllocationBar({ items }: { items: PortfolioSummaryLite['allocation'] })
 
 const TILE_MIN_PX = 136 // 8.5rem
 
-function MarketStrip({ data }: { data: OverviewResponse }) {
+function MarketStrip({ data, assets }: { data: OverviewResponse; assets: readonly AssetId[] }) {
+  // Asset quotes of the enabled modules plus the macro references; ratios need both legs enabled.
+  const markets = data.markets.filter((m) => {
+    const a = assetOfSymbol(m.symbol)
+    return a === undefined || assets.includes(a)
+  })
+  const pairs = RELATIVE_VALUE_PAIRS.filter((p) => assets.includes(p.numerator) && assets.includes(p.denominator))
   // Choose the column count from the measured width so the last row is never a lone tile.
   const [ref, width] = useChartWidth(1024)
-  const tiles = data.markets.length + RELATIVE_VALUE_PAIRS.length // quotes, then one tile per ratio pair
+  const tiles = markets.length + pairs.length // quotes, then one tile per ratio pair
   const cols = width < 600 ? 2 : pickColumns(tiles, width / TILE_MIN_PX)
   return (
     <section aria-label="Markets" className="rounded-lg border border-border bg-surface">
       <div ref={ref}>
       <dl className="grid" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
-        {data.markets.map((m) => {
+        {markets.map((m) => {
           const isYield = m.symbol === '^TNX'
+          const isFx = m.symbol === MACRO_SYMBOLS.usdphp
           return (
             <div key={m.symbol} className="px-4 py-3">
               <dt className="label">{m.label}</dt>
-              <dd className="num mt-1 text-base text-foreground">{isYield ? `${fmtNum(m.price, 2)}%` : m.symbol.startsWith('^') || m.symbol.includes('.') ? fmtNum(m.price, 2) : fmtUsd(m.price, 2)}</dd>
+              <dd className="num mt-1 text-base text-foreground">
+                {isYield ? `${fmtNum(m.price, 2)}%` : isFx ? fmtNum(m.price, 3) : m.symbol.startsWith('^') || m.symbol.includes('.') ? fmtNum(m.price, 2) : fmtUsd(m.price, 2)}
+              </dd>
               <dd className={clsx('num text-2xs', signColor(m.change))}>
                 {isYield ? `${fmtSigned(m.change * 100, 0)} bp` : fmtPctSigned(m.changePercent / 100)}
               </dd>
             </div>
           )
         })}
-        {RELATIVE_VALUE_PAIRS.map((pair, i) => {
-          const { ratio, caption } = pairRatio(pair, data.markets)
+        {pairs.map((pair, i) => {
+          const { ratio, caption } = pairRatio(pair, markets)
           // An odd tile count on the 2-column phone layout: the last tile spans the row.
-          const spanLast = cols === 2 && tiles % 2 === 1 && i === RELATIVE_VALUE_PAIRS.length - 1
+          const spanLast = cols === 2 && tiles % 2 === 1 && i === pairs.length - 1
           return (
             <div key={pair.id} className="px-4 py-3" style={spanLast ? { gridColumn: 'span 2' } : undefined}>
               <dt className="label">{pair.label}</dt>

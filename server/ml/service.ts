@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { ASSETS, UNIVERSE, type AssetId } from '../../shared/universe.js'
-import { ML_TEST_COUNT, type MlPrediction } from '../../shared/ml.js'
+import { UNIVERSE, type AssetId } from '../../shared/universe.js'
+import { ML_ASSETS, ML_TEST_COUNT, type MlPrediction } from '../../shared/ml.js'
+import { enabledModules } from '../lib/modules.js'
+import { moduleOfAsset } from '../../shared/modules.js'
 import { exportFeatures, mlDataDir, refreshYahooInputs } from './data.js'
 import { mlDeviceMode, runPipeline } from './python.js'
 import {
@@ -55,7 +57,13 @@ export async function trainMetal(metal: AssetId, ctx: Ctx, opts: { refresh?: boo
   }
 }
 
-export async function trainAll(ctx: Ctx, metals: AssetId[] = [...ASSETS]): Promise<string> {
+/** Assets the ML pipeline trains and scores: every modelled asset of an enabled module. */
+export function activeMlAssets(): AssetId[] {
+  const enabled = enabledModules().enabled
+  return ML_ASSETS.filter((a) => enabled.includes(moduleOfAsset(a)))
+}
+
+export async function trainAll(ctx: Ctx, metals: AssetId[] = activeMlAssets()): Promise<string> {
   ctx.progress(0.01, 'Refreshing Yahoo inputs')
   await refreshYahooInputs(ctx.log)
   const out: string[] = []
@@ -87,8 +95,9 @@ export async function inferAll(ctx: Ctx): Promise<string> {
   await refreshYahooInputs(ctx.log)
   const out: string[] = []
   const errors: string[] = []
-  for (const [i, metal] of ASSETS.entries()) {
-    const sub: Ctx = { log: ctx.log, progress: (f, msg) => ctx.progress((i + f) / ASSETS.length, msg) }
+  const assets = activeMlAssets()
+  for (const [i, metal] of assets.entries()) {
+    const sub: Ctx = { log: ctx.log, progress: (f, msg) => ctx.progress((i + f) / assets.length, msg) }
     try {
       out.push(await inferMetal(metal, sub))
     } catch (err) {

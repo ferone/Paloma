@@ -60,7 +60,11 @@ export function useSaveGeneral() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: async (patch: Partial<GeneralSettings>) => (await api.put<GeneralSettings>('/settings/general', patch)).data,
-    onSuccess: (data) => qc.setQueryData(settingsKeys.general, data),
+    onSuccess: (data, patch) => {
+      qc.setQueryData(settingsKeys.general, data)
+      // The enabled modules live on /api/status (sidebar, asset picker, overview strip).
+      if (patch.modules) void qc.invalidateQueries({ queryKey: ['status'] })
+    },
   })
 }
 

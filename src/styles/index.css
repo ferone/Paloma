@@ -1,4 +1,11 @@
-@import "tailwindcss";
+/*
+ * Class candidates are read from src/ only (source("..") is relative to this file).
+ * Tailwind's automatic detection would otherwise scan docs, SQL migrations, fixtures and
+ * server code too; a Windows path such as "\76308754-…" in a markdown file is then read
+ * as a CSS hex escape and the whole stylesheet fails with "Invalid code point".
+ * index.html only carries class="dark", which is a variant here, not a utility.
+ */
+@import "tailwindcss" source("..");
 
 /* Class-based dark mode: <html class="dark"> is set before paint (index.html). */
 @custom-variant dark (&:where(.dark, .dark *));

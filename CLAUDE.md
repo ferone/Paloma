@@ -90,6 +90,7 @@ src/
 - **Data flow on the client:** axios `src/api/client.ts` (baseURL `/api`, proxied by Vite to 3001) → TanStack Query hooks inside the feature. Query keys are feature-local arrays, prefixed with the domain name.
 - **Unconfigured integrations:** responses for a missing integration are `NotConfigured` (`shared/api.ts`); render them with `NotConfiguredState` / `isNotConfigured`. Any figure that is estimated carries `Provenance.modeled = true` and shows a "Modeled" chip.
 - **Styling:**
+  - Tailwind reads class candidates from `src/` only (`@import "tailwindcss" source("..")` in `src/styles/index.css`); a class string anywhere else (shared, server, docs) is never generated. Typecheck and vitest do not compile the stylesheet — run `npm run build` (or watch the dev log for `Internal server error`) before calling a UI change done.
   - Colours come from OKLCH CSS variables in `src/styles/index.css`, which define light (`:root`) and dark (`.dark`, the default) themes.
   - Each asset has a chart colour `--asset-<id>` (light, dark and print values; `ASSET_COLOR` in `src/design/tokens.ts`, `useChartTheme().asset` for canvas/recharts). `--metal-gold`/`--metal-silver`, `PALETTE.gold`/`.silver` and `METAL_COLOR` are deprecated aliases.
   - Use the semantic utilities (`bg-surface`, `text-muted`, `text-pos-text`, `border-border`, `chip-*` classes). Never use raw hex values or Tailwind's gray palette in new code.

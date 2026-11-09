@@ -5,10 +5,11 @@ import { getSetting, readArtifact, setSetting } from '../../db/repo.js'
 import { cleanModelId, getAiSettings, isValidModelId } from '../settings.js'
 
 // Assistant budget: a monthly USD cap on OpenRouter spend (assistant chats +
-// AI analyst reports). At 80% of the cap the cheaper fallback model answers;
-// at 100% the assistant refuses until the next UTC month or a higher cap.
+// AI analyst reports + page readings). At 80% of the cap the cheaper fallback
+// model answers; at 100% the assistant refuses until the next UTC month or a
+// higher cap. $10 covers both modules' page readings (≈ $0.02 each) for a month.
 
-export const DEFAULT_CAP_USD = 5
+export const DEFAULT_CAP_USD = 10
 export const DEFAULT_FALLBACK_MODEL = 'google/gemini-2.5-flash'
 export const FALLBACK_AT = 0.8
 
@@ -66,16 +67,17 @@ export function monthStartIso(now = new Date()): string {
   return `${now.toISOString().slice(0, 7)}-01T00:00:00Z`
 }
 
-/** OpenRouter spend this UTC month: assistant messages + AI analyst reports. */
+/** OpenRouter spend this UTC month: assistant messages + AI analyst reports + page readings. */
 export function monthSpendUsd(now = new Date()): number {
   const since = monthStartIso(now)
   const row = getDb()
     .prepare(
       `SELECT
          (SELECT COALESCE(SUM(cost_usd), 0) FROM ai_chat_messages WHERE created_at >= ?) +
-         (SELECT COALESCE(SUM(cost_usd), 0) FROM ai_reports WHERE created_at >= ?) AS total`,
+         (SELECT COALESCE(SUM(cost_usd), 0) FROM ai_reports WHERE created_at >= ?) +
+         (SELECT COALESCE(SUM(cost_usd), 0) FROM ai_analyses WHERE created_at >= ?) AS total`,
     )
-    .get(since, since) as { total: number }
+    .get(since, since, since) as { total: number }
   return row.total
 }
 

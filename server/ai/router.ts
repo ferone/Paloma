@@ -6,10 +6,14 @@ import { env } from '../lib/env.js'
 import { deleteReport, failOrphans, getReport, listReports } from './repo.js'
 import { aiStatus, getAiSettings, listModels, putAiSettings } from './settings.js'
 import { BadRequest, NOT_CONFIGURED, parseRequest, startReport } from './service.js'
+import { analystRouter } from './analyst/router.js'
 import { assistantRouter } from './assistant/router.js'
 
 // /api/ai — AI analyst: status, settings, model catalogue, reports.
 export const router = Router()
+
+// Page readings ("What the data says" panel): GET/POST /analyst/read.
+router.use('/analyst', analystRouter)
 
 let orphansCleared = false
 function clearOrphansOnce() {

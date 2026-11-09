@@ -120,7 +120,7 @@ export default function AssistantPanel({ open, onClose, prefill, registry, fetch
             <span className="text-foreground">{ctx.label}</span>
           </span>
           {u && (
-            <span className="num ml-auto shrink-0 text-2xs text-muted" title="OpenRouter spend this month (assistant + AI reports) vs the cap">
+            <span className="num ml-auto shrink-0 text-2xs text-muted" title="OpenRouter spend this month (assistant + AI reports + page readings) vs the cap">
               {usd(u.monthSpendUsd)} / {fmtUsd(u.capUsd, 2)}
             </span>
           )}

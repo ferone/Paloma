@@ -59,7 +59,7 @@ export function AssistantSettingsPanel() {
       <form onSubmit={submit} className="space-y-3">
         <p className="text-xs leading-relaxed text-muted">
           The assistant (Ctrl+J on any page) answers with the page’s data and the platform’s rules. From 80% of the monthly cap it switches to the fallback model; at 100% it stops
-          until the next month (UTC). The cap counts assistant chats and AI analyst reports.
+          until the next month (UTC). The cap counts assistant chats, AI analyst reports and page readings (the &ldquo;AI analyst&rdquo; panel on each page, ≈ $0.02 a read).
         </p>
         <ModelSelect label="Model" value={s.model} models={list} onChange={(v) => setDraft((d) => ({ ...d, model: v }))} hint="Default: the AI analyst model" />
         <ModelSelect label="Fallback model" value={s.fallbackModel} models={list} onChange={(v) => setDraft((d) => ({ ...d, fallbackModel: v }))} hint="A cheap, fast model" />

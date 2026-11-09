@@ -32,15 +32,20 @@ describe('budget', () => {
     ins.run('s1', 'assistant', 'b', 9, '2026-09-30T23:59:59Z')
     ins.run('s1', 'user', 'q', null, '2026-10-03T10:00:00Z')
     db.prepare("INSERT INTO ai_reports (kind, metal, model, prompt_hash, request, status, cost_usd, created_at) VALUES ('ask', 'gold', 'm', 'h', '{}', 'succeeded', 0.25, '2026-10-05T00:00:00Z')").run()
+    // Page readings count too — succeeded or failed — but only this month's.
+    const an = db.prepare("INSERT INTO ai_analyses (cache_key, route, asset, model, summary_digest, status, cost_usd, created_at) VALUES ('k', '/quant', 'gold', 'm', 'd', ?, ?, ?)")
+    an.run('succeeded', 0.06, '2026-10-07T00:00:00Z')
+    an.run('failed', 0.04, '2026-10-08T00:00:00Z')
+    an.run('succeeded', 3, '2026-09-20T00:00:00Z')
     const now = new Date('2026-10-15T12:00:00Z')
     expect(monthStartIso(now)).toBe('2026-10-01T00:00:00Z')
-    expect(monthSpendUsd(now)).toBeCloseTo(0.75)
+    expect(monthSpendUsd(now)).toBeCloseTo(0.85)
   })
 
-  it('defaults: cap $5, fallback model, main model from the AI settings', () => {
+  it('defaults: cap $10, fallback model, main model from the AI settings', () => {
     useTestDb()
     const s = getAssistantSettings()
-    expect(s.monthlyCapUsd).toBe(5)
+    expect(s.monthlyCapUsd).toBe(10)
     expect(s.fallbackModel).toBe(DEFAULT_FALLBACK_MODEL)
     expect(s.model).toMatch(/\//)
   })
@@ -229,7 +234,7 @@ describe('POST /api/ai/assistant/chat', () => {
     expect(events.filter((e) => e.event === 'delta').map((e) => (e.data as { text: string }).text).join('')).toBe('OU **fails** here: half-life 0.4 d < 5 d.')
     const done = events.at(-1)!
     expect(done.event).toBe('done')
-    expect(done.data as AssistantDone).toMatchObject({ costUsd: 0.0012, tokens: 900, fallback: false, capUsd: 5 })
+    expect(done.data as AssistantDone).toMatchObject({ costUsd: 0.0012, tokens: 900, fallback: false, capUsd: 10 })
     expect((done.data as AssistantDone).monthSpendUsd).toBeCloseTo(0.0012)
 
     // Upstream request: streaming, offline model, page summary fenced in the system prompt.
@@ -245,7 +250,7 @@ describe('POST /api/ai/assistant/chat', () => {
     expect(rows[0].route).toBe('/quant/i/GC.fly.0-1-2')
 
     const u = (await (await fetch(`${base}/api/ai/assistant/usage`)).json()) as { monthSpendUsd: number }
-    expect(u).toMatchObject({ configured: true, capUsd: 5, state: 'ok' })
+    expect(u).toMatchObject({ configured: true, capUsd: 10, state: 'ok' })
     expect(u.monthSpendUsd).toBeCloseTo(0.0012)
   })
 
@@ -260,11 +265,11 @@ describe('POST /api/ai/assistant/chat', () => {
     const cap: { body?: Record<string, unknown> } = {}
     __setAssistantDeps({ fetchImpl: fakeOpenRouter(cap) })
     const ins = getDb().prepare("INSERT INTO ai_chat_messages (session_id, role, content, cost_usd) VALUES ('old', 'assistant', 'x', ?)")
-    ins.run(4.2)
+    ins.run(8.4) // 84% of the $10 default cap
     const events = await readSse(await fetch(`${base}/api/ai/assistant/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body()) }))
     expect(cap.body?.model).toBe(DEFAULT_FALLBACK_MODEL)
     expect((events.at(-1)!.data as AssistantDone).fallback).toBe(true)
-    ins.run(1)
+    ins.run(2)
     const r = await fetch(`${base}/api/ai/assistant/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body()) })
     expect(r.status).toBe(402)
     expect(((await r.json()) as { message: string }).message).toMatch(/monthly budget/)

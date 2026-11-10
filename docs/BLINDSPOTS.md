@@ -45,3 +45,10 @@ both judgements. Owners: the stage of `ComProdTODO.md` that touches the area.
 - UI edges: two "Overview" labels when both modules are on; the ₱ glyph may fall back outside Geist Mono; CSS hatch patterns may not print with backgrounds off (SVG patterns preferred); the committee report forces light without persisting the theme.
 - CommodityFutures code fixed when porting: full-sample normalisation leak (`standardizeLevels`, `normalizeNassYoY`), WASDE one-report-per-CSV, dead NASS ASB calendar URL, WASDE release-time stamp (T00:00Z).
 - SAP/ERP integration and SMC's identity provider are unknown (CSV import first).
+
+## AI analyst (page readings, Stage 3)
+- The quant snapshot block names each verdict but not its blockers (OU gate, carry veto, structural move), so a reading can say "every verdict is AVOID" without saying why; the first live read on the corn scanner flagged exactly this in its caveats. Add the blockers to the snapshot artifact (or a per-instrument block) before the procurement blocks are written.
+- Readings are keyed by the page summary digest; pages with live quotes (Overview, Markets) change the digest on every refresh, so their readings show as "Stale · data changed" within minutes. Expected with the manual trigger; a tolerance on quote fields would reduce it.
+- Number validation is canonical-value matching: a compact figure ("$1.2M") and a model rounding ("≈ 3%" for 2.9%) are flagged as not on page by design; a figure the page shows in a different unit than the server block is also flagged.
+- Only the pages that publish a context get a reading; Ledger, Vault, Scenario, Calibration and Features still publish none (the panel shows "Waiting for the page's data…" there).
+- e2e: the /investor smoke test (phone project, sometimes desktop too) times out at 45 s in the full run once the ledger flow has added a transaction — the fund recompute in OFFLINE mode is slow on the throwaway DB; it passes alone every time. Seen in every full run since Stage 2; not caused by the analyst panel. Fix later by seeding the e2e DB with a computed NAV history or by raising that one test's budget.

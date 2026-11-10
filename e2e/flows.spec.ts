@@ -40,36 +40,6 @@ async function answerPin(page: Page, pin: string, { required = true } = {}) {
   await expect(gate).toBeHidden()
 }
 
-test.describe('modules', () => {
-  test('switching the fund off hides its nav and pages; switching it back restores them', async ({ page }) => {
-    await page.goto('/settings')
-    const fund = page.getByLabel('Real Assets Fund', { exact: true })
-    await expect(fund).toBeChecked()
-    await expect(page.getByRole('link', { name: 'Portfolio', exact: true }).first()).toBeVisible()
-
-    // The checkbox stays checked until the save lands: the 401 opens the PIN gate, the request replays.
-    await fund.click()
-    await answerPin(page, '2468')
-    await expect(fund).not.toBeChecked()
-    await expect(page.getByRole('link', { name: 'Portfolio', exact: true })).toHaveCount(0)
-
-    // Deep links keep working and say why the page is gone.
-    await page.goto('/portfolio')
-    await expect(page.getByText('Real Assets Fund is switched off')).toBeVisible()
-    await expect(page.getByRole('link', { name: 'Open Settings → Modules' })).toBeVisible()
-
-    // Procurement is the last module on: it cannot be switched off.
-    await page.goto('/settings')
-    await expect(page.getByLabel('Commodity Procurement', { exact: true })).toBeDisabled()
-
-    // Restore for the rest of the suite (still unlocked from the first save, so the gate usually stays closed).
-    await page.getByLabel('Real Assets Fund', { exact: true }).click()
-    await answerPin(page, '2468', { required: false })
-    await expect(page.getByLabel('Real Assets Fund', { exact: true })).toBeChecked()
-    await expect(page.getByRole('link', { name: 'Portfolio', exact: true }).first()).toBeVisible()
-  })
-})
-
 test.describe('asset in focus', () => {
   const ROUTES = ['/markets', '/markets/curve', '/markets/liquidity', '/quant', '/quant/spreads', '/quant/seasonality', '/macro', '/macro/positioning', '/intelligence']
 
@@ -170,5 +140,45 @@ test.describe('assistant', () => {
     await expect(page.getByText('long the wings, short 2x the body.')).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(box).toBeHidden()
+  })
+})
+
+// Last in this file: it changes server state (module set, admin PIN) and restores it,
+// and waits for the server to confirm before the next spec starts.
+test.describe('modules', () => {
+  const fundEnabled = async (page: Page) => ((await (await page.request.get('/api/status')).json()) as { modules: { enabled: string[] } }).modules.enabled.includes('fund')
+
+  test('switching the fund off hides its nav and pages; switching it back restores them', async ({ page }) => {
+    await page.goto('/settings')
+    const fund = page.getByLabel('Real Assets Fund', { exact: true })
+    await expect(fund).toBeChecked()
+    await expect(page.getByRole('link', { name: 'Portfolio', exact: true }).first()).toBeVisible()
+
+    // The checkbox stays checked until the save lands: the 401 opens the PIN gate, the request replays.
+    await fund.click()
+    await answerPin(page, '2468')
+    await expect(fund).not.toBeChecked()
+    await expect(page.getByRole('link', { name: 'Portfolio', exact: true })).toHaveCount(0)
+    await expect.poll(() => fundEnabled(page)).toBe(false)
+
+    // Deep links keep working and say why the page is gone.
+    await page.goto('/portfolio')
+    await expect(page.getByText('Real Assets Fund is switched off')).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Open Settings → Modules' })).toBeVisible()
+
+    // Procurement is the last module on: it cannot be switched off.
+    await page.goto('/settings')
+    await expect(page.getByLabel('Commodity Procurement', { exact: true })).toBeDisabled()
+
+    // Restore. Usually still unlocked from the first save, so the gate stays closed and the save just lands;
+    // under load either the gate or the save can take a while — wait for whichever comes first.
+    const fundAgain = page.getByLabel('Real Assets Fund', { exact: true })
+    const gate = page.getByRole('dialog', { name: /admin PIN/i })
+    await fundAgain.click()
+    await expect.poll(async () => (await gate.isVisible()) || (await fundAgain.isChecked()), { timeout: 20_000 }).toBe(true)
+    if (await gate.isVisible()) await answerPin(page, '2468')
+    await expect(fundAgain).toBeChecked()
+    await expect(page.getByRole('link', { name: 'Portfolio', exact: true }).first()).toBeVisible()
+    await expect.poll(() => fundEnabled(page)).toBe(true)
   })
 })

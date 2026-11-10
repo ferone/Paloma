@@ -28,6 +28,11 @@
 //   note so the provenance agrees with the result. An alternative origin that cannot be priced
 //   because a stored row is wrong degrades to missing ['error'] with the message in the note; the
 //   quoted origin itself still throws. Nothing here persists except budgetsFromStrip (audited).
+// - A query may carry its own `price` (a contract's, at its incoterm basis): the import route then
+//   skips the strip and the supplier-contract read and prices that figure through the same legs
+//   (an AUD price still crosses through the AUD leg). It is not an observation (priceAsOf null) and
+//   belongs to the quoted origin alone: the alternatives are priced without it. The domestic route
+//   has no contract price and ignores it, saying so.
 import { z } from 'zod'
 import {
   CURRENCIES,
@@ -114,12 +119,18 @@ const DEFAULT_ROUTES: Partial<Record<ProcCommodityId, Record<string, string>>> =
 const FARMGATE_SERIES = 'PH_CORN_FARMGATE_YELLOW'
 const MILLSITE_SERIES = 'PH_SUGAR_MILLSITE_COMPOSITE'
 const BUNKER_SERIES = 'BUNKER_VLSFO'
-const DATA_FIX = 'run npm run proc:data'
-const SETTLES_FIX = 'run npm run data:yahoo or the CommodityFutures import first'
+/** What refreshes the domestic price points and the freight proxies (named in the gaps' notes). */
+export const DATA_FIX = 'run npm run proc:data'
+/** What stores the settles a futures line prices off (named in the gaps' notes). */
+export const SETTLES_FIX = 'run npm run data:yahoo or the CommodityFutures import first'
 
 /** Waterfall keys fed by a landed-params row (all modeled when the row is). */
 const PARAM_KEYS: readonly WaterfallKey[] = ['insurance', 'wharfage', 'handling', 'port_dues', 'brokerage', 'sra_fee', 'shrink', 'demurrage', 'inland', 'finance']
-const PRICE_BASIS_OF_INCOTERM: Record<Incoterm, 'fob' | 'cfr' | 'cif'> = { FOB: 'fob', CFR: 'cfr', CIF: 'cif', DAP: 'cif', EXW: 'fob' }
+/** The price basis a contract's incoterm prices at: DAP is priced as CIF, EXW as FOB. */
+export const PRICE_BASIS_OF_INCOTERM: Record<Incoterm, 'fob' | 'cfr' | 'cif'> = { FOB: 'fob', CFR: 'cfr', CIF: 'cif', DAP: 'cif', EXW: 'fob' }
+
+/** A price a query supplies itself (a contract's), at its incoterm basis. */
+export type GivenPrice = NonNullable<LandedCostInput['price']>
 
 const positive = z.number().positive()
 const nonNegative = z.number().nonnegative()
@@ -171,6 +182,8 @@ export interface LandedQuery {
   asOf?: string
   /** Business unit (VAT credit); the first unit that buys the line when omitted. */
   entityId?: BusinessUnitId
+  /** The query's own price at its incoterm basis (a contract's): the import route skips the strip and the contract read (header). */
+  price?: GivenPrice
   /** What-if overrides of the resolved input (see overridesSchema), never persisted. */
   overrides?: Record<string, unknown>
 }
@@ -185,6 +198,8 @@ export interface ResolvedLanded {
   sources: string[]
   /** The source line of the price itself (settle, contract, farmgate or millsite); null when none was found. */
   priceSource: string | null
+  /** The date the price itself was observed (the settle or the domestic point); null for a contract or caller-supplied price, which is not an observation, or when none was found. */
+  priceAsOf: string | null
   /** The oldest observation date among the inputs; null on an empty state (nothing is included) or when no dated input was used. */
   asOf: string | null
   /** Why something is missing or stood in, and what fixes it (the gaps' notes and the remarks, in resolution order). */
@@ -197,6 +212,7 @@ class Resolution {
   readonly sources: string[] = []
   readonly modeled = new Set<WaterfallKey>()
   private priceLine: string | null = null
+  private priceDate: string | null = null
   private oldest: string | null = null
 
   /** A gap: an input the stores could not supply, with the note naming the fix. */
@@ -211,9 +227,10 @@ class Resolution {
     this.sources.push(s)
     if (asOf && (this.oldest == null || asOf < this.oldest)) this.oldest = asOf
   }
-  /** The source line of the price itself (one per resolution). */
+  /** The source line of the price itself (one per resolution) and, for an observed price, its date. */
   price(s: string, asOf?: string | null): void {
     this.priceLine = s
+    this.priceDate = asOf ?? null
     this.source(s, asOf)
   }
   done(input: LandedCostInput | null): ResolvedLanded {
@@ -224,6 +241,7 @@ class Resolution {
       gaps,
       sources: this.sources,
       priceSource: this.priceLine,
+      priceAsOf: this.priceDate,
       asOf: input ? this.oldest : null,
       notes: this.entries.map((e) => e.text),
     }
@@ -347,7 +365,7 @@ export function resolveLandedInput(q: LandedQuery): ResolvedLanded {
   }
   const params = landedParamsFor(commodity, origin)
   if (!params) {
-    r.miss('params', `no landed-cost parameters for ${commodity}:${origin} or ${commodity}:* — PUT /api/procurement/landed-cost/params`)
+    r.miss('params', `no landed-cost parameters for ${commodity}:${origin} or ${commodity}:* — PUT /api/procurement/landed-params`)
     return r.done(null)
   }
   r.source(`params ${params.id} (${params.source}${params.modeled ? ', modeled' : ''})`)
@@ -367,6 +385,7 @@ export function resolveLandedInput(q: LandedQuery): ResolvedLanded {
       r.miss('route', `${spec.label} has no domestic route`)
       return r.done(null)
     }
+    if (q.price) r.remark(`the given price (${q.price.value} ${q.price.currency}/t ${q.price.basis.toUpperCase()}) is ignored on the domestic route: it prices its own leg`)
     const domestic = domesticLeg(commodity, asOf, params, r)
     recordFx(fx, r)
     return r.done({ ...baseInput(commodity, params, entity, fx, r.modeled), route: 'domestic', price: null, freightUsdT: null, tariff: null, domestic })
@@ -398,8 +417,12 @@ function recordFx(fx: FxQuote, r: Resolution): void {
 
 type ImportPrice = { empty: true } | { empty: false; price: LandedCostInput['price']; fx: FxQuote }
 
-/** The contract price of an import: the supplier contract, or the delivery month's settle plus the policy basis; `empty` is the no-settle empty state. */
+/** The contract price of an import: the query's own price, else the supplier contract, else the delivery month's settle plus the policy basis; `empty` is the no-settle empty state. */
 function importPrice(q: LandedQuery, basis: 'futures' | 'contract' | 'regulated', origin: string, asOf: string, fx: FxQuote, fxKind: FxKind, tenor: number, r: Resolution): ImportPrice {
+  if (q.price) {
+    r.price(`given price ${q.price.value} ${q.price.currency}/t ${q.price.basis.toUpperCase()} (the query's own, not an observation)`)
+    return { empty: false, price: q.price, fx: q.price.currency === 'AUD' ? audQuote(asOf, fx, fxKind, tenor, r) : fx }
+  }
   if (basis === 'contract') return contractPrice(q.commodity, origin, asOf, fx, fxKind, tenor, r)
   const commodity = q.commodity
   const root = rootOf(commodity)
@@ -448,15 +471,18 @@ function contractPrice(commodity: ProcCommodityId, origin: string, asOf: string,
   const price: LandedCostInput['price'] = { basis: PRICE_BASIS_OF_INCOTERM[c.incoterm], value, currency }
   const locked = lockedQuote(c, fx)
   if (locked) return { empty: false, price, fx: locked }
-  let priceFx = fx
-  if (currency === 'AUD') {
-    const aud = fxQuoteFor(fxKind, asOf, tenor, 'AUD')
-    if (aud) {
-      priceFx = aud
-      r.source(`AUD ${fmt(aud.toPhp, 4)} PHP/AUD (${aud.source})`, aud.asOf)
-    } else r.miss('fx:AUD', `no AUD/PHP cross stored on or before ${asOf} (Yahoo AUDPHP=X or AUDUSD=X) — run npm run data:yahoo, or lock the FX rate on the contract`)
+  return { empty: false, price, fx: currency === 'AUD' ? audQuote(asOf, fx, fxKind, tenor, r) : fx }
+}
+
+/** The AUD/PHP cross an AUD price is converted at; the USD quote (reported under 'fx:AUD') when no cross is stored. */
+function audQuote(asOf: string, usd: FxQuote, fxKind: FxKind, tenor: number, r: Resolution): FxQuote {
+  const aud = fxQuoteFor(fxKind, asOf, tenor, 'AUD')
+  if (!aud) {
+    r.miss('fx:AUD', `no AUD/PHP cross stored on or before ${asOf} (Yahoo AUDPHP=X or AUDUSD=X) — run npm run data:yahoo, or lock the FX rate on the contract`)
+    return usd
   }
-  return { empty: false, price, fx: priceFx }
+  r.source(`AUD ${fmt(aud.toPhp, 4)} PHP/AUD (${aud.source})`, aud.asOf)
+  return aud
 }
 
 /** Ocean freight to the discharge port via the pure estimate; null (reported) without a route or a quote. */
@@ -504,17 +530,17 @@ function filledGaps(o: LandedOverrides): string[] {
   return filled
 }
 
-/** The price chain is complete: the result is a landed cost, not a legs-only figure. */
-function complete(res: LandedCostResult): boolean {
+/** The price chain is complete: the result is a landed cost, not a legs-only figure (the rule every reference, benchmark and budget applies). */
+export function complete(res: LandedCostResult): boolean {
   return res.route === 'domestic' ? !res.missing.includes('domestic') : res.cifUsdT != null
 }
 
 type Alternative = LandedCostResponse['alternatives'][number]
 
-/** Another default origin's totals (null while its price chain is incomplete); a stored row that makes it throw degrades to missing ['error'] with the message. */
+/** Another default origin's totals (null while its price chain is incomplete), without the query's own price or overrides; a stored row that makes it throw degrades to missing ['error'] with the message. */
 function alternative(q: LandedQuery, origin: string): { alt: Alternative; error: string | null } {
   try {
-    const r = resolveLandedInput({ ...q, origin, overrides: undefined })
+    const r = resolveLandedInput({ ...q, origin, price: undefined, overrides: undefined })
     if (!r.input) return { alt: { origin, ddpMillPhpT: null, effectiveCostPhpT: null, missing: r.missing }, error: null }
     const res = landedCost(r.input)
     const ok = complete(res)
@@ -629,7 +655,8 @@ export function budgetsFromStrip(fiscalYear: number, opts: BudgetsFromStripOptio
       const res = r.input ? landedCost(applyOverrides(r.input, fxPatch)) : null
       if (!res || !complete(res)) {
         const gaps = [...new Set([...r.missing, ...(res?.missing ?? [])])]
-        reason = `${origin} ${month}: missing ${gaps.join(', ')}${r.notes.length ? ` — ${r.notes[0]}` : ''}`
+        const notes = r.gaps.map((g) => g.note)
+        reason = `${origin} ${month}: missing ${gaps.join(', ')}${notes.length ? ` — ${notes.join(' · ')}` : ''}`
         break
       }
       linePriced[month] = r.priceSource

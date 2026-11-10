@@ -11,13 +11,17 @@
 // forward and budget kinds fall back to the spot quote, kind 'spot', its label saying the strip
 // was absent — and without any stored rate every function returns null, never an invented rate;
 // (2) AUD has no forward strip, so an AUD quote crosses the spot AUD leg (Yahoo AUDPHP=X, else
-// AUDUSD=X × USD/PHP) with the USD leg of the requested kind, both legs named in the label. Reads
-// only: nothing is ingested here.
+// AUDUSD=X × USD/PHP, else the module's dated AUDUSD snapshot × USD/PHP — the demo DB's AUD
+// driver, labelled 'snapshot:<source>') with the USD leg of the requested kind, both legs named in
+// the label; (3) governanceFx() is the ONE tick approvals are sized at — the budget rate with the
+// AUD cross on that same USD leg — shared by the router and the demo seed, so DEMO-APR-0001 sizes
+// at the same pesos over HTTP as in the seeded database. Reads only: nothing is ingested here.
 import { getDb } from '../db/client.js'
 import { readDailyBars } from '../db/repo.js'
 import { readMacro } from '../db/shared-repo.js'
 import { ISO_DATE_RE, type Currency, type FxQuote, type PriceSnapshot } from '../../shared/procurement.js'
 import { MACRO_SYMBOLS } from '../../shared/universe.js'
+import type { GovernanceFx } from './governance.js'
 import { latestSnapshot, listFxForwards } from './repo.js'
 
 export type FxSource = 'bsp' | 'yahoo' | 'ecb'
@@ -34,6 +38,8 @@ const SERIES: Record<Exclude<FxSource, 'yahoo'>, string> = { bsp: 'USDPHP_BSP', 
 const FX_PAIR = 'USDPHP'
 const AUD_PHP = 'AUDPHP=X'
 const AUD_USD = 'AUDUSD=X'
+/** The dated snapshot of the AUD/USD leg (proc_price_snapshots symbol), the last AUD fallback. */
+const AUD_USD_SNAPSHOT = 'AUDUSD'
 
 /** What to run when no rate is stored at all (named in notes, never guessed around). */
 export const FX_FIX = 'run npm run data:yahoo (Yahoo PHP=X) or npm run proc:data (BSP)'
@@ -87,9 +93,10 @@ export function fxRate(date: string, prefer: FxSource = 'bsp'): FxQuote | null {
 const older = (a: string | null, b: string | null): string | null => (a == null || b == null ? (a ?? b) : a < b ? a : b)
 
 /**
- * AUD/PHP spot on or before `date`: Yahoo AUDPHP=X, else AUDUSD=X × the USD/PHP spot, with both
- * legs in the label. Null without a USD/PHP spot (the cross every AUD figure also needs) or
- * without any AUD leg; the as-of is the older of the two legs' dates.
+ * AUD/PHP spot on or before `date`: Yahoo AUDPHP=X, else AUDUSD=X × the USD/PHP spot, else the
+ * dated AUDUSD snapshot × the USD/PHP spot, with both legs in the label. Null without a USD/PHP
+ * spot (the cross every AUD figure also needs) or without any AUD leg; the as-of is the older of
+ * the two legs' dates.
  */
 export function audPhp(date: string): FxQuote | null {
   const d = dateOf(date)
@@ -107,7 +114,24 @@ function audCross(usd: FxQuote, date: string, preferDirect = true): FxQuote | nu
   if (viaUsd) {
     return { currency: 'AUD', toPhp: viaUsd.value * usd.usdPhp, usdPhp: usd.usdPhp, kind: usd.kind, asOf: older(viaUsd.date, usd.asOf), source: `Yahoo AUDUSD=X ${viaUsd.value} × ${usd.source}` }
   }
+  const snap = latestSnapshot(AUD_USD_SNAPSHOT, date)
+  if (snap && snap.price > 0) {
+    return { currency: 'AUD', toPhp: snap.price * usd.usdPhp, usdPhp: usd.usdPhp, kind: usd.kind, asOf: older(snap.asOf, usd.asOf), source: `snapshot:${snap.source} ${snap.price} × ${usd.source}` }
+  }
   return null
+}
+
+/**
+ * The FX tick governance sizes approvals with, the same for the router and the demo seed: the
+ * budget rate (12M forward-strip average, Modeled; the spot stand-in without a strip) and the
+ * AUD/PHP cross on that same USD leg, each leg with its own source label. Null legs when nothing
+ * is stored (a USD-priced subject is then a 422 no_reference_price, an AUD one likewise).
+ */
+export function governanceFx(asOf: string): GovernanceFx {
+  const d = dateOf(asOf)
+  const usd = budgetRate(d)
+  const aud = usd ? audCross(usd, d, false) : null
+  return { usdPhp: usd?.usdPhp ?? null, audPhp: aud?.toPhp ?? null, source: usd?.source ?? null, audSource: aud?.source ?? null, asOf: usd?.asOf ?? null }
 }
 
 export interface FxForward {

@@ -10,7 +10,7 @@ import { INCREMENTAL_CAP, candidateRoots, runIncremental } from './jobs.js'
 import { incrementalResumeDate, oiCoverage, openInterestCoverage } from './open-interest.js'
 import { databentoSpend } from './repo.js'
 
-const noCtx = { progress() {}, log() {} }
+const noCtx = { progress() {}, log() {}, runId: null }
 
 describe('open-interest coverage (pure)', () => {
   it('reports nothing for a root without open interest', () => {

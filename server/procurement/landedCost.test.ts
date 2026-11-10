@@ -4,11 +4,11 @@ import { useTestDb } from '../db/client.js'
 import { upsertDailyBars } from '../db/repo.js'
 import { upsertContractBars, upsertMacro } from '../db/shared-repo.js'
 import { UNIVERSE } from '../../shared/universe.js'
-import { stepsSumCheck } from '../../shared/procurement/landedCost.js'
+import { landedCost, stepsSumCheck } from '../../shared/procurement/landedCost.js'
 import { monthRange, type Contract, type LandedCostResult, type ProcCommodityId, type WaterfallKey } from '../../shared/procurement.js'
-import { BUDGET_ORIGINS, DEFAULT_DOMESTIC_DISCOUNT_PHP_T, DEFAULT_ORIGINS, DEFAULT_REFINING_PREMIUM_PHP_T, budgetsFromStrip, landedCostResponse, quoteLandedCost, resolveLandedInput } from './landedCost.js'
+import { BUDGET_ORIGINS, DEFAULT_DOMESTIC_DISCOUNT_PHP_T, DEFAULT_ORIGINS, DEFAULT_REFINING_PREMIUM_PHP_T, PRICE_BASIS_OF_INCOTERM, budgetsFromStrip, complete, landedCostResponse, quoteLandedCost, resolveLandedInput } from './landedCost.js'
 import { FX_SOURCE_LABEL } from './fx.js'
-import { deliverySettle, frontPrice, hrwSrwBasis, keStrip, priceSnapshot, settleFor, strip } from './prices.js'
+import { activeMonthsOf, deliverySettle, frontPrice, hrwSrwBasis, keStrip, newestObservationDate, priceSnapshot, settleFor, strip } from './prices.js'
 import { ensureProcurement, latestBudgetVersion, listAudit, listBudgets, upsertContract, upsertPriceSnapshots } from './repo.js'
 
 const AS_OF = '2026-11-08'
@@ -339,6 +339,94 @@ describe('the KE strip and the HRW–SRW basis', () => {
     expect(b.usdT).toBeCloseTo(37 * UNIVERSE.wheat.tonneFactor!, 9)
     expect(b.asOf).toBe('2026-11-05')
     expect(b.source).toBe('KE=F yahoo 2026-11-06 − ZW=F yahoo 2026-11-05')
+  })
+
+  it('reads the active months off the hub spec (KE declares the CBOT wheat cycle) and refuses the FX leg', () => {
+    expect(activeMonthsOf('KE')).toEqual([3, 5, 7, 9, 12])
+    expect(activeMonthsOf('SB')).toEqual([3, 5, 7, 10])
+    expect(activeMonthsOf('ZM')).toEqual(UNIVERSE.soymeal.futures[0].activeMonths)
+    expect(() => activeMonthsOf('USDPHP')).toThrow(/FX leg/)
+  })
+
+  it('newestObservationDate: the newest contract-month date on or before the as-of across bars, the KE Yahoo rows and the snapshots, never a continuous front', () => {
+    expect(newestObservationDate('ZC', AS_OF)).toBeNull()
+    yahoo('ZC=F', 441.5, AS_OF)
+    upsertDailyBars([{ symbol: 'ZC.c.0', date: AS_OF, close: 441.5, source: 'databento' }])
+    expect(newestObservationDate('ZC', AS_OF)).toBeNull() // the fronts are other series
+    bar('ZCH27', 455.25, '2026-10-20')
+    expect(newestObservationDate('ZC', AS_OF)).toBe('2026-10-20')
+    bar('ZCZ26', 440, '2026-11-05') // any month of the root counts, not only the as-of month's strip
+    expect(newestObservationDate('ZC', AS_OF)).toBe('2026-11-05')
+    bar('ZCH27', 456, '2026-11-09') // after the as-of: unseen
+    expect(newestObservationDate('ZC', AS_OF)).toBe('2026-11-05')
+    expect(newestObservationDate('ZC', '2026-11-09')).toBe('2026-11-09')
+    upsertPriceSnapshots([{ asOf: '2026-11-07', symbol: 'ZCK27', price: 450, source: 'demo' }])
+    expect(newestObservationDate('ZC', AS_OF)).toBe('2026-11-07')
+    expect(newestObservationDate('ZW', AS_OF)).toBeNull() // another root's symbols never match
+    yahoo('KEH27.CBT', 639.75)
+    expect(newestObservationDate('KE', AS_OF)).toBe(SNAP)
+    expect(newestObservationDate('KE', '2026-11-05')).toBeNull()
+    expect(() => newestObservationDate('USDPHP', AS_OF)).toThrow(/FX leg/)
+    expect(() => newestObservationDate('ZC', 'soon')).toThrow(/ISO date/)
+  })
+})
+
+describe('cross-unit exports: priceAsOf, complete, a caller price', () => {
+  beforeEach(seedReference)
+
+  it('priceAsOf is the date the settle or the domestic point was observed, null for a contract price; complete() is the price-chain rule', () => {
+    const corn = resolveLandedInput({ commodity: 'corn', origin: 'US', month: '2027-03', asOf: AS_OF })
+    expect(corn.priceAsOf).toBe(SNAP)
+    expect(complete(landedCostResponse({ commodity: 'corn', origin: 'US', month: '2027-03', asOf: AS_OF }).result!)).toBe(true)
+    macro('PH_SUGAR_MILLSITE_COMPOSITE', 51_981.6, '2026-11-02', 'sra')
+    const sugar = resolveLandedInput({ commodity: 'sugar', origin: 'PH', month: '2027-01', asOf: AS_OF })
+    expect(sugar.priceAsOf).toBe('2026-11-02')
+    expect(resolveLandedInput({ commodity: 'molasses', origin: 'PH', month: '2027-01', asOf: AS_OF }).priceAsOf).toBeNull()
+    upsertContract(maltContract({ id: 'C-MALT-USD', origin: 'EU', currency: 'USD', fixedPrice: 480, incoterm: 'CIF' }))
+    const malt = resolveLandedInput({ commodity: 'malt', origin: 'EU', month: '2027-02', asOf: AS_OF })
+    expect(malt.priceSource).toContain('contract C-MALT-USD')
+    expect(malt.priceAsOf).toBeNull()
+    expect(complete(landedCostResponse({ commodity: 'malt', origin: 'AU', month: '2027-02', asOf: AS_OF }).result!)).toBe(false) // no AU contract: legs only
+    expect(resolveLandedInput({ commodity: 'soymeal', origin: 'US', month: '2027-01', asOf: AS_OF })).toMatchObject({ input: null, priceSource: null, priceAsOf: null })
+    expect(PRICE_BASIS_OF_INCOTERM).toEqual({ FOB: 'fob', CFR: 'cfr', CIF: 'cif', DAP: 'cif', EXW: 'fob' })
+  })
+
+  it('a query with its own price skips the strip (no settle needed), prices the legs, is not an observation, and leaves the alternatives and the domestic route alone', () => {
+    const price = { basis: 'cfr' as const, value: 320, currency: 'USD' as const }
+    const r = resolveLandedInput({ commodity: 'soymeal', origin: 'US', month: '2027-01', asOf: AS_OF, price })
+    expect(r.input).toMatchObject({ route: 'import', price, freightUsdT: null })
+    expect(r.missing).not.toContain('prices')
+    expect(r.priceSource).toBe("given price 320 USD/t CFR (the query's own, not an observation)")
+    expect(r.priceAsOf).toBeNull()
+    expect(r.input!.modeledKeys).not.toContain('contract_price')
+    const res = landedCostResponse({ commodity: 'soymeal', origin: 'US', month: '2027-01', asOf: AS_OF, price })
+    expect(complete(res.result!)).toBe(true)
+    expect(res.result!.cifUsdT).toBeCloseTo(320 * (1 + res.inputs!.insurancePct), 9)
+    expect(step(res.result!, 'freight').note).toBe('included in the CFR price')
+    expect(res.provenance.source).toContain('given price 320 USD/t CFR')
+    expect(res.alternatives).toEqual([{ origin: 'AR', ddpMillPhpT: null, effectiveCostPhpT: null, missing: ['prices'] }]) // the price belongs to the quoted origin alone
+    // An AUD price crosses through the AUD leg like a contract's.
+    const aud = resolveLandedInput({ commodity: 'malt', origin: 'AU', month: '2027-02', asOf: AS_OF, price: { basis: 'cfr', value: 620, currency: 'AUD' } })
+    expect(aud.missing).toEqual(['fx:AUD', 'handling'])
+    yahoo('AUDPHP=X', 41.2)
+    const crossed = resolveLandedInput({ commodity: 'malt', origin: 'AU', month: '2027-02', asOf: AS_OF, price: { basis: 'cfr', value: 620, currency: 'AUD' } })
+    expect(crossed.input!.fx).toMatchObject({ currency: 'AUD', toPhp: 41.2 })
+    expect(step(landedCost(crossed.input!), 'contract_price').usdT).toBeCloseTo((620 * 41.2) / PHP, 6)
+    // The domestic route prices its own leg: the given price is ignored and the note says so.
+    macro('PH_CORN_FARMGATE_YELLOW', 17.5, '2026-10-01', 'psa')
+    const ph = resolveLandedInput({ commodity: 'corn', origin: 'PH', month: '2027-01', asOf: AS_OF, price })
+    expect(ph.input).toMatchObject({ route: 'domestic', price: null })
+    expect(ph.input!.domestic).toMatchObject({ millsitePhpT: 17_500 })
+    expect(ph.notes).toContainEqual(expect.stringContaining('the given price (320 USD/t CFR) is ignored on the domestic route'))
+  })
+
+  it("budgetsFromStrip names the gaps' own notes in a skip reason, never the stand-in remark recorded first", () => {
+    yahoo('PHP=X', 62.9, '2026-11-05')
+    const out = budgetsFromStrip(2027, { setBy: 'admin', asOf: '2026-11-05', commodities: ['soymeal'] })
+    expect(out.rows).toEqual([])
+    expect(out.skipped).toHaveLength(1)
+    expect(out.skipped[0].reason).toBe('US 2027-01: missing prices — No stored settlements for ZM — run npm run data:yahoo or the CommodityFutures import first')
+    expect(out.skipped[0].reason).not.toContain('stands in')
   })
 })
 

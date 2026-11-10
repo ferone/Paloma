@@ -2,10 +2,10 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { useTestDb } from '../db/client.js'
 import { upsertDailyBars } from '../db/repo.js'
 import { upsertContractBars } from '../db/shared-repo.js'
-import { ALERT_KINDS, lotTonnes, type CfarResult, type Contract, type Hedge, type RequirementLine } from '../../shared/procurement.js'
-import { OWNED_KINDS, STALE_DAYS, bookTag, businessDaysToMonthEnd, calendarDateOf, calendarDateSchema, daysBetween, formatPhp, isCalendarDate, recomputeAlerts, settleFix } from './alerts.js'
+import { ALERT_KINDS, isCalendarDate, lotTonnes, type CfarResult, type Contract, type Hedge, type RequirementLine } from '../../shared/procurement.js'
+import { OWNED_KINDS, STALE_DAYS, bookTag, businessDaysToMonthEnd, calendarDateOf, calendarDateSchema, daysBetween, formatPhp, recomputeAlerts, settleFix } from './alerts.js'
 import { coverageFor } from './coverage.js'
-import { acknowledgeAlert, demoCounts, ensureProcurement, listAlerts, openAlerts, upsertContract, upsertGroupMark, upsertHedge, upsertRequirements } from './repo.js'
+import { acknowledgeAlert, demoCounts, ensureProcurement, listAlerts, openAlerts, upsertContract, upsertGroupMark, upsertHedge, upsertPriceSnapshots, upsertRequirements } from './repo.js'
 
 const AS_OF = '2026-11-08' // a Sunday: 16 business days to month end
 const LATE = '2026-11-20' // a Friday: 6 business days to month end
@@ -112,10 +112,22 @@ describe('recomputeAlerts: coverage cells', () => {
     expect(a.message).toContain('Yellow corn 2027-01')
     expect(a.message).toContain('81,000 t to fix')
 
-    upsertContract(contract({ id: 'C-JAN', deliveryMonth: '2027-01', quantityT: 85_000 }))
+    // A figure that moved: 30 kt arrive, the cell is still under its floor, and the open row (same id, raisedAt and acknowledgement) now carries the new shortfall.
+    expect(acknowledgeAlert(a.id, 'desk')?.acknowledgedBy).toBe('desk')
+    upsertContract(contract({ id: 'C-PART', deliveryMonth: '2027-01', quantityT: 30_000 }))
+    const moved = recomputeAlerts(AS_OF)
+    expect(moved).toMatchObject({ raised: 1, resolved: 0 }) // the one contract is 100 % US: the origin rule fires too
+    const refreshed = byKey(moved.open, 'coverage_below_min:corn:2027-01')!
+    expect(refreshed).toMatchObject({ id: a.id, raisedAt: a.raisedAt, acknowledgedBy: 'desk' })
+    expect(refreshed.payload).toMatchObject({ pct: (100 * 30_000) / 90_000, shortfallT: 51_000, priceProtectedT: 30_000 })
+    expect(refreshed.message).toContain('51,000 t to fix')
+    expect(refreshed.message).not.toContain('81,000')
+    expect(listAlerts({})).toHaveLength(2)
+
+    upsertContract(contract({ id: 'C-JAN', deliveryMonth: '2027-01', quantityT: 55_000 }))
     expect(coverageFor({ commodity: 'corn', asOf: AS_OF }).ladders[0].cells.find((c) => c.month === '2027-01')?.status).toBe('in_band')
     const second = recomputeAlerts(AS_OF)
-    expect(second).toMatchObject({ raised: 1, resolved: 1 }) // the one contract is 100 % US: the origin rule fires, the cell alert clears
+    expect(second).toMatchObject({ raised: 0, resolved: 1 }) // the origin row keeps firing (refreshed), the cell alert clears
     expect(cellKeys(second.open)).toEqual([])
     const closed = listAlerts({ open: false })
     expect(closed).toHaveLength(1)
@@ -284,7 +296,12 @@ describe('recomputeAlerts: book, marks, calendar, freshness', () => {
     expect(keys(res.open.filter((a) => a.kind === 'data_stale'))).toEqual(['data_stale:corn:ZC'])
     const zc = byKey(res.open, 'data_stale:corn:ZC')!
     expect(zc.payload).toMatchObject({ root: 'ZC', newest: '2026-10-20', ageDays: 19, frontAsOf: AS_OF, maxAgeDays: STALE_DAYS })
-    expect(zc.message).toContain('the newest strip settle on or before 2026-11-08 is dated 2026-10-20, 19 days old')
+    expect(zc.message).toContain('the newest ZC contract settle on or before 2026-11-08 is dated 2026-10-20, 19 days old')
+    // The continuous Databento front ('ZC.c.0') is not a contract month either; a dated snapshot of any contract month of the root is.
+    upsertDailyBars([{ symbol: 'ZC.c.0', date: AS_OF, close: 441.5, source: 'databento' }])
+    expect(byKey(recomputeAlerts(AS_OF).open, 'data_stale:corn:ZC')!.payload).toMatchObject({ newest: '2026-10-20' })
+    upsertPriceSnapshots([{ asOf: '2026-10-25', symbol: 'ZCZ26', price: 440, source: 'demo' }])
+    expect(byKey(recomputeAlerts(AS_OF).open, 'data_stale:corn:ZC')!.payload).toMatchObject({ newest: '2026-10-25', ageDays: 14 })
     upsertContractBars([{ symbol: 'ZCH27', date: SNAP, open: null, high: null, low: null, close: 441.5, volume: null, openInterest: null, source: 'yahoo' }])
     expect(recomputeAlerts(AS_OF).open.filter((a) => a.kind === 'data_stale')).toEqual([])
   })

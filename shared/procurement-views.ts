@@ -346,6 +346,8 @@ export interface NationalShareRow {
   nationalLabel: string
   nationalSource: SourceRef
   sharePct: number
+  /** A caveat on the comparison, e.g. an annualised window behind smcCentralT; absent or null when the figures are like for like. */
+  note?: string | null
 }
 
 export interface RequirementsView extends PersonaStamp {

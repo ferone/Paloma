@@ -318,7 +318,7 @@ export function correlationResponse(asset: AssetId, window: number): Correlation
 
 // ── Refresh jobs ───────────────────────────────────────────────────────────
 
-const noop: JobContext = { progress: () => {}, log: () => {} }
+const noop: JobContext = { progress: () => {}, log: () => {}, runId: null }
 const HISTORY_FROM = '2000-01-01'
 
 async function fetchYahooCloses(symbol: string): Promise<SeriesPoint[]> {

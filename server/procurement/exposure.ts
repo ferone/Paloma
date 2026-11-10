@@ -33,9 +33,12 @@
 //   place of the farmgate / millsite series (premium 0; inland 0 under DAP, the params' trucking
 //   otherwise) and reads it as VAT-exclusive like the series it replaces: the route adds 12 % VAT
 //   unless the line is exempt (corn is, sugar is not — creditable for a VAT-registered unit).
-// - Budgets are read as of the as-of date (coverage.ts budgetAsOf: set on or before it, newest
-//   fiscal year then version), so a budget set after a backtest's or a past-dated mark's as-of is
-//   unseen, as a later stock count is.
+// - Budgets are read as of the as-of date (repo budgetFor with the as-of: set on or before it,
+//   newest fiscal year then version), so a budget set after a backtest's or a past-dated mark's
+//   as-of is unseen, as a later stock count is.
+// - A delivered contract's legs are resolved with the contract's own price (landedCost.ts
+//   LandedQuery.price), so a fixed or fully fixed contract is priced without a stored settle; the
+//   resolver's other gaps (params, FX, freight) still withhold the figure with their notes.
 // - ppvAttribution is pure: the budget factors are replaced by the actual ones in the frozen order
 //   price → basis → freight → fx → volume over (price + basis + freight) × fx × tonnes; what the
 //   realised landed total holds beyond the four factors (duty, VAT, port charges) is a residual
@@ -49,6 +52,8 @@ import type { Provenance } from '../../shared/api.js'
 import {
   HEDGE_ROOT_SPECS,
   PROC_COMMODITIES,
+  isFxHedge,
+  monthEnd,
   monthOf,
   monthsAhead,
   type BudgetRow,
@@ -63,7 +68,6 @@ import {
   type Hedge,
   type HedgeRoot,
   type HedgeStatus,
-  type Incoterm,
   type LandedCostInput,
   type LandedCostResult,
   type PriceSnapshot,
@@ -73,11 +77,11 @@ import {
 import { black76Call, black76Put } from '../../shared/procurement/black76.js'
 import { landedCost } from '../../shared/procurement/landedCost.js'
 import { usdPerTonne } from '../../shared/universe.js'
-import { budgetAsOf, coverageFor } from './coverage.js'
+import { coverageFor } from './coverage.js'
 import { FX_FIX, dateOf, fxQuoteFor, fxRate } from './fx.js'
-import { BUDGET_ORIGINS, resolveLandedInput, type ResolvedLanded } from './landedCost.js'
-import { contractSymbol, frontPrice, priceSnapshot, rootOf, settleFor, type PricePoint } from './prices.js'
-import { currentPolicy, ensureProcurement, listContracts, listFixations, listHedges } from './repo.js'
+import { BUDGET_ORIGINS, PRICE_BASIS_OF_INCOTERM, complete, resolveLandedInput } from './landedCost.js'
+import { contractSymbol, frontPrice, priceSnapshot, settleFor, type PricePoint } from './prices.js'
+import { budgetFor, currentPolicy, ensureProcurement, listContracts, listFixations, listHedges } from './repo.js'
 import { DEFAULT_VOLS_ANNUAL, factorOfLine, marginStress } from './risk.js'
 
 /** Continuously compounded rate of the Black-76 option marks (assumption; no curve is loaded). */
@@ -90,7 +94,6 @@ const COUNTED_HEDGE = new Set<HedgeStatus>(['approved', 'open'])
 const REALISED_HEDGE = new Set<HedgeStatus>(['closed', 'expired'])
 const MARKED_CONTRACT = new Set<ContractStatus>(['approved', 'open', 'shipped'])
 const EXCHANGE_INSTRUMENTS = new Set<Hedge['instrument']>(['futures', 'option_call', 'option_put'])
-const PRICE_BASIS_OF_INCOTERM: Record<Incoterm, 'fob' | 'cfr' | 'cif'> = { FOB: 'fob', CFR: 'cfr', CIF: 'cif', DAP: 'cif', EXW: 'fob' }
 const SETTLE_FIX = 'run npm run data:yahoo or seed a dated proc_price_snapshots row'
 const BUDGET_FIX = 'run POST /api/procurement/budgets/from-strip or PUT /api/procurement/budgets'
 
@@ -109,11 +112,6 @@ const isOption = (h: Hedge): boolean => h.instrument.startsWith('option')
 const label = (c: ProcCommodityId): string => PROC_COMMODITIES[c].label
 /** The delta an FX leg's mark and realised P&L carry: an FX option's stored delta, 1 for a forward or NDF (header). */
 const fxLegDelta = (h: Hedge): number => (h.instrument === 'fx_option' ? h.delta : 1)
-
-/** FX legs (forwards, NDFs, options on a USD notional) are marked at the spot, never through a contract settle. */
-export function isFxLeg(h: Hedge): boolean {
-  return HEDGE_ROOT_SPECS[h.root].kind === 'fx' || h.instrument.startsWith('fx_')
-}
 
 /** An expired commodity option with no close price expired worthless: it is valued at a close of 0 (header). */
 export function expiredWorthless(h: Hedge): boolean {
@@ -184,7 +182,7 @@ export function fxLegMtmPhp(h: Hedge, spot: number): number | null {
 export function realisedPnlUsd(h: Hedge): number | null {
   const close = h.closePrice ?? (expiredWorthless(h) ? 0 : null)
   if (close == null) return null
-  if (isFxLeg(h)) return h.notionalUsd == null || close <= 0 ? null : ((close - h.price) * h.notionalUsd * sideSign(h) * fxLegDelta(h)) / close
+  if (isFxHedge(h)) return h.notionalUsd == null || close <= 0 ? null : ((close - h.price) * h.notionalUsd * sideSign(h) * fxLegDelta(h)) / close
   const entry = isOption(h) ? h.premium : h.price
   return entry == null ? null : (close - entry) * HEDGE_ROOT_SPECS[h.root].pointValue * h.lots * sideSign(h)
 }
@@ -254,11 +252,6 @@ export function ppvAttribution(budget: PpvComponents, actual: PpvComponents): Pp
 // Fixed-contract MTM and realised PPV (read the stores)
 // ---------------------------------------------------------------------------
 
-/** The price chain of a waterfall is complete (the landed-cost service's own rule). */
-function complete(r: LandedCostResult): boolean {
-  return r.route === 'domestic' ? !r.missing.includes('domestic') : r.cifUsdT != null
-}
-
 /** Why a fixed contract has no USD market leg to mark against; null when it has one. */
 function noMarketLeg(c: Contract): string | null {
   if (PROC_COMMODITIES[c.commodity].priceBasis !== 'futures') return `${label(c.commodity)} has no market leg (${PROC_COMMODITIES[c.commodity].priceBasis === 'contract' ? 'priced by its own contracts' : 'no free reference price'})`
@@ -290,11 +283,6 @@ function contractMtm(c: Contract, asOf: string): { mtmUsd: number | null; note: 
   const fixed = landedCost({ ...input, price: { basis: PRICE_BASIS_OF_INCOTERM[c.incoterm], value: c.fixedPrice as number, currency: c.currency === 'AUD' ? 'AUD' : 'USD' } })
   if (!complete(fixed)) return { mtmUsd: null, note: `${c.id}: fixed leg incomplete (missing ${fixed.missing.join(', ')})` }
   return { mtmUsd: (current.ddpMillUsdT - fixed.ddpMillUsdT) * c.quantityT, note: null }
-}
-
-function monthEnd(month: string): string {
-  const [y, m] = month.split('-').map(Number)
-  return `${month}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`
 }
 
 /**
@@ -394,23 +382,14 @@ function actualComponents(c: Contract, res: LandedCostResult, fx: FxQuote, unit:
 }
 
 /**
- * Why a priced contract's legs could not be resolved: the resolver's own gap, except its no-settle
- * empty state, which is the resolver's limitation (it prices the strip before the legs), not the
- * figure's — a caller-supplied price is a pending landedCost.ts change, so no ingest is prescribed.
- */
-function legsNote(c: Contract, r: ResolvedLanded): string {
-  if (!r.missing.includes('prices')) return r.notes[0] ?? 'no landed-cost input'
-  return `landed-cost legs unresolved: the resolver needs a stored ${rootOf(c.commodity) ?? c.commodity} settle even for a ${c.priceType} price (a caller-supplied price is a pending landedCost.ts change); a stored settle or a dated proc_price_snapshots row unblocks it`
-}
-
-/**
  * Realised purchase-price variance of a delivered contract against its month's budget as known at
  * the as-of: the landed cost (COGS view, as the budget) at the contract's price, origin, legs and
- * settlement FX, split by ppvAttribution. Null with why when the month has no budget or the
+ * settlement FX, split by ppvAttribution. The legs are resolved with the contract's own price (an
+ * import), so no stored settle is needed. Null with why when the month has no budget or the
  * contract cannot be priced; `allIn` when the budget row has no components.
  */
 function contractPpv(c: Contract, fixations: Fixation[], asOf: string, policy: ProcPolicy): { ppv: PpvAttribution | null; allIn: boolean; note: string | null } {
-  const b = budgetAsOf(c.commodity, c.deliveryMonth, asOf)
+  const b = budgetFor(c.commodity, c.deliveryMonth, asOf)
   if (!b) return { ppv: null, allIn: false, note: `${c.id}: no budget row for ${c.commodity} ${c.deliveryMonth} set on or before ${asOf} — ${BUDGET_FIX}` }
   const { budget, allIn } = budgetComponents(b, c.commodity, policy, c.quantityT)
   const fail = (note: string): { ppv: null; allIn: boolean; note: string } => ({ ppv: null, allIn, note: `${c.id}: ${note}` })
@@ -418,8 +397,9 @@ function contractPpv(c: Contract, fixations: Fixation[], asOf: string, policy: P
   if (!fx) return fail(`no ${c.currency}/PHP rate stored for ${c.deliveryMonth} — ${FX_FIX}`)
   const unit = contractUnit(c, fixations, asOf, fx)
   if (!unit.unit) return fail(unit.note)
-  const r = resolveLandedInput({ commodity: c.commodity, origin: c.origin, month: c.deliveryMonth, quotaBucket: c.quotaBucket, asOf, entityId: c.entityId })
-  if (!r.input) return fail(legsNote(c, r))
+  const price = c.origin.toUpperCase() === 'PH' ? undefined : { basis: PRICE_BASIS_OF_INCOTERM[c.incoterm], value: unit.unit.usdT, currency: 'USD' as const }
+  const r = resolveLandedInput({ commodity: c.commodity, origin: c.origin, month: c.deliveryMonth, quotaBucket: c.quotaBucket, asOf, entityId: c.entityId, price })
+  if (!r.input) return fail(r.notes[0] ?? 'no landed-cost input')
   const res = realisedLanded(c, r.input, fx, unit.unit)
   if (!complete(res)) return fail(`realised landed cost incomplete (missing ${res.missing.join(', ')})`)
   return { ppv: ppvAttribution(budget, actualComponents(c, res, fx, unit.unit, budget, allIn)), allIn, note: null }
@@ -548,7 +528,7 @@ function realisedYtdUsdOf(line: ProcCommodityId, hedges: Hedge[], ctx: ViewConte
   for (const h of inYear) {
     const pnl = realisedPnlUsd(h)
     if (pnl == null) {
-      ctx.notes.push(`${line}: ${h.status} hedge ${h.id} has no close price${isFxLeg(h) && h.notionalUsd == null ? ' or notional' : ''}`)
+      ctx.notes.push(`${line}: ${h.status} hedge ${h.id} has no close price${isFxHedge(h) && h.notionalUsd == null ? ' or notional' : ''}`)
       ok = false
       continue
     }
@@ -588,7 +568,7 @@ function ppvOf(line: ProcCommodityId, contracts: Contract[], ctx: ViewContext): 
 
 /** Margin stress of the line's exchange-traded book (risk.ts) at the stored fronts — at the trade price, noted, for a root without one; null without such hedges or (noted) without a spot. */
 function marginStressUsdOf(line: ProcCommodityId, counted: Hedge[], ctx: ViewContext): number | null {
-  const exchange = counted.filter((h) => EXCHANGE_INSTRUMENTS.has(h.instrument) && !isFxLeg(h))
+  const exchange = counted.filter((h) => EXCHANGE_INSTRUMENTS.has(h.instrument) && !isFxHedge(h))
   if (exchange.length === 0) return null
   if (!ctx.spot) {
     ctx.notes.push(`${line}: margin stress needs a USD/PHP rate — ${FX_FIX}`)
@@ -609,8 +589,8 @@ function lineExposure(ladder: CoverageLadder, ctx: ViewContext): LineExposure {
   const hedges = scopedHedges(line, ctx)
   const contracts = listContracts({ commodity: line, entityId: ctx.entityId })
   const counted = hedges.filter((h) => COUNTED_HEDGE.has(h.status))
-  const legs = counted.filter((h) => !isFxLeg(h))
-  const fxLegs = counted.filter(isFxLeg)
+  const legs = counted.filter((h) => !isFxHedge(h))
+  const fxLegs = counted.filter((h) => isFxHedge(h))
   const hedgeMtmUsd = commodityMtmUsd(line, legs, ctx)
   return {
     commodity: line,
@@ -641,8 +621,8 @@ export function exposureView(asOf: string, scope: ExposureScope = {}): ExposureV
   const ctx: ViewContext = { asOf: d, asOfMonth: monthOf(d), fiscalYear: fiscalYearOf(d), spot, policy: currentPolicy().policy, entityId: scope.entityId, fixations: listFixations(), settles: new Map(), notes: [], latest: spot?.asOf ?? null, modeled: false }
   const byCommodity = coverage.ladders.map((ladder) => lineExposure(ladder, ctx))
   const prices: PriceSnapshot[] = coverage.ladders.map((l) => {
-    const { note, ...snapshot } = priceSnapshot(l.commodity, d)
-    if (note) ctx.notes.push(`${l.commodity}: ${note}`)
+    const snapshot = priceSnapshot(l.commodity, d)
+    if (snapshot.note) ctx.notes.push(`${l.commodity}: ${snapshot.note}`)
     touch(ctx, snapshot.front?.asOf ?? null)
     return snapshot
   })

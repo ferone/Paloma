@@ -15,19 +15,20 @@
 //   events of one line or two hedges never collapse into one row. The commodity column keeps its
 //   foreign key: a root-level or FX-level row names the root's first line or no line at all.
 // - data_stale is judged on the settles the ladders, the strip, the hedge MTM and the covering
-//   contracts actually price off: the newest observation date of a root's STRIP (contract_bars, the
-//   KE Yahoo rows or the dated snapshots), one row per root; a strip with no settle is missing. The
-//   continuous front (prices_daily 'ZC=F') is a different series and rides in the payload as
-//   information only — a fresh front never masks a stale strip. The FX row judges the one resolver's
-//   quote. Nothing stored is stale, and the fix sentence names what refreshes THAT root (the Yahoo
-//   mirror, or the snapshots / Databento import for ICE sugar, whose months Yahoo never stores).
-// - The as-of must be a real calendar date: the hub's ISO_DATE_RE lets a day overflow ('2026-02-30')
-//   through, and the pure ladder checks the month only, so calendarDateOf() rejects it before any
-//   read (the mark job's params use the same schema before any write).
-// - Idempotent: raiseAlert hands back the open row with the same key (its acknowledgement and its
-//   first message ride on it; a moved figure is not rewritten), and every open row of a kind this
-//   engine owns whose key did not fire is resolved. The two value triggers are Stage 9's: never
-//   raised, never resolved here.
+//   contracts actually price off: the newest observation date of a root's contract months
+//   (prices.ts newestObservationDate: contract_bars, the KE Yahoo rows or the dated snapshots), one
+//   row per root; a root with no settle stored is missing. The continuous front (prices_daily
+//   'ZC=F') is a different series and rides in the payload as information only — a fresh front
+//   never masks a stale strip. The FX row judges the one resolver's quote. Nothing stored is stale,
+//   and the fix sentence names what refreshes THAT root (the Yahoo mirror, or the snapshots /
+//   Databento import for ICE sugar, whose months Yahoo never stores).
+// - The as-of must be a real calendar date (the hub's isCalendarDate): the pure ladder checks the
+//   month only, so calendarDateOf() rejects a day overflow ('2026-02-30') before any read (the mark
+//   job's params use the hub's isoDateSchema before any write).
+// - Idempotent: raiseAlert refreshes the open row with the same key (its id, raisedAt, tag and
+//   acknowledgement ride on; the message and payload follow the figures that moved), and every open
+//   row of a kind this engine owns whose key did not fire is resolved. The two value triggers are
+//   Stage 9's: never raised, never resolved here.
 // - A raised row carries the book's tag — 'DEMO' when the book (requirements, contracts, hedges,
 //   stock) is entirely DEMO, else 'live' — unless the caller names one. An open row keeps the tag of
 //   its first raise while its key fires (the Alert type carries no tag to re-judge): a DEMO row that
@@ -43,6 +44,8 @@ import {
   PROC_COMMODITY_IDS,
   addMonths,
   commoditiesForAsset,
+  isCalendarDate,
+  isFxHedge,
   isoDateSchema,
   monthOf,
   type Alert,
@@ -57,9 +60,8 @@ import {
 } from '../../shared/procurement.js'
 import { futuresProduct } from '../../shared/universe.js'
 import { DEFAULT_HORIZON_MONTHS, coverageFor } from './coverage.js'
-import { isFxLeg } from './exposure.js'
 import { FX_FIX, dateOf, fxRate } from './fx.js'
-import { priceSnapshot, rootOf } from './prices.js'
+import { frontPrice, newestObservationDate, rootOf } from './prices.js'
 import {
   currentPolicy,
   demoCounts,
@@ -97,14 +99,8 @@ export function settleFix(root: HedgeRoot): string {
   return 'run npm run data:yahoo'
 }
 
-/** True for a real calendar date: the hub's ISO_DATE_RE is a bare shape check that lets '2026-02-30' through. */
-export function isCalendarDate(d: string): boolean {
-  const t = Date.parse(`${d}T00:00:00Z`)
-  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === d
-}
-
-/** An ISO date that is also a calendar date (the mark job's params and any as-of a router passes on). */
-export const calendarDateSchema = isoDateSchema.refine(isCalendarDate, { message: 'date must be a calendar date' })
+/** The hub's isoDateSchema (an ISO date that is also a calendar date), kept under the name the callers of this engine use. */
+export const calendarDateSchema = isoDateSchema
 
 /** The date part of an as-of (a datetime is truncated), checked to be a calendar date; throws naming the input otherwise. */
 export function calendarDateOf(asOf: string): string {
@@ -114,7 +110,7 @@ export function calendarDateOf(asOf: string): string {
 }
 
 export interface AlertRecompute {
-  /** Rows created by this pass (an open row with the same key is kept, not counted). */
+  /** Rows created by this pass (an open row with the same key is refreshed in place, not counted). */
   raised: number
   /** Open rows of an owned kind whose key did not fire, resolved by this pass. */
   resolved: number
@@ -316,7 +312,7 @@ function fxDocFirings(policy: ProcPolicy): Firing[] {
   const threshold = policy.fx.docThresholdUsd
   const out: Firing[] = []
   for (const h of listHedges({ status: ['approved', 'open'] })) {
-    if (!isFxLeg(h) || h.notionalUsd == null || h.notionalUsd < threshold || h.docThresholdMet === true) continue
+    if (!isFxHedge(h) || h.notionalUsd == null || h.notionalUsd < threshold || h.docThresholdMet === true) continue
     out.push({
       kind: 'fx_doc_threshold',
       severity: 'watch',
@@ -354,13 +350,6 @@ function eventFirings(asOf: string): Firing[] {
   return out
 }
 
-/** The newest observation date of a root's strip at the as-of (the settles the ladders and the MTM price off) and the front's date, carried as information; newest null when no month settles. */
-function newestSettle(line: ProcCommodityId, asOf: string): { newest: string | null; frontAsOf: string | null } {
-  const snap = priceSnapshot(line, asOf)
-  const dates = snap.months.map((m) => m.asOf).filter((d): d is string => d != null)
-  return { newest: dates.length ? dates.sort().at(-1)! : null, frontAsOf: snap.front?.asOf ?? null }
-}
-
 /** Stale or missing settles per price root (the root's first line in display order carries the row) and a stale or missing USD/PHP quote. */
 function staleFirings(asOf: string): Firing[] {
   const byRoot = new Map<HedgeRoot, ProcCommodityId[]>()
@@ -371,7 +360,7 @@ function staleFirings(asOf: string): Firing[] {
   }
   const out: Firing[] = []
   for (const [root, lines] of byRoot) {
-    const { newest, frontAsOf } = newestSettle(lines[0], asOf)
+    const newest = newestObservationDate(root, asOf)
     const age = newest == null ? null : daysBetween(newest, asOf)
     if (age != null && age <= STALE_DAYS) continue
     const names = lines.map(label).join(', ')
@@ -382,8 +371,8 @@ function staleFirings(asOf: string): Firing[] {
       commodity: lines[0],
       month: null,
       dedupeKey: key('data_stale', lines[0], root),
-      message: newest == null ? `${root}: no settle stored on or before ${asOf} (${names}) — ${fix}` : `${root} settles are stale: the newest strip settle on or before ${asOf} is dated ${newest}, ${age} days old (${names}) — ${fix}`,
-      payload: { root, lines, newest, ageDays: age, maxAgeDays: STALE_DAYS, frontAsOf, fix },
+      message: newest == null ? `${root}: no settle stored on or before ${asOf} (${names}) — ${fix}` : `${root} settles are stale: the newest ${root} contract settle on or before ${asOf} is dated ${newest}, ${age} days old (${names}) — ${fix}`,
+      payload: { root, lines, newest, ageDays: age, maxAgeDays: STALE_DAYS, frontAsOf: frontPrice(root, asOf)?.asOf ?? null, fix },
     })
   }
   const fx = fxRate(asOf)

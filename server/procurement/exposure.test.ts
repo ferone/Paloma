@@ -112,7 +112,7 @@ describe('exposureView: hedge marks', () => {
     expect(view.prices).toHaveLength(1)
     expect(view.prices[0]).toMatchObject({ root: 'ZC', fx: { usdPhp: PHP, asOf: SNAP } })
     expect(view.prices[0].months.find((m) => m.month === '2027-03')).toEqual({ month: '2027-03', settle: 441.5, source: 'yahoo', asOf: SNAP })
-    expect('note' in view.prices[0]).toBe(false)
+    expect(view.prices[0].note).toBeNull()
     expect(view.provenance.asOf).toBe(SNAP)
     expect(view.provenance.note).toBeUndefined()
     expect(view.provenance.source).toContain('Yahoo PHP=X (indicative)')
@@ -367,19 +367,18 @@ describe('adversarial review fixes', () => {
     expect(line.ppvSplit!.price + line.ppvSplit!.volume).toBeCloseTo(line.ppvVsBudgetPhp!, 3)
   })
 
-  it('fix 2: a delivered fixed contract with a budget and an FX rate but no stored settle is withheld by the resolver, the note naming the caller-supplied price it lacks rather than an ingest; a stored settle unblocks the figure', () => {
+  it('fix 2: a delivered fixed contract with a budget and an FX rate but no stored settle is priced through its own price (the resolver takes a caller price); a settle arriving later changes nothing', () => {
     yahoo('PHP=X', PHP)
     yahoo('PHP=X', 62.9, '2026-10-30')
     upsertBudgets([budgetRow('corn', '2026-10', 330, 21_000)])
     upsertContract(contract({ id: 'C-DEL', deliveryMonth: '2026-10', shipmentStart: '2026-09-01', shipmentEnd: '2026-09-20', quantityT: 50_000, fixedPrice: 300, status: 'delivered' }))
     const { view, line } = corn()
-    expect(line.ppvVsBudgetPhp).toBeNull()
-    expect(view.provenance.note).toContain('corn: C-DEL: landed-cost legs unresolved: the resolver needs a stored ZC settle even for a fixed price (a caller-supplied price is a pending landedCost.ts change)')
-    expect(view.provenance.note).not.toContain('data:yahoo')
-    bar('ZCH27', 455.25)
-    const input = resolveLandedInput({ commodity: 'corn', origin: 'US', month: '2026-10', asOf: AS_OF }).input!
+    const input = resolveLandedInput({ commodity: 'corn', origin: 'US', month: '2026-10', asOf: AS_OF, price: { basis: 'cfr', value: 300, currency: 'USD' } }).input!
     const fx: FxQuote = { currency: 'USD', toPhp: 62.9, usdPhp: 62.9, kind: 'spot', asOf: '2026-10-30', source: 'Yahoo PHP=X (indicative)' }
-    const realised = landedCost({ ...input, fx, price: { basis: 'cfr', value: 300, currency: 'USD' } })
+    const realised = landedCost({ ...input, fx })
+    expect(line.ppvVsBudgetPhp).toBeCloseTo((realised.effectiveCostPhpT - 21_000) * 50_000, 3)
+    expect(view.provenance.note ?? '').not.toContain('C-DEL')
+    bar('ZCH27', 455.25)
     expect(corn().line.ppvVsBudgetPhp).toBeCloseTo((realised.effectiveCostPhpT - 21_000) * 50_000, 3)
   })
 

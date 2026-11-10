@@ -14,7 +14,7 @@ const PHP = 63.143
 const MONTHS = monthRange('2026-11', RISK_HORIZON_MONTHS + 1)
 const SUMMARY = /^marked 8 lines · group CFaR95 (₱[\d.,]+( [BM])?|— \(.+\)) · scored \d+ decisions · \d+ alerts open$/
 
-const ctx: JobContext = { progress() {}, log() {} }
+const ctx: JobContext = { progress() {}, log() {}, runId: null }
 
 const req = (month: string, tag: RequirementLine['tag'] = 'live'): RequirementLine => ({ id: `M-${month}`, entityId: 'bmeg', commodity: 'corn', month, scenario: 'base', source: 'modeled', p10: 85_000, p50: 90_000, p90: 99_000, derivation: null, modelId: null, asOf: SNAP, tag })
 
@@ -114,6 +114,8 @@ describe('registerProcurementJobs', () => {
       await vi.waitFor(() => expect(jobStatus(JOB_MARK)?.state).toBe('succeeded'))
       expect(jobStatus(JOB_MARK)?.message).toMatch(SUMMARY)
       expect(listMarks()).toHaveLength(8)
+      const { id } = getDb().prepare(`SELECT id FROM job_runs WHERE name = ? ORDER BY id DESC LIMIT 1`).get(JOB_MARK) as { id: number }
+      expect(listMarks().every((m) => m.jobRunId === id)).toBe(true) // a registry run stamps its job_runs id on the marks
     } finally {
       quiet.mockRestore()
     }
@@ -132,8 +134,8 @@ describe('runMark', () => {
     expect(marks.map((m) => m.commodity).sort()).toEqual([...PROC_COMMODITY_IDS].sort())
     expect(marks.every((m) => m.asOf === AS_OF && m.tag === 'live' && m.jobRunId === null)).toBe(true)
     const corn = marks.find((m) => m.commodity === 'corn')!
-    expect(corn.prices).toMatchObject({ root: 'ZC', front: { price: 441.5, asOf: SNAP }, fx: { usdPhp: PHP, asOf: SNAP } })
-    expect('note' in corn.prices).toBe(false)
+    expect(corn.prices).toMatchObject({ root: 'ZC', front: { price: 441.5, asOf: SNAP }, fx: { usdPhp: PHP, asOf: SNAP }, note: null })
+    expect(marks.find((m) => m.commodity === 'sugar')!.prices.note).toContain('world reference only')
     expect(corn.prices.months.find((m) => m.month === '2027-03')).toMatchObject({ settle: 441.5, asOf: SNAP })
     expect(corn.coverage).toMatchObject({ commodity: 'corn', asOf: AS_OF, policyVersion: 1 })
     expect(corn.coverage.cells).toHaveLength(25)
@@ -168,12 +170,14 @@ describe('runMark', () => {
     expect(openAlerts().length).toBeGreaterThan(0)
     expect(summary.endsWith(`${openAlerts().length} alerts open`)).toBe(true)
 
-    const again = await runMark(ctx, { asOf: AS_OF, paths: 500 })
+    const again = await runMark({ ...ctx, runId: 42 }, { asOf: AS_OF, paths: 500 })
     expect(again).toMatch(SUMMARY)
     const rerun = listMarks()
     expect(rerun).toHaveLength(8)
     expect(rerun.map((m) => m.id)).toEqual(marks.map((m) => m.id))
+    expect(rerun.every((m) => m.jobRunId === 42)).toBe(true) // the registry's run id (JobContext.runId) is stored on every mark
     expect(listGroupMarks()).toHaveLength(1)
+    expect(latestGroupMark()).toMatchObject({ jobRunId: 42 })
     expect(latestGroupMark()!.risk.paths).toBe(500)
   })
 

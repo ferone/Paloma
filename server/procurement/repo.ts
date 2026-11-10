@@ -528,9 +528,13 @@ export function upsertBudgets(rows: BudgetRow[]): number {
 /**
  * The budget of a line for a month from the newest plan that holds it: the latest version of the
  * highest fiscal year (versions count per fiscal year, and a fiscal year may straddle the month).
+ * With `asOfMax` only the rows set on or before that date (compared on the date part of set_at)
+ * are seen, so a backtest or a past-dated mark never reads a budget set after its as-of.
  */
-export function budgetFor(commodity: ProcCommodityId, month: string): BudgetRow | null {
-  const row = getDb().prepare(`SELECT ${BUDGET_COLS} FROM proc_budgets WHERE commodity = ? AND month = ? ORDER BY fiscal_year DESC, version DESC LIMIT 1`).get(commodity, month.slice(0, 7)) as BudgetRowRaw | undefined
+export function budgetFor(commodity: ProcCommodityId, month: string, asOfMax?: string): BudgetRow | null {
+  const row = getDb()
+    .prepare(`SELECT ${BUDGET_COLS} FROM proc_budgets WHERE commodity = ? AND month = ? AND (? IS NULL OR substr(set_at, 1, 10) <= ?) ORDER BY fiscal_year DESC, version DESC LIMIT 1`)
+    .get(commodity, month.slice(0, 7), asOfMax ?? null, asOfMax ?? null) as BudgetRowRaw | undefined
   return row ? toBudget(row) : null
 }
 
@@ -735,9 +739,11 @@ export function setContractStatus(id: string, status: ContractStatus, actor: Act
 
 const FIXATION_COLS = `CAST(id AS TEXT) AS id, contract_id AS contractId, fixed_at AS fixedAt, tonnes, futures_price AS futuresPrice, note`
 
-export function listFixations(contractId?: string): Fixation[] {
+/** Fixations of one contract, of a set of contracts (an empty set matches none), or all of them, oldest first. */
+export function listFixations(contractId?: string | string[]): Fixation[] {
   const w = new Filter()
-  if (contractId) w.add('contract_id = ?', contractId)
+  if (typeof contractId === 'string') w.add('contract_id = ?', contractId)
+  else w.oneOf('contract_id', contractId)
   return getDb().prepare(`SELECT ${FIXATION_COLS} FROM proc_fixations ${w.sql} ORDER BY fixed_at, id`).all(...w.args) as Fixation[]
 }
 
@@ -1248,12 +1254,26 @@ export function upsertPriceSnapshots(rows: { asOf: string; symbol: string; price
   return guarded(() => withTransaction(() => rows.reduce((n, r) => n + stmt.run({ asOf: r.asOf, symbol: r.symbol, price: r.price, source: r.source, note: r.note ?? null, tag: r.tag ?? 'live' }).changes, 0)))
 }
 
+/** Snapshot rows by exact as-of, symbol and/or tag (the demo seed checks the keys it is about to write against the live rows); ordered by as-of, symbol. */
+export function listPriceSnapshots(f: { asOf?: string; symbol?: string; tag?: ProcTag } = {}): PriceSnapshotRow[] {
+  const w = new Filter()
+  if (f.asOf) w.add('as_of = ?', f.asOf)
+  if (f.symbol) w.add('symbol = ?', f.symbol)
+  if (f.tag) w.add('tag = ?', f.tag)
+  return getDb().prepare(`SELECT as_of AS asOf, symbol, price, source, note, tag FROM proc_price_snapshots ${w.sql} ORDER BY as_of, symbol`).all(...w.args) as PriceSnapshotRow[]
+}
+
 /** The latest snapshot of a symbol dated on or before `asOfMax` (the latest at all when omitted). */
 export function latestSnapshot(symbol: string, asOfMax?: string): { asOf: string; price: number; source: string; note: string | null } | null {
   const row = getDb()
     .prepare(`SELECT as_of AS asOf, price, source, note FROM proc_price_snapshots WHERE symbol = ? AND (? IS NULL OR as_of <= ?) ORDER BY as_of DESC LIMIT 1`)
     .get(symbol, asOfMax ?? null, asOfMax ?? null) as { asOf: string; price: number; source: string; note: string | null } | undefined
   return row ?? null
+}
+
+/** The newest snapshot date on or before `asOfMax` over the symbols matching a SQLite GLOB (a root's contract months); null when none. */
+export function newestSnapshotDate(symbolGlob: string, asOfMax: string): string | null {
+  return (getDb().prepare(`SELECT MAX(as_of) AS asOf FROM proc_price_snapshots WHERE symbol GLOB ? AND as_of <= ?`).get(symbolGlob, asOfMax) as { asOf: string | null }).asOf
 }
 
 // ---------------------------------------------------------------------------
@@ -1625,13 +1645,21 @@ export function listAlerts(f: { open?: boolean; commodity?: ProcCommodityId; lim
 
 export type AlertInput = Omit<Alert, 'id' | 'raisedAt' | 'resolvedAt' | 'acknowledgedBy' | 'acknowledgedAt'> & { raisedAt?: string; tag?: ProcTag }
 
-/** Raise an alert; while one with the same dedupe key is open this is a no-op that returns the open row. */
+/**
+ * Raise an alert. While one with the same dedupe key is open, only its message and payload are
+ * refreshed to the figures given — the row keeps its id, raisedAt, tag, acknowledgement and the
+ * kind, severity, commodity and month of its first raise — and that row is returned; otherwise a
+ * new row is inserted.
+ */
 export function raiseAlert(a: AlertInput): Alert {
   ensureProcurement()
   return guarded(() =>
     withTransaction(() => {
-      const open = getDb().prepare(`SELECT ${ALERT_COLS} FROM proc_alerts WHERE dedupe_key = ? AND resolved_at IS NULL`).get(a.dedupeKey) as AlertRowRaw | undefined
-      if (open) return toAlert(open)
+      const open = getDb().prepare(`SELECT id FROM proc_alerts WHERE dedupe_key = ? AND resolved_at IS NULL`).get(a.dedupeKey) as { id: number } | undefined
+      if (open) {
+        getDb().prepare(`UPDATE proc_alerts SET message = ?, payload = ? WHERE id = ?`).run(a.message, JSON.stringify(a.payload ?? {}), open.id)
+        return getAlert(open.id)!
+      }
       const id = getDb()
         .prepare(`INSERT INTO proc_alerts (kind, severity, commodity, month, dedupe_key, message, payload, raised_at, tag) VALUES (@kind, @severity, @commodity, @month, @dedupeKey, @message, @payload, @raisedAt, @tag)`)
         .run({ kind: a.kind, severity: a.severity, commodity: a.commodity ?? null, month: a.month ?? null, dedupeKey: a.dedupeKey, message: a.message, payload: JSON.stringify(a.payload ?? {}), raisedAt: a.raisedAt ?? nowIso(), tag: a.tag ?? 'live' }).lastInsertRowid

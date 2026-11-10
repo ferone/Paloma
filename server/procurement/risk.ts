@@ -32,7 +32,7 @@
 //   a series was estimated.
 import { readDailyBars } from '../db/repo.js'
 import { readMacro } from '../db/shared-repo.js'
-import { HEDGE_ROOT_SPECS, ISO_DATE_RE, MONTH_RE, PROC_COMMODITIES, addMonths, isMonth, lotTonnes, monthsAhead, type CfarResult, type Hedge, type HedgeRoot, type ProcCommodityId, type ProcPolicy } from '../../shared/procurement.js'
+import { HEDGE_ROOT_SPECS, ISO_DATE_RE, MONTH_RE, PROC_COMMODITIES, addMonths, isFxHedge, isMonth, lotTonnes, monthsAhead, type CfarResult, type Hedge, type HedgeRoot, type ProcCommodityId, type ProcPolicy } from '../../shared/procurement.js'
 import { choleskyShrunk, gaussian, mulberry32, quantile, shrinkToIdentity } from '../../shared/procurement/rng.js'
 import { MACRO_SYMBOLS, UNIVERSE, usdPerTonne, type AssetId } from '../../shared/universe.js'
 
@@ -435,8 +435,6 @@ interface Compiled {
   designated: number
   missing: RiskGap[]
 }
-
-const isFxHedge = (h: Hedge): boolean => h.instrument.startsWith('fx_') || HEDGE_ROOT_SPECS[h.root].kind === 'fx'
 
 /** Approved and open hedges with positive lots: a non-finite or negative lots row is corrupt and throws, zero lots carry nothing. */
 function countedHedges(hedges: Hedge[]): Hedge[] {

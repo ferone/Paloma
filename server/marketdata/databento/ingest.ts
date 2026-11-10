@@ -97,7 +97,7 @@ export interface IngestResult {
   skippedWindows: number
 }
 
-const noopCtx: JobContext = { progress() {}, log() {} }
+const noopCtx: JobContext = { progress() {}, log() {}, runId: null }
 
 /** Raw ICE contract symbols plausibly listed in a window: active months whose last trade falls in [start, end + 3 years). */
 export function ifusCandidates(root: string, w: { start: string; end: string }): string[] {

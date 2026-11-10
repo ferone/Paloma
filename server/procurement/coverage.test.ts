@@ -5,9 +5,9 @@ import { upsertContractBars, upsertMacro } from '../db/shared-repo.js'
 import { PROC_COMMODITY_IDS, lotTonnes, monthRange, type BudgetRow, type Contract, type Hedge, type Inventory, type RequirementLine } from '../../shared/procurement.js'
 import { coverageLadder } from '../../shared/procurement/coverage.js'
 import { landedCost } from '../../shared/procurement/landedCost.js'
-import { DEFAULT_HORIZON_MONTHS, SPECIES_MIX, SUMMARY_STATUS_MONTHS, budgetAsOf, coverageFor, coverageScope, coverageSummaryAll, referenceUsdTFor, worstStatus } from './coverage.js'
+import { DEFAULT_HORIZON_MONTHS, SPECIES_MIX, SUMMARY_STATUS_MONTHS, coverageFor, coverageScope, coverageSummaryAll, referenceUsdTFor, worstStatus } from './coverage.js'
 import { resolveLandedInput } from './landedCost.js'
-import { addFixation, currentPolicy, ensureProcurement, listContracts, listFixations, listHedges, listInventory, upsertBudgets, upsertContract, upsertHedge, upsertInventory, upsertRequirements } from './repo.js'
+import { addFixation, budgetFor, currentPolicy, ensureProcurement, listContracts, listFixations, listHedges, listInventory, upsertBudgets, upsertContract, upsertHedge, upsertInventory, upsertRequirements } from './repo.js'
 import { resolveRequirements } from './requirements.js'
 
 const AS_OF = '2026-11-08'
@@ -285,16 +285,18 @@ describe('adversarial review fixes', () => {
     const late = referenceUsdTFor('corn', ['2027-01'], AS_OF)
     expect(late).toMatchObject({ budgetMonths: [], landedMonths: ['2027-01'] })
     expect(late.byMonth['2027-01']).toBeCloseTo(landed.ddpMillUsdT, 9)
-    expect(budgetAsOf('corn', '2027-01', AS_OF)).toBeNull()
+    expect(budgetFor('corn', '2027-01', AS_OF)).toBeNull()
     expect(cell(coverageFor({ commodity: 'corn', asOf: AS_OF }), 'corn', '2027-01').openUsdExposure).toBeCloseTo(90_000 * landed.ddpMillUsdT, 6)
     expect(cell(coverageFor({ commodity: 'corn', asOf: '2026-11-09' }), 'corn', '2027-01').openUsdExposure).toBe(90_000 * 300)
     upsertBudgets([{ ...budget('2027-01', 300), setAt: '2026-11-08T22:30:00Z' }])
-    expect(budgetAsOf('corn', '2027-01', AS_OF)?.budgetUsdT).toBe(300)
+    expect(budgetFor('corn', '2027-01', AS_OF)?.budgetUsdT).toBe(300)
     expect(cell(coverageFor({ commodity: 'corn', asOf: AS_OF }), 'corn', '2027-01').openUsdExposure).toBe(90_000 * 300)
     upsertBudgets([{ ...budget('2027-01', 320), id: 'B-2027-v2-corn-2027-01', version: 2, setAt: '2026-11-20T00:00:00Z' }])
-    expect(budgetAsOf('corn', '2027-01', AS_OF)?.budgetUsdT).toBe(300)
-    expect(budgetAsOf('corn', '2027-01', '2026-11-20')).toMatchObject({ version: 2, budgetUsdT: 320 })
-    expect(budgetAsOf('corn', '2027-01-15', '2026-11-20')?.version).toBe(2)
+    expect(budgetFor('corn', '2027-01', AS_OF)?.budgetUsdT).toBe(300)
+    expect(referenceUsdTFor('corn', ['2027-01'], AS_OF).byMonth['2027-01']).toBe(300)
+    expect(referenceUsdTFor('corn', ['2027-01'], '2026-11-20').byMonth['2027-01']).toBe(320)
+    expect(budgetFor('corn', '2027-01', '2026-11-20')).toMatchObject({ version: 2, budgetUsdT: 320 })
+    expect(budgetFor('corn', '2027-01-15', '2026-11-20')?.version).toBe(2)
   })
 
   it('fix 8: a stock count stamped with a datetime on the as-of day reaches the ladder — the pure ladder applies the date rule, one place', () => {

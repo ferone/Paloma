@@ -30,8 +30,12 @@ import {
   hedgeInputSchema,
   horizonBandPct,
   isAllowedMethod,
+  isCalendarDate,
+  isFxHedge,
+  isoDateSchema,
   ladderForSubject,
   lotTonnes,
+  monthEnd,
   monthRange,
   monthsAhead,
   policyInputSchema,
@@ -89,12 +93,56 @@ describe('units and lots', () => {
     expect(HEDGE_ROOT_SPECS.USDPHP.kind).toBe('fx')
   })
 
+  it('carries the listed contract months per root: the universe cycle for ZC/ZW/ZM/SB, the CBOT wheat cycle for KE, none for the FX leg', () => {
+    expect(HEDGE_ROOT_SPECS.ZC.activeMonths).toEqual(UNIVERSE.corn.futures[0].activeMonths)
+    expect(HEDGE_ROOT_SPECS.ZW.activeMonths).toEqual([3, 5, 7, 9, 12])
+    expect(HEDGE_ROOT_SPECS.ZM.activeMonths).toEqual(UNIVERSE.soymeal.futures[0].activeMonths)
+    expect(HEDGE_ROOT_SPECS.SB.activeMonths).toEqual([3, 5, 7, 10])
+    expect(HEDGE_ROOT_SPECS.KE.activeMonths).toEqual([3, 5, 7, 9, 12])
+    expect(HEDGE_ROOT_SPECS.USDPHP.activeMonths).toEqual([])
+    expect(HEDGE_ROOT_SPECS.ZC.activeMonths).not.toBe(UNIVERSE.corn.futures[0].activeMonths) // a copy, never the universe's own array
+  })
+
+  it('tells an FX leg from a commodity hedge by instrument or root', () => {
+    expect(isFxHedge({ instrument: 'fx_forward', root: 'USDPHP' })).toBe(true)
+    expect(isFxHedge({ instrument: 'fx_option', root: 'USDPHP' })).toBe(true)
+    expect(isFxHedge({ instrument: 'futures', root: 'USDPHP' })).toBe(true)
+    expect(isFxHedge({ instrument: 'futures', root: 'ZC' })).toBe(false)
+    expect(isFxHedge({ instrument: 'option_call', root: 'KE' })).toBe(false)
+  })
+
   it('does month arithmetic', () => {
     expect(monthsAhead('2026-11', '2027-03')).toBe(4)
     expect(monthsAhead('2026-11-08', '2026-10')).toBe(-1)
     expect(addMonths('2026-11', 2)).toBe('2027-01')
     expect(addMonths('2026-01', -1)).toBe('2025-12')
     expect(monthRange('2026-12', 3)).toEqual(['2026-12', '2027-01', '2027-02'])
+    expect(monthEnd('2027-02')).toBe('2027-02-28')
+    expect(monthEnd('2028-02')).toBe('2028-02-29')
+    expect(monthEnd('2026-12')).toBe('2026-12-31')
+    expect(monthEnd('2026-11-08')).toBe('2026-11-30')
+  })
+
+  it('accepts only real calendar dates: the ISO shape alone lets a 13th month or a 30 February through', () => {
+    expect(isCalendarDate('2026-11-08')).toBe(true)
+    expect(isCalendarDate('2024-02-29')).toBe(true)
+    expect(isCalendarDate('2026-02-29')).toBe(false)
+    expect(isCalendarDate('2026-13-01')).toBe(false)
+    expect(isCalendarDate('2026-02-30')).toBe(false)
+    expect(isCalendarDate('2026-11-08T00:00:00Z')).toBe(false)
+    expect(isCalendarDate('2026-1-8')).toBe(false)
+    expect(isoDateSchema.safeParse('2026-11-08').success).toBe(true)
+    expect(isoDateSchema.safeParse('2026-13-01').success).toBe(false)
+    expect(isoDateSchema.safeParse('2026-02-30').success).toBe(false)
+    const r = isoDateSchema.safeParse('2026-02-30')
+    if (!r.success) expect(r.error.issues[0].message).toBe('date must be a calendar date')
+    // Every request body built on it refuses the impossible date too.
+    const hedge = { commodity: 'corn', instrument: 'futures', root: 'ZC', contractMonth: '2027-03', side: 'buy', lots: 1, price: 450, linkedMonths: [{ month: '2027-03', share: 1 }] }
+    expect(hedgeInputSchema.safeParse({ ...hedge, tradeDate: '2026-11-31' }).success).toBe(false)
+    expect(hedgeInputSchema.safeParse({ ...hedge, tradeDate: '2026-11-30' }).success).toBe(true)
+    const contract = { entityId: 'bmeg', commodity: 'corn', origin: 'US', incoterm: 'CFR', quantityT: 1, shipmentEnd: '2026-03-01', deliveryMonth: '2026-03', priceType: 'fixed', fixedPrice: 1, quotaBucket: 'in' }
+    expect(contractInputSchema.safeParse({ ...contract, shipmentStart: '2026-02-30' }).success).toBe(false)
+    expect(contractInputSchema.safeParse({ ...contract, shipmentStart: '2026-02-28' }).success).toBe(true)
   })
 
   it('buckets months ahead and refuses the past and beyond 24 months', () => {

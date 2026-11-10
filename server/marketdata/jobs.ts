@@ -118,6 +118,7 @@ export async function runIncremental(
     const sub: JobContext = {
       progress: (f, m) => ctx.progress((i + f) / plan.length, m),
       log: (m) => ctx.log(m),
+      runId: ctx.runId,
     }
     // Spend is measured from the recorded pulls, so a root that stops half-way still counts against the cap.
     const before = databentoSpend().totalUsd

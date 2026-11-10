@@ -4,7 +4,7 @@ import { publishMacroArtifact, refreshCot, refreshFred } from './service.js'
 
 // npm run macro:refresh [-- fred|cot]  — run the macro refresh from the CLI.
 const what = process.argv[2] ?? 'all'
-const ctx = { progress: () => {}, log: (m: string) => console.log(`  ${m}`) }
+const ctx = { progress: () => {}, log: (m: string) => console.log(`  ${m}`), runId: null }
 
 async function main() {
   getDb()

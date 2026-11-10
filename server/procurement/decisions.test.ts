@@ -211,6 +211,17 @@ describe('recordDecision pre-registers the benchmarks', () => {
     expect(sources(m0).reference!.fxSource).toBe('Yahoo PHP=X (indicative)')
   })
 
+  it('reads the budget lock as of the decision date: a budget set after the as-of is unseen, one set on it is the lock', () => {
+    upsertBudgets([{ ...budget('corn', '2027-03', 15_000), setAt: '2026-11-09T00:00:00Z' }])
+    const unseen = recordDecision(body(), 'desk', { asOf: AS_OF })
+    expect(unseen.benchmarks.budgetLockPhpT).toBeNull()
+    expect(sources(unseen).budget).toBeNull()
+    expect(sources(unseen).notes).toContainEqual(expect.stringContaining(`budgetLockPhpT not set: no budget row for Yellow corn 2027-03 set on or before ${AS_OF}`))
+    const seen = recordDecision(body(), 'desk', { asOf: '2026-11-09' })
+    expect(seen.benchmarks.budgetLockPhpT).toBe(15_000)
+    expect(sources(seen).budget).toMatchObject({ id: 'B-2027-v1-corn-2027-03' })
+  })
+
   it("tells a decision at a unit whose VAT credit differs from the line's default buyer that the budget lock is on another VAT basis", () => {
     upsertBudgets([budget('soymeal', '2027-01', 20_000)])
     // Soybean meal budgets are built at B-MEG (the first buyer, VAT not creditable); Magnolia credits its VAT.
@@ -294,8 +305,11 @@ describe('scoreDecisions', () => {
   it('never realises a month off the quote it was recorded on: a month whose settle or spot FX was not observed inside it is skipped (retried) until both are, then scored off them', () => {
     const dec = recordDecision(body({ targetMonth: '2026-12' }), 'desk', { asOf: AS_OF })
     expect(dec.benchmarks.ratablePhpT).not.toBeNull()
-    // The stores hold only the 2026-11-06 bar and spot: the latest observation on or before 2026-12-31 is the record-time quote.
-    expect(scoreDecisions('2027-01-05')).toEqual({ scored: 0, skipped: [{ id: dec.id, reason: `realised cost at 2026-12-31: no ZC settle observed inside 2026-12 (latest 2026-11-06) — ${SETTLES_FIX}` }] })
+    // The stores hold only the 2026-11-06 bar and spot: the latest observation on or before 2026-12-31 is the record-time quote (the resolver's priceAsOf).
+    expect(scoreDecisions('2027-01-05')).toEqual({
+      scored: 0,
+      skipped: [{ id: dec.id, reason: `realised cost at 2026-12-31: no price observed inside 2026-12 — latest ZC ZCH27 settle 455.25 ¢/bu (yahoo, nearest later listed month after ZCZ26, 2026-11-06) — ${SETTLES_FIX}` }],
+    })
     expect(getDecision(dec.id)!.outcome).toBeNull()
     expect(decisionBacktest({ asOf: '2027-01-05' })).toMatchObject({ n: 1, scored: 0, pBeatRatable: null, provenance: { note: expect.stringContaining('1 past months not yet priced (retried on the next mark)') } })
     bar('ZCH27', 500, '2026-12-30')
@@ -319,7 +333,10 @@ describe('scoreDecisions', () => {
     const sugar = recordDecision(body({ commodity: 'sugar', targetMonth: '2026-12', entityId: 'smb', tonnes: 2_000 }), 'desk', { asOf: AS_OF })
     expect(sugar.benchmarks.futuresCurvePhpT).toBeCloseTo(landed('sugar', 'PH', '2026-12', 'forward', AS_OF, 'smb').effectiveCostPhpT, 6)
     expect(sources(sugar).reference).toMatchObject({ priceAsOf: '2026-11-02', fxKind: 'forward' })
-    expect(scoreDecisions('2027-01-05')).toEqual({ scored: 0, skipped: [{ id: sugar.id, reason: 'realised cost at 2026-12-31: no SRA millsite point (PH_SUGAR_MILLSITE_COMPOSITE) observed inside 2026-12 (latest 2026-11-02) — run npm run proc:data' }] })
+    expect(scoreDecisions('2027-01-05')).toEqual({
+      scored: 0,
+      skipped: [{ id: sugar.id, reason: 'realised cost at 2026-12-31: no price observed inside 2026-12 — latest millsite 51981.6 PHP/t (PH sugar millsite composite (PH_SUGAR_MILLSITE_COMPOSITE, PHP/t), 2026-11-02) — run npm run proc:data' }],
+    })
     macro('PH_SUGAR_MILLSITE_COMPOSITE', 52_500, '2026-12-14', 'sra')
     expect(scoreDecisions('2027-01-05')).toEqual({ scored: 0, skipped: [{ id: sugar.id, reason: `realised cost at 2026-12-31: no USD/PHP spot observed inside 2026-12 (latest 2026-11-06) — ${FX_FIX}` }] })
     yahoo('PHP=X', 66, '2026-12-30')

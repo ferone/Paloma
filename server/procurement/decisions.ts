@@ -22,21 +22,22 @@
 //   null — never 0, never a legs-only figure — with the fix named in signals.benchmarkSources.notes;
 //   that reserved key carries every price and FX source.
 // - Refusals, all before any write: a target month before the as-of month, an as-of that is not a
-//   calendar date (the hub's isoDateSchema is a bare regex and the as-of becomes part of the id),
-//   a business unit that does not buy the line, and an override whose parent carries the other
-//   tag (an override and its parent are one record set; the repo refuses to clear a demo set a
-//   live row points into).
+//   calendar date (the hub's isoDateSchema; the as-of becomes part of the id), a business unit
+//   that does not buy the line, and an override whose parent carries the other tag (an override
+//   and its parent are one record set; the repo refuses to clear a demo set a live row points
+//   into). The budget lock is the newest row set on or before the as-of (repo budgetFor), never
+//   one set after it.
 // - Scoring. The realised cost is the reference route's landed cost at the LAST day of the target
-//   month with the spot USD/PHP of that day, written only when the price observation (the settle a
-//   futures line prices off, the domestic point of a PH line) and the spot FX were BOTH observed
-//   inside the target month: a store that stopped at the record date would otherwise realise the
-//   recommendation off the quote it was recorded on and score a beat on a self-quote. A
-//   contract-priced line (malt) has no price observation (the contract is the price) and a
-//   contract's locked FX rate is not a quote, so only a spot leg is gated. vs* = realised −
-//   benchmark, adverse-positive, null when the benchmark was null. A month that cannot be priced,
-//   or whose observations are not yet inside it, is skipped with the reason and retried on the
-//   next run; an outcome is written once (the repo's `scored` filter) and is not audited: it is
-//   derived, reproducible from the stored prices by its method id, and the recommendation it
+//   month with the spot USD/PHP of that day, written only when the price observation (the
+//   resolver's priceAsOf: the settle a futures line prices off, the domestic point of a PH line)
+//   and the spot FX were BOTH observed inside the target month: a store that stopped at the record
+//   date would otherwise realise the recommendation off the quote it was recorded on and score a
+//   beat on a self-quote. A contract-priced line (malt) has no price observation (the contract is
+//   the price) and a contract's locked FX rate is not a quote, so only a spot leg is gated. vs* =
+//   realised − benchmark, adverse-positive, null when the benchmark was null. A month that cannot
+//   be priced, or whose observations are not yet inside it, is skipped with the reason and retried
+//   on the next run; an outcome is written once (the repo's `scored` filter) and is not audited:
+//   it is derived, reproducible from the stored prices by its method id, and the recommendation it
 //   scores is already on the chain.
 // - Backtest. pBeatRatable is the share of scored decisions with vsRatable < 0; the 95 % interval
 //   is the shared moving-block bootstrap of the mean vsRatable (blockLen 3, 1,000 draws, seed 7),
@@ -50,6 +51,7 @@ import {
   PROC_COMMODITIES,
   commoditySchema,
   isoDateSchema,
+  monthEnd,
   monthOf,
   monthRange,
   monthsAhead,
@@ -59,15 +61,13 @@ import {
   type Decision,
   type DecisionBacktest,
   type FxQuote,
-  type LandedCostResult,
   type ProcCommodityId,
   type decisionInputSchema,
 } from '../../shared/procurement.js'
 import { landedCost } from '../../shared/procurement/landedCost.js'
 import { blockBootstrapCi } from '../../shared/procurement/metrics.js'
 import { FX_FIX, type FxKind } from './fx.js'
-import { BUDGET_ORIGINS, resolveLandedInput } from './landedCost.js'
-import { deliverySettle, macroLatest, rootOf } from './prices.js'
+import { BUDGET_ORIGINS, DATA_FIX, SETTLES_FIX, complete, resolveLandedInput } from './landedCost.js'
 import { ProcNotFoundError, auditProc, budgetFor, currentPolicy, ensureProcurement, getDecision, insertDecision, listDecisions, listEntities, upsertDecisionOutcome, withTransaction, type ProcTag } from './repo.js'
 
 export { getDecision, listDecisions } from './repo.js'
@@ -157,58 +157,7 @@ const label = (c: ProcCommodityId): string => PROC_COMMODITIES[c].label
 const mean = (xs: readonly number[]): number => xs.reduce((s, x) => s + x, 0) / xs.length
 const diff = (realised: number, benchmark: number | null): number | null => (benchmark == null ? null : realised - benchmark)
 
-/** The hub's isoDateSchema is a bare regex: an as-of must also be a calendar date (it becomes part of the id and of the stored row). */
-const calendarDateSchema = isoDateSchema.refine(
-  (d) => {
-    const t = Date.parse(`${d}T00:00:00Z`)
-    return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === d
-  },
-  { message: 'date must be a calendar date' },
-)
-
-/** Last day of a month, ISO ('2027-02' → '2027-02-28'). */
-function monthEnd(month: string): string {
-  const [y, m] = month.split('-').map(Number)
-  return `${month}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`
-}
-
-/** The price chain is complete (landedCost.ts keeps this rule private): the figure is a landed cost, not a legs-only one. */
-const complete = (res: LandedCostResult): boolean => (res.route === 'domestic' ? !res.missing.includes('domestic') : res.cifUsdT != null)
-
-/** The domestic price series the resolver reads for a PH-origin line (landedCost.ts keeps the ids private; mirrored for the observation-date gate). */
-const DOMESTIC_SERIES: Partial<Record<ProcCommodityId, { id: string; what: string }>> = {
-  corn: { id: 'PH_CORN_FARMGATE_YELLOW', what: 'PSA farmgate point' },
-  sugar: { id: 'PH_SUGAR_MILLSITE_COMPOSITE', what: 'SRA millsite point' },
-}
-const SETTLES_FIX = 'run npm run data:yahoo or the CommodityFutures import first'
-const DATA_FIX = 'run npm run proc:data'
-
-/** When and what the price itself was observed as, with the fix when it is too old. */
-interface PriceObservation {
-  asOf: string
-  what: string
-  fix: string
-}
-
-/**
- * The price observation behind a month, mirroring the resolver's read: the settle a futures line
- * prices off (its covering contract or the nearest later one, the same point deliverySettle gives
- * the resolver), the domestic point of a PH line; null for a contract-priced line (the contract is
- * the price, not an observation) or when nothing is stored (the resolution is then incomplete).
- */
-function priceObservedAt(commodity: ProcCommodityId, origin: string, month: string, asOf: string): PriceObservation | null {
-  if (origin === 'PH') {
-    const series = DOMESTIC_SERIES[commodity]
-    const p = series ? macroLatest(series.id, asOf) : null
-    return series && p ? { asOf: p.date, what: `${series.what} (${series.id})`, fix: DATA_FIX } : null
-  }
-  if (PROC_COMMODITIES[commodity].priceBasis !== 'futures') return null
-  const root = rootOf(commodity)
-  const s = root ? deliverySettle(root, month, asOf) : null
-  return root && s ? { asOf: s.asOf, what: `${root} settle`, fix: SETTLES_FIX } : null
-}
-
-type PricedMonth = { ok: true; source: PricedMonthSource; observation: PriceObservation | null; gapNotes: string[] } | { ok: false; month: string; note: string }
+type PricedMonth = { ok: true; source: PricedMonthSource; gapNotes: string[] } | { ok: false; month: string; note: string }
 
 /** The reference route's landed cost of a month, or why it cannot be priced (the resolver's gaps with their fixes, or the stored row that made the formula throw). */
 function priceMonth(commodity: ProcCommodityId, origin: string, month: string, fxKind: FxKind, asOf: string, entityId: BusinessUnitId | undefined): PricedMonth {
@@ -220,21 +169,20 @@ function priceMonth(commodity: ProcCommodityId, origin: string, month: string, f
       const gaps = [...new Set([...r.missing, ...(res?.missing ?? [])])]
       return { ok: false, month, note: `${origin} ${month}: missing ${gaps.join(', ')}${gapNotes.length ? ` — ${gapNotes.join(' · ')}` : ''}` }
     }
-    const observation = priceObservedAt(commodity, origin, month, asOf)
     const source: PricedMonthSource = {
       month,
       phpT: res.effectiveCostPhpT,
       usdT: res.ddpMillUsdT,
       usdPhp: res.fx.usdPhp,
       priceSource: r.priceSource,
-      priceAsOf: observation?.asOf ?? null,
+      priceAsOf: r.priceAsOf,
       fxSource: res.fx.source,
       fxKind: res.fx.kind,
       fxAsOf: res.fx.asOf,
       asOf: r.asOf,
       missing: res.missing,
     }
-    return { ok: true, source, observation, gapNotes }
+    return { ok: true, source, gapNotes }
   } catch (err) {
     return { ok: false, month, note: `${origin} ${month}: not priced: ${err instanceof Error ? err.message : String(err)}` }
   }
@@ -255,7 +203,7 @@ function defaultBuyer(commodity: ProcCommodityId): BusinessUnit | null {
 
 const vatBasis = (e: BusinessUnit): string => `${e.short}, import VAT ${e.vatCreditable ? 'creditable and removed from the COGS view' : 'not creditable and a cost'}`
 
-interface PreRegistered {
+export interface PreRegistered {
   benchmarks: Decision['benchmarks']
   reference: PricedMonthSource | null
   sources: BenchmarkSources
@@ -264,8 +212,8 @@ interface PreRegistered {
 /** The three benchmarks at the as-of, each null with the fix named when its inputs are missing. */
 function preRegister(commodity: ProcCommodityId, origin: string | null, asOf: string, targetMonth: string, entity: BusinessUnit | null): PreRegistered {
   const notes: string[] = []
-  const budget = budgetFor(commodity, targetMonth)
-  if (!budget) notes.push(`budgetLockPhpT not set: no budget row for ${label(commodity)} ${targetMonth} — POST /api/procurement/budgets/from-strip or PUT /api/procurement/budgets`)
+  const budget = budgetFor(commodity, targetMonth, asOf)
+  if (!budget) notes.push(`budgetLockPhpT not set: no budget row for ${label(commodity)} ${targetMonth} set on or before ${asOf} — POST /api/procurement/budgets/from-strip or PUT /api/procurement/budgets`)
   const builtAt = budget && entity ? defaultBuyer(commodity) : null
   if (builtAt && entity && builtAt.vatCreditable !== entity.vatCreditable) {
     notes.push(`budgetLockPhpT is on another VAT basis: budgets are built at the line's default buyer (${vatBasis(builtAt)}) while the benchmarks and the realised cost are priced at ${vatBasis(entity)} — vsBudgetPhpT carries that VAT difference wherever the line is VAT-able`)
@@ -298,6 +246,19 @@ function preRegister(commodity: ProcCommodityId, origin: string | null, asOf: st
   return { benchmarks: { ratablePhpT: failed.length ? null : mean(ok.map((p) => p.source.phpT)), budgetLockPhpT, futuresCurvePhpT: reference?.phpT ?? null }, reference, sources }
 }
 
+/**
+ * What recordDecision would pre-register for a body at the as-of — the three benchmarks, the
+ * reference cost and the sources with the fix named for every gap — without writing anything: a
+ * caller that must not log a recommendation no benchmark can ever score (the demo seed) asks
+ * first. A unit that does not buy the line is a DecisionInputError, a malformed as-of a ZodError.
+ */
+export function preRegisteredBenchmarks(body: Pick<DecisionBody, 'commodity' | 'entityId' | 'targetMonth'>, asOf: string): PreRegistered {
+  const date = isoDateSchema.parse(asOf)
+  ensureProcurement()
+  const entity = body.entityId == null ? null : buyerOf(body.commodity, body.entityId)
+  return preRegister(body.commodity, BUDGET_ORIGINS[body.commodity], date, body.targetMonth, entity)
+}
+
 /** `DEC-<asOf>-<commodity>-<seq>`: the next sequence under the day's prefix (ids sort; the tag is not part of it, the id is the primary key). */
 function nextId(asOf: string, commodity: ProcCommodityId): string {
   const prefix = `DEC-${asOf}-${commodity}-`
@@ -325,15 +286,14 @@ function parentOf(overrideOf: string | null, tag: ProcTag): Decision | null {
  * malformed or impossible as-of (ZodError) and an unknown overrideOf (ProcNotFoundError).
  */
 export function recordDecision(body: DecisionBody, actor: Actor, opts: RecordDecisionOptions = {}): Decision {
-  const asOf = calendarDateSchema.parse(opts.asOf ?? today())
+  const asOf = isoDateSchema.parse(opts.asOf ?? today())
   const asOfMonth = monthOf(asOf)
   if (body.targetMonth < asOfMonth) throw new DecisionInputError(`target month ${body.targetMonth} is before the as-of month ${asOfMonth}: a benchmark cannot be pre-registered for a month already past`)
   ensureProcurement()
   const tag = opts.tag ?? 'live'
   parentOf(body.overrideOf, tag)
-  const entity = body.entityId == null ? null : buyerOf(body.commodity, body.entityId)
   const origin = BUDGET_ORIGINS[body.commodity]
-  const pre = preRegister(body.commodity, origin, asOf, body.targetMonth, entity)
+  const pre = preRegisteredBenchmarks(body, asOf)
   const policyVersion = currentPolicy().version
   const at = opts.at ?? nowIso()
   return withTransaction(() => {
@@ -390,12 +350,15 @@ function outcomeNote(p: PricedMonthSource, b: Decision['benchmarks'], end: strin
   return parts.join(' · ')
 }
 
-/** Why the realised cost cannot be written yet: the price observation or the spot FX is older than the target month (a contract price and a locked rate are not observations). */
-function staleObservation(p: Extract<PricedMonth, { ok: true }>, month: string): string | null {
+/**
+ * Why the realised cost cannot be written yet: the price observation (the resolver's priceAsOf; a
+ * contract price has none) or the spot FX is older than the target month (a locked rate is not a
+ * quote). The fix names what refreshes the route's price: the domestic points of a PH route, the
+ * settles of an import.
+ */
+function staleObservation(s: PricedMonthSource, origin: string, month: string): string | null {
   const start = `${month}-01`
-  const o = p.observation
-  if (o && o.asOf < start) return `no ${o.what} observed inside ${month} (latest ${o.asOf}) — ${o.fix}`
-  const s = p.source
+  if (s.priceAsOf != null && s.priceAsOf < start) return `no price observed inside ${month} — latest ${s.priceSource} — ${origin === 'PH' ? DATA_FIX : SETTLES_FIX}`
   if (s.fxKind !== 'locked' && (s.fxAsOf == null || s.fxAsOf < start)) return `no USD/PHP spot observed inside ${month} (${s.fxAsOf == null ? 'undated quote' : `latest ${s.fxAsOf}`}) — ${FX_FIX}`
   return null
 }
@@ -408,7 +371,7 @@ function scoreOne(dec: Decision, asOf: string, asOfMonth: string): string | null
   const end = monthEnd(dec.targetMonth)
   const p = priceMonth(dec.commodity, origin, dec.targetMonth, 'spot', end, dec.entityId ?? undefined)
   if (!p.ok) return `realised cost at ${end}: ${p.note}`
-  const stale = staleObservation(p, dec.targetMonth)
+  const stale = staleObservation(p.source, origin, dec.targetMonth)
   if (stale) return `realised cost at ${end}: ${stale}`
   const b = dec.benchmarks
   const realised = p.source.phpT
@@ -437,7 +400,7 @@ function scoreOne(dec: Decision, asOf: string, asOfMonth: string): string | null
  * scored decision is never touched. A malformed or impossible as-of is a ZodError.
  */
 export function scoreDecisions(asOf: string = today()): ScoreResult {
-  const d = calendarDateSchema.parse(asOf)
+  const d = isoDateSchema.parse(asOf)
   ensureProcurement()
   const asOfMonth = monthOf(d)
   const skipped: ScoreResult['skipped'] = []
@@ -490,9 +453,9 @@ function backtestNote(rows: Decision[], scored: number, withRatable: number, asO
  */
 export function decisionBacktest(q: BacktestQuery = {}): DecisionBacktest {
   const commodity = q.commodity == null || q.commodity === 'all' ? 'all' : commoditySchema.parse(q.commodity)
-  const from = q.from == null ? undefined : calendarDateSchema.parse(q.from)
-  const to = q.to == null ? undefined : calendarDateSchema.parse(q.to)
-  const asOf = calendarDateSchema.parse(q.asOf ?? today())
+  const from = q.from == null ? undefined : isoDateSchema.parse(q.from)
+  const to = q.to == null ? undefined : isoDateSchema.parse(q.to)
+  const asOf = isoDateSchema.parse(q.asOf ?? today())
   const rows = listDecisions({ commodity: commodity === 'all' ? undefined : commodity, from, to, tag: q.tag })
   const outcomes = rows.flatMap((d) => (d.outcome ? [{ year: d.targetMonth.slice(0, 4), scoredAt: d.outcome.scoredAt, o: d.outcome }] : []))
   const ratable = outcomes.flatMap((x) => (x.o.vsRatablePhpT == null ? [] : [{ year: x.year, v: x.o.vsRatablePhpT }]))

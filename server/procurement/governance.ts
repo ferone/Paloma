@@ -38,7 +38,6 @@ import { z } from 'zod'
 import {
   DEFAULT_PERSONA,
   HEDGE_ROOT_SPECS,
-  MONTH_RE,
   PERSONAS,
   PERSONA_LABEL,
   PROC_ACTIONS,
@@ -49,10 +48,12 @@ import {
   checkTransition,
   commoditySchema,
   doaLimitPhp,
+  isFxHedge,
   isPersona,
   isoDateSchema,
   ladderForSubject,
   lotTonnes,
+  monthEnd,
   monthsAhead,
   requiredTier,
   usdEquivalent,
@@ -134,13 +135,15 @@ export class GovernanceError extends Error {
   }
 }
 
-/** The FX tick every peso figure is converted at; its source label travels into the evidence. */
+/** The FX tick every peso figure is converted at (fx.ts governanceFx: the budget rate with the AUD cross on the same USD leg); its source labels travel into the evidence. */
 export interface GovernanceFx {
   /** Pesos per US dollar; null = no rate stored (a USD-priced subject then cannot be sized: 422). */
   usdPhp: number | null
   /** Pesos per Australian dollar for AUD-priced contracts (the FX resolver's cross); null = unknown. */
   audPhp?: number | null
   source?: string | null
+  /** The AUD leg's own label (both legs of the cross named); the USD label stands in when absent. */
+  audSource?: string | null
   /** The tick's own date (a label); the business as-of travels separately. */
   asOf?: string | null
 }
@@ -189,18 +192,15 @@ export interface PolicyBreach {
   unjudged: string[]
 }
 
-/** The hub's ISO-date shape with a real month: the pure ladder throws on anything else, here it is a ZodError → 400 (the hub regex alone accepts '2026-13-01'). */
-const dateSchema = isoDateSchema.refine((d) => MONTH_RE.test(d.slice(0, 7)), { message: 'date must be YYYY-MM-DD with a month 01–12' })
-
-/** What the evidence of a budget, supplier award or policy exception must carry to size and route it (ZodError → 400). */
+/** What the evidence of a budget, supplier award or policy exception must carry to size and route it (ZodError → 400; the window's dates are calendar dates, the hub's isoDateSchema). */
 export const evidenceSizingSchema = z
   .object({
     commodity: commoditySchema,
     notionalPhp: z.number().min(0).optional(),
     notionalUsd: z.number().min(0).optional(),
     volumeT: z.number().min(0).nullable().optional(),
-    windowStart: dateSchema.nullable().optional(),
-    windowEnd: dateSchema.nullable().optional(),
+    windowStart: isoDateSchema.nullable().optional(),
+    windowEnd: isoDateSchema.nullable().optional(),
   })
   .refine((e) => e.notionalPhp != null || e.notionalUsd != null, { message: 'evidence.notionalPhp or evidence.notionalUsd is required' })
   .refine((e) => e.windowStart == null || e.windowEnd == null || e.windowStart <= e.windowEnd, { message: 'evidence.windowStart must not be after evidence.windowEnd' })
@@ -223,8 +223,8 @@ const SUBJECT_MOVE: Partial<Record<ProcAction, { from: SubjectStatus[]; to: Subj
 
 const today = (): string => new Date().toISOString().slice(0, 10)
 const dateOf = (s: string): string => s.slice(0, 10)
-/** The business as-of of a governed read or write: the date part of what was passed, validated (ZodError). */
-const businessDate = (s: string): string => dateSchema.parse(dateOf(s))
+/** The business as-of of a governed read or write: the date part of what was passed, validated as a calendar date (ZodError). */
+const businessDate = (s: string): string => isoDateSchema.parse(dateOf(s))
 const notFound = (kind: string, id: string): GovernanceError => new GovernanceError(404, 'not_found', `${kind} ${id} not found`)
 const noPrice = (message: string): GovernanceError => new GovernanceError(422, 'no_reference_price', message)
 const capitalize = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1)
@@ -293,7 +293,7 @@ function usdPhpOf(fx: GovernanceFx): number {
   throw noPrice('no USD/PHP rate to size the peso notional: run npm run data:yahoo (PHP=X) or seed the FX strip')
 }
 
-const tickLabel = (pair: string, rate: number, fx: GovernanceFx): string => `${pair} ${rate} (${fx.source ?? 'source not stated'}${fx.asOf ? ` ${dateOf(fx.asOf)}` : ''})`
+const tickLabel = (pair: string, rate: number, fx: GovernanceFx, source: string | null | undefined = fx.source): string => `${pair} ${rate} (${source ?? 'source not stated'}${fx.asOf ? ` ${dateOf(fx.asOf)}` : ''})`
 
 /** Pesos and the USD equivalent of an amount in a currency: PHP as is, a locked contract rate first, else the FX tick (AUD through its cross). */
 function toPesos(amount: number, currency: Currency, locked: number | null, fx: GovernanceFx): { php: number; usd: number | null; fxSource: string | null } {
@@ -306,7 +306,7 @@ function toPesos(amount: number, currency: Currency, locked: number | null, fx: 
   if (!hasRate(fx.audPhp)) throw noPrice('no AUD/PHP cross to size an AUD-priced contract: pass fx.audPhp (AUDPHP=X, run npm run data:yahoo) or lock the FX rate on the contract')
   const php = amount * fx.audPhp
   const usdLabel = hasRate(fx.usdPhp) ? `; ${tickLabel('USD/PHP', fx.usdPhp, fx)}` : ''
-  return { php, usd: usdEquivalent(php, fx.usdPhp), fxSource: `${tickLabel('AUD/PHP', fx.audPhp, fx)}${usdLabel}` }
+  return { php, usd: usdEquivalent(php, fx.usdPhp), fxSource: `${tickLabel('AUD/PHP', fx.audPhp, fx, fx.audSource ?? fx.source)}${usdLabel}` }
 }
 
 interface PricePoint {
@@ -360,16 +360,8 @@ function contractNotional(c: Contract, fx: GovernanceFx, asOf: string): Notional
   return { notionalPhp: php, notionalUsd: usd, volumeT: c.quantityT, commodity: c.commodity, ladder: 'physical', windowStart: c.shipmentStart, windowEnd: c.shipmentEnd, priceSource: unit.source, fxSource }
 }
 
-function monthEnd(month: string): string {
-  const [y, m] = month.split('-').map(Number)
-  return `${month}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`
-}
-
 /** The delivery months a hedge protects with a positive share, sorted: its window AND the months the breach check judges. */
 const protectedMonths = (h: Hedge): string[] => [...new Set(h.linkedMonths.filter((l) => l.share > 0).map((l) => l.month))].sort()
-
-/** FX legs (forwards, NDFs, options on a USD notional) carry no tonnes. */
-const isFxLeg = (h: Hedge): boolean => HEDGE_ROOT_SPECS[h.root].kind === 'fx' || h.instrument.startsWith('fx_')
 
 /** A hedge's notional: the underlying (lots × pointValue × price) for commodity legs, the USD notional for FX legs; tonnes from lotTonnes; the window spans the protected months. */
 function hedgeNotional(h: Hedge, fx: GovernanceFx): Notional {
@@ -378,7 +370,7 @@ function hedgeNotional(h: Hedge, fx: GovernanceFx): Notional {
   const window = { windowStart: months.length ? `${months[0]}-01` : null, windowEnd: months.length ? monthEnd(months[months.length - 1]) : null }
   const rate = usdPhpOf(fx)
   const fxSource = tickLabel('USD/PHP', rate, fx)
-  if (isFxLeg(h)) {
+  if (isFxHedge(h)) {
     if (!hasRate(h.notionalUsd)) throw noPrice(`FX hedge ${h.id} carries no notionalUsd`)
     return { notionalPhp: h.notionalUsd * rate, notionalUsd: h.notionalUsd, volumeT: null, commodity: h.commodity, ladder: 'derivative', ...window, priceSource: `FX leg notional ${dollars(h.notionalUsd)}`, fxSource }
   }
@@ -540,7 +532,7 @@ export function policyBreach(ref: SubjectRef, policy: ProcPolicyVersion, asOf: s
     return { breach: true, reasons: [`policy_exception: ${subject.id}${rule} asks to deviate from policy`], unjudged: [] }
   }
   if (subject.type !== 'contract' && subject.type !== 'hedge') return { breach: false, reasons: [], unjudged: [] }
-  const judged: Judgement = subject.type === 'hedge' && isFxLeg(subject.row) ? { reasons: fxDocReasons(subject.row, policy.policy), unjudged: [] } : coverageReasons(subject, policy, date)
+  const judged: Judgement = subject.type === 'hedge' && isFxHedge(subject.row) ? { reasons: fxDocReasons(subject.row, policy.policy), unjudged: [] } : coverageReasons(subject, policy, date)
   return { breach: judged.reasons.length > 0, ...judged }
 }
 

@@ -17,9 +17,9 @@
 //   whole landed reference moves with the price (conservative, said in the group totals). Today's
 //   fronts are the marks per root, the FX is the one resolver's spot, the factors estimateFactors'.
 // - The budget is Σ budget PHP/t × P50 over the 13 cells of the 12-month horizon from the rows known
-//   at the as-of (coverage.ts budgetsAsOf, no leakage into a past-dated mark) and only when every
-//   requirement month has one: a partial budget against a full cost would inflate the budget-at-risk,
-//   so it is null with the gaps counted instead.
+//   at the as-of (repo budgetFor with the as-of, no leakage into a past-dated mark) and only when
+//   every requirement month has one: a partial budget against a full cost would inflate the
+//   budget-at-risk, so it is null with the gaps counted instead.
 // - Without a USD/PHP rate the engine cannot run: the line marks are still written (risk null), the
 //   group row is skipped and the summary names the fix. A line with nothing priced stores risk null,
 //   never the engine's zeros.
@@ -32,25 +32,25 @@
 //   the 13 horizon months of each line with a requirement, accepted because the response carries no
 //   reference to reuse and a cell's openUsdExposure cannot be divided back (its multiplier can be 0).
 //   The figures agree by construction; the cost is a few stored reads per month.
-// - The as-of must be a calendar date (alerts.ts calendarDateSchema): the hub's shape-only regex
-//   let '2026-02-30' through to the marks before the scorer refused it.
+// - The as-of must be a calendar date (the hub's isoDateSchema): a day overflow ('2026-02-30')
+//   would otherwise reach the marks before the scorer refused it.
 // - Tag: the book's (alerts.ts bookTag — DEMO when the book is entirely DEMO), or params.tag. Marks
 //   are upserted whole, so a re-run under another tag re-tags them; an open ALERT keeps the tag of
-//   its first raise until its condition clears or the demo is cleared (alerts.ts). job_run_id is
-//   stored null: JobContext carries no run id (jobs/registry.ts).
+//   its first raise until its condition clears or the demo is cleared (alerts.ts). job_run_id is the
+//   registry's run id (JobContext.runId); null for a direct call.
 // - The registered wrapper is async so a bad params body rejects into the registry's .catch and the
 //   run closes as failed; a synchronous throw would leave the job 'running' until restart.
 import { z } from 'zod'
 import { registerJob, type JobContext } from '../jobs/registry.js'
 import { isModuleEnabled } from '../lib/modules.js'
-import { tagSchema, type Contract, type CoverageCell, type CoverageResponse, type ExposureView, type FxQuote, type Hedge, type HedgeRoot, type ProcCommodityId, type ProcPolicy } from '../../shared/procurement.js'
-import { bookTag, calendarDateSchema, formatPhp, recomputeAlerts } from './alerts.js'
-import { budgetsAsOf, coverageFor, referenceUsdTFor } from './coverage.js'
+import { isFxHedge, isoDateSchema, tagSchema, type Contract, type CoverageCell, type CoverageResponse, type ExposureView, type FxQuote, type Hedge, type HedgeRoot, type ProcCommodityId, type ProcPolicy } from '../../shared/procurement.js'
+import { bookTag, formatPhp, recomputeAlerts } from './alerts.js'
+import { coverageFor, referenceUsdTFor } from './coverage.js'
 import { scoreDecisions } from './decisions.js'
-import { exposureView, isFxLeg } from './exposure.js'
+import { exposureView } from './exposure.js'
 import { FX_FIX, audPhp, fxRate } from './fx.js'
 import { BUDGET_ORIGINS } from './landedCost.js'
-import { currentPolicy, ensureProcurement, listContracts, listHedges, upsertGroupMark, upsertMark, withTransaction, type MarkRow } from './repo.js'
+import { budgetFor, currentPolicy, ensureProcurement, listContracts, listHedges, upsertGroupMark, upsertMark, withTransaction, type MarkRow } from './repo.js'
 import { MAX_PATHS, MIN_PATHS, estimateFactors, simulateCost, type CfarSimulation, type FactorEstimate, type RiskLine, type RiskMonth } from './risk.js'
 
 export const JOB_MARK = 'procurement.mark'
@@ -67,7 +67,7 @@ const EXCHANGE_INSTRUMENTS = new Set<Hedge['instrument']>(['futures', 'option_ca
 
 export const markParamsSchema = z.object({
   /** The mark date, a calendar date (UTC today when omitted). */
-  asOf: calendarDateSchema.optional(),
+  asOf: isoDateSchema.optional(),
   /** Simulation paths (the engine's default when omitted; a test or a quick manual run passes fewer). */
   paths: z.number().int().min(MIN_PATHS).max(MAX_PATHS).optional(),
   /** Tag of the rows written (the book's when omitted). */
@@ -76,7 +76,7 @@ export const markParamsSchema = z.object({
 export type MarkParams = z.input<typeof markParamsSchema>
 
 const today = (): string => new Date().toISOString().slice(0, 10)
-const noop: JobContext = { progress() {}, log() {} }
+const noop: JobContext = { progress() {}, log() {}, runId: null }
 
 // ---------------------------------------------------------------------------
 // The group simulation's inputs
@@ -140,14 +140,13 @@ function groupInputs(coverage: CoverageResponse, exposure: ExposureView, asOf: s
     const origin = BUDGET_ORIGINS[line]
     const basis = (origin && policy.defaultBasis[line]?.[origin]?.usdT) || 0
     const contracts = new Map(listContracts({ commodity: line }).map((c) => [c.id, c]))
-    const budgets = budgetsAsOf(line, asOf)
     const months: RiskMonth[] = cells.map((c) => {
       const ref = reference[c.month] ?? null
       out.requirementT += c.r50
       out.openUsd += c.openUsdExposure ?? 0
       if (c.r50 > 0 && c.openUsdExposure == null) out.openUsdUnpriced++
       if (c.r50 > 0) {
-        const b = budgets.get(c.month)
+        const b = budgetFor(line, c.month, asOf)
         if (b) budgetPhp += b.budgetPhpT * c.r50
         else out.budgetMissing++
       }
@@ -175,7 +174,13 @@ interface GroupResult {
   inputs: GroupInputs
 }
 
-function simulateGroup(coverage: CoverageResponse, exposure: ExposureView, asOf: string, policy: ProcPolicy, paths: number | undefined): GroupResult {
+/**
+ * The group simulation the mark writes and GET /api/procurement/risk reruns on fresh ladders: the
+ * engine's inputs from the ladders and the exposure (header), the one FX resolver's spot, today's
+ * factors; `risk` is null without a USD/PHP rate (the note names the fix) and `risk.empty` is true
+ * when nothing priced falls inside the horizon. `seed` defaults to the engine's; nothing is written.
+ */
+export function simulateGroup(coverage: CoverageResponse, exposure: ExposureView, asOf: string, policy: ProcPolicy, paths: number | undefined, seed?: number): GroupResult {
   const inputs = groupInputs(coverage, exposure, asOf, policy)
   const fx = fxRate(asOf)
   if (!fx) return { risk: null, note: `no USD/PHP rate stored on or before ${asOf} — ${FX_FIX}`, fx: null, inputs }
@@ -188,6 +193,7 @@ function simulateGroup(coverage: CoverageResponse, exposure: ExposureView, asOf:
     fx: { usdPhp: fx.usdPhp, audPhp: audPhp(asOf)?.toPhp ?? null },
     budgetPhp: inputs.budgetPhp,
     paths,
+    seed,
     factors: estimateFactors(asOf),
   })
   return { risk, note: risk.empty ? `nothing to simulate: no priced open or covered tonnes inside the ${RISK_HORIZON_MONTHS}-month horizon` : null, fx, inputs }
@@ -203,7 +209,7 @@ function lineTotal(exposure: ExposureView, expected: ReadonlySet<ProcCommodityId
 
 /** The group row's totals (header): the lines expected to carry a hedge MTM are those with counted commodity legs, a margin stress those with counted exchange-traded legs. */
 function groupTotals(g: GroupResult, exposure: ExposureView): GroupTotals {
-  const legs = listHedges({ status: ['approved', 'open'] }).filter((h) => !isFxLeg(h))
+  const legs = listHedges({ status: ['approved', 'open'] }).filter((h) => !isFxHedge(h))
   const mtm = lineTotal(exposure, new Set(legs.map((h) => h.commodity)), (l) => l.hedgeMtmUsd)
   const margin = lineTotal(exposure, new Set(legs.filter((h) => EXCHANGE_INSTRUMENTS.has(h.instrument)).map((h) => h.commodity)), (l) => l.marginStressUsd)
   return {
@@ -260,8 +266,8 @@ export async function runMark(ctx: JobContext = noop, params: MarkParams = {}): 
   if (group.note) ctx.log(`group mark: ${group.note}`)
   ctx.progress(0.7, 'writing the marks')
   withTransaction(() => {
-    coverage.ladders.forEach((ladder, i) => upsertMark({ asOf, commodity: ladder.commodity, prices: exposure.prices[i], coverage: ladder, exposure: exposure.byCommodity[i], risk: riskSlice(group.risk, ladder.commodity), jobRunId: null, tag }))
-    if (group.risk) upsertGroupMark({ asOf, risk: group.risk, totals: groupTotals(group, exposure), jobRunId: null, tag })
+    coverage.ladders.forEach((ladder, i) => upsertMark({ asOf, commodity: ladder.commodity, prices: exposure.prices[i], coverage: ladder, exposure: exposure.byCommodity[i], risk: riskSlice(group.risk, ladder.commodity), jobRunId: ctx.runId, tag }))
+    if (group.risk) upsertGroupMark({ asOf, risk: group.risk, totals: groupTotals(group, exposure), jobRunId: ctx.runId, tag })
   })
   ctx.progress(0.8, 'scoring the due decisions')
   const scored = scoreDecisions(asOf)

@@ -24,6 +24,7 @@ const args = Object.fromEntries(
 const ctx: JobContext = {
   progress: (f, m) => m && console.log(`[${Math.round(f * 100)}%] ${m}`),
   log: (m) => console.log(m),
+  runId: null,
 }
 
 function request() {

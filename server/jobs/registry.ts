@@ -9,6 +9,8 @@ export interface JobContext {
   /** Report progress 0..1 and an optional status line. */
   progress(fraction: number, message?: string): void
   log(message: string): void
+  /** The job_runs id of this run (startJob); null for a caller that builds a context by hand (a CLI, a test, a direct call). */
+  runId: number | null
 }
 
 export type JobFn = (ctx: JobContext, params?: unknown) => Promise<string | void>
@@ -53,6 +55,7 @@ export function runJob(name: string, params?: unknown): JobStatus {
   const record = startJob(name)
   const logs: string[] = []
   const ctx: JobContext = {
+    runId: record.id,
     progress(fraction, message) {
       status.progress = Math.max(0, Math.min(1, fraction))
       if (message) status.message = message

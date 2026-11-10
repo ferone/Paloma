@@ -4,12 +4,12 @@
 // version and a reference landed USD/t per month) and calls shared/procurement/coverage.ts; no
 // layer is re-implemented here. Decisions a reader must know:
 // - The reference USD/t that sizes a month's open FX exposure is the budget row of the month known
-//   at the as-of date (set on or before it; newest fiscal year, highest version — a budget set after
-//   a backtest's or a past-dated mark's as-of is unseen), else the landed cost at the line's
-//   BUDGET_ORIGINS route off the strip at the spot rate (modeled, and only when its price chain is
-//   complete: a legs-only waterfall is never a reference), else null — the cell's openUsdExposure is
-//   then null, never 0. Corn's domestic default origin (PH farmgate, a peso figure) is deliberately
-//   not the USD reference.
+//   at the as-of date (repo budgetFor with the as-of: set on or before it; newest fiscal year,
+//   highest version — a budget set after a backtest's or a past-dated mark's as-of is unseen), else
+//   the landed cost at the line's BUDGET_ORIGINS route off the strip at the spot rate (modeled, and
+//   only when its price chain is complete — landedCost.ts's own rule: a legs-only waterfall is never
+//   a reference), else null — the cell's openUsdExposure is then null, never 0. Corn's domestic
+//   default origin (PH farmgate, a peso figure) is deliberately not the USD reference.
 // - A strip-priced line (a listed future, an import origin) reads its strip once per ladder and
 //   resolves the landed legs only for the months the strip settles: a month without a settle is
 //   unpriced by construction, and the resolver's note for the first unpriced month stands for all
@@ -33,14 +33,12 @@ import {
   commoditiesForAsset,
   monthOf,
   monthRange,
-  type BudgetRow,
   type BusinessUnitId,
   type CoverageLadder,
   type CoverageResponse,
   type CoverageStatus,
   type Fixation,
   type Hedge,
-  type LandedCostResult,
   type PoolCoverage,
   type ProcCommodityId,
   type ProcPolicyVersion,
@@ -49,9 +47,9 @@ import { coverageLadder, poolCoverage } from '../../shared/procurement/coverage.
 import { landedCost } from '../../shared/procurement/landedCost.js'
 import type { AssetId } from '../../shared/universe.js'
 import { dateOf } from './fx.js'
-import { BUDGET_ORIGINS, resolveLandedInput } from './landedCost.js'
+import { BUDGET_ORIGINS, complete, resolveLandedInput } from './landedCost.js'
 import { rootOf, strip } from './prices.js'
-import { currentPolicy, ensureProcurement, listBudgets, listContracts, listFixations, listHedges, listInventory } from './repo.js'
+import { budgetFor, currentPolicy, ensureProcurement, listContracts, listFixations, listHedges, listInventory } from './repo.js'
 import { resolveRequirements } from './requirements.js'
 
 /** Poultry / swine share of the feed-energy pool (modeled constant until the client supplies the species split). */
@@ -91,30 +89,6 @@ function clampHorizon(h: number | undefined): number {
 }
 
 // ---------------------------------------------------------------------------
-// Budgets as of a date
-// ---------------------------------------------------------------------------
-
-/**
- * The budget row of each month of a line known at `asOf` (set on or before that date, compared on
- * the date part; the newest fiscal year, then the highest version, per month). A budget set after
- * a backtest's or a past-dated mark's as-of is unseen (the leakage rule the stock counts follow).
- */
-export function budgetsAsOf(commodity: ProcCommodityId, asOf: string): Map<string, BudgetRow> {
-  const out = new Map<string, BudgetRow>()
-  for (const b of listBudgets({ commodity })) {
-    if (b.setAt.slice(0, 10) > asOf) continue
-    const cur = out.get(b.month)
-    if (!cur || b.fiscalYear > cur.fiscalYear || (b.fiscalYear === cur.fiscalYear && b.version > cur.version)) out.set(b.month, b)
-  }
-  return out
-}
-
-/** repo.budgetFor at a date: the budget row of a month set on or before `asOf` (newest fiscal year, highest version); null when none. */
-export function budgetAsOf(commodity: ProcCommodityId, month: string, asOf: string): BudgetRow | null {
-  return budgetsAsOf(commodity, asOf).get(month.slice(0, 7)) ?? null
-}
-
-// ---------------------------------------------------------------------------
 // Reference USD/t per month (budget → landed strip → null)
 // ---------------------------------------------------------------------------
 
@@ -132,11 +106,6 @@ export interface ReferencePrices {
 }
 
 type LandedReference = { usdT: number | null; source: string | null; note: string | null }
-
-/** The price chain of a waterfall is complete: a landed cost, not a legs-only figure (the landed-cost service's own rule). */
-function complete(r: LandedCostResult): boolean {
-  return r.route === 'domestic' ? !r.missing.includes('domestic') : r.cifUsdT != null
-}
 
 /** The landed cost of a month at an origin off today's strip; null with the gaps when the chain is incomplete. */
 function landedReference(commodity: ProcCommodityId, origin: string, month: string, asOf: string): LandedReference {
@@ -159,19 +128,19 @@ function stripPricedMonths(commodity: ProcCommodityId, origin: string, months: r
 }
 
 /**
- * The reference landed USD/t of each month: the budget row of the month known at `asOf` (newest
- * fiscal year, highest version), else the landed cost at the line's BUDGET_ORIGINS route off the
- * strip as of `asOf` (spot FX; only a complete price chain counts), else null. A line without a
- * budget origin (ethanol) is unpriced with the reason; a month the strip cannot price is unpriced
- * without a resolver call once the first gap's note is known.
+ * The reference landed USD/t of each month: the budget row of the month known at `asOf` (repo
+ * budgetFor: set on or before it, newest fiscal year, highest version), else the landed cost at
+ * the line's BUDGET_ORIGINS route off the strip as of `asOf` (spot FX; only a complete price chain
+ * counts), else null. A line without a budget origin (ethanol) is unpriced with the reason; a
+ * month the strip cannot price is unpriced without a resolver call once the first gap's note is
+ * known.
  */
 export function referenceUsdTFor(commodity: ProcCommodityId, months: readonly string[], asOf: string): ReferencePrices {
   const out: ReferencePrices = { byMonth: {}, budgetMonths: [], landedMonths: [], unpricedMonths: [], landedSource: null, note: null }
   const origin = BUDGET_ORIGINS[commodity]
-  const budgets = budgetsAsOf(commodity, asOf)
   const priced = origin ? stripPricedMonths(commodity, origin, months, asOf) : null
   for (const month of months) {
-    const budget = budgets.get(month)
+    const budget = budgetFor(commodity, month, asOf)
     if (budget) {
       out.byMonth[month] = budget.budgetUsdT
       out.budgetMonths.push(month)

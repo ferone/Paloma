@@ -13,15 +13,15 @@
 //   contract other than the month's own as 'nearest:<symbol>'. The FX leg's front is fx.ts's.
 import { getDb } from '../db/client.js'
 import { HEDGE_ROOT_SPECS, MONTH_RE, PROC_COMMODITIES, isHedgeRoot, monthOf, monthRange, type HedgeRoot, type PriceSnapshot, type ProcCommodityId } from '../../shared/procurement.js'
-import { UNIVERSE, futuresProduct, type AssetId } from '../../shared/universe.js'
+import { MONTH_CODES, UNIVERSE, type AssetId } from '../../shared/universe.js'
 import { canonicalSymbol } from '../marketdata/contracts.js'
 import { dateOf, fxRate, fxSnapshot } from './fx.js'
-import { latestSnapshot } from './repo.js'
+import { latestSnapshot, newestSnapshotDate } from './repo.js'
 
-/** KC HRW wheat (KE) trades the CBOT wheat cycle Mar/May/Jul/Sep/Dec; the hub's HEDGE_ROOT_SPECS carries no months. */
-export const KE_ACTIVE_MONTHS: readonly number[] = [3, 5, 7, 9, 12]
 /** Yahoo files KE months under .CBT; yahooContractSymbol() cannot say so because KE is not a universe product. */
 const KE_YAHOO_SUFFIX = '.CBT'
+/** SQLite GLOB of a root's canonical contract symbols ('ZCH27': root, month code, two-digit year), never its continuous fronts. */
+const contractGlob = (root: HedgeRoot): string => `${root}[${MONTH_CODES.join('')}][0-9][0-9]`
 /** Label of a cash-only asset's front (the IMF monthly series the macro refresh mirrors into prices_daily, source 'fred'). */
 const CASH_SERIES_LABEL = 'monthly cash series (IMF via FRED PBARLUSDM)'
 /** How far past a delivery month's covering contract a later listed settle is looked for. */
@@ -75,10 +75,10 @@ function splitMonth(month: string): { year: number; m: number } {
   return { year, m }
 }
 
-/** Active contract months of a hedge root (the universe product's cycle; KE's declared here). */
+/** Active contract months of a commodity hedge root (the hub's HEDGE_ROOT_SPECS); throws for the FX leg. */
 export function activeMonthsOf(root: HedgeRoot): readonly number[] {
   commodityRoot(root)
-  return futuresProduct(root)?.activeMonths ?? KE_ACTIVE_MONTHS
+  return HEDGE_ROOT_SPECS[root].activeMonths
 }
 
 /** Canonical contract symbol of a root's month ('ZCH27'). */
@@ -179,6 +179,24 @@ export function keStrip(months: readonly string[], asOf: string): PriceSnapshot[
   return strip('KE', months, asOf)
 }
 
+/**
+ * The newest date on or before `asOf` on which any contract month of a commodity root was
+ * observed, across the three sources settleFor reads (contract_bars, the KE Yahoo listed-month
+ * rows, the dated snapshots) and never a continuous front; null when nothing is stored. Throws for
+ * the FX leg.
+ */
+export function newestObservationDate(root: HedgeRoot, asOf: string): string | null {
+  commodityRoot(root)
+  const d = dateOf(asOf)
+  const glob = contractGlob(root)
+  const dates: (string | null)[] = [
+    (getDb().prepare(`SELECT MAX(date) AS date FROM contract_bars WHERE symbol GLOB ? AND date <= ? AND close > 0`).get(glob, d) as { date: string | null }).date,
+    newestSnapshotDate(glob, d),
+  ]
+  if (root === 'KE') dates.push((getDb().prepare(`SELECT MAX(date) AS date FROM prices_daily WHERE symbol GLOB ? AND source = 'yahoo' AND date <= ? AND close > 0`).get(`${glob}${KE_YAHOO_SUFFIX}`, d) as { date: string | null }).date)
+  return dates.reduce<string | null>((newest, x) => (x != null && (newest == null || x > newest) ? x : newest), null)
+}
+
 export interface HrwSrwBasis {
   cPerBu: number
   usdT: number
@@ -208,11 +226,6 @@ export function freightProxy(seriesId: string, asOf: string): FreightProxy | nul
   return p ? { value: p.value, asOf: p.date, source: p.source } : null
 }
 
-/** The hub's PriceSnapshot plus the caveat the page shows beside it (the hub has no slot for it). */
-export interface PriceSnapshotWithNote extends PriceSnapshot {
-  note: string | null
-}
-
 /** The hedge root a line is priced off: the first future of its asset, null for a cash-only asset. */
 export function rootOf(commodity: ProcCommodityId): HedgeRoot | null {
   const root = UNIVERSE[PROC_COMMODITIES[commodity].asset].futures[0]?.root
@@ -228,10 +241,11 @@ function cashFront(asset: AssetId, asOf: string): PriceSnapshot['front'] {
 /**
  * The prices a line is marked and priced with on `asOf`: the strip over the as-of month plus
  * `horizonMonths` (the coverage ladder's inclusive horizon, 25 months by default), the front and
- * the FX block. A line with no listed future (malt) carries the monthly cash front and no months;
- * the sugar lines carry the SB world-reference caveat; ethanol is the explicit empty state.
+ * the FX block and the caveat (`note`) the page shows beside them. A line with no listed future
+ * (malt) carries the monthly cash front and no months; the sugar lines carry the SB world-reference
+ * caveat; ethanol is the explicit empty state.
  */
-export function priceSnapshot(commodity: ProcCommodityId, asOf: string, horizonMonths = 24): PriceSnapshotWithNote {
+export function priceSnapshot(commodity: ProcCommodityId, asOf: string, horizonMonths = 24): PriceSnapshot {
   const spec = PROC_COMMODITIES[commodity]
   const d = dateOf(asOf)
   const fx = fxSnapshot(d)

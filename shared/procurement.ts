@@ -229,6 +229,13 @@ export function isMonth(x: unknown): x is string {
   return typeof x === 'string' && MONTH_RE.test(x)
 }
 
+/** True for a real calendar date in ISO shape: ISO_DATE_RE alone lets '2026-13-01' and '2026-02-30' through. */
+export function isCalendarDate(d: string): boolean {
+  if (!ISO_DATE_RE.test(d)) return false
+  const t = Date.parse(`${d}T00:00:00Z`)
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === d
+}
+
 /** The month of an ISO date ('2026-11-08' → '2026-11'). */
 export function monthOf(isoDate: string): string {
   return isoDate.slice(0, 7)
@@ -247,6 +254,12 @@ export function addMonths(month: string, n: number): string {
   const yy = Math.floor(t / 12)
   const mm = (t % 12) + 1
   return `${yy}-${String(mm).padStart(2, '0')}`
+}
+
+/** Last calendar day of a month as an ISO date ('2027-02' → '2027-02-28'). */
+export function monthEnd(month: string): string {
+  const [y, m] = month.slice(0, 7).split('-').map(Number)
+  return `${month.slice(0, 7)}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`
 }
 
 /** Months from `from` (inclusive) for `count` months. */
@@ -272,6 +285,8 @@ export interface HedgeRootSpec {
   contractSize: number
   /** Dollars per 1.00 move in the quoted unit (universe `pointValue`); 1 for the FX leg (per USD notional). */
   pointValue: number
+  /** Listed contract months (1–12) of a commodity root (the universe product's cycle; KE declares its own); empty for the FX leg, whose forwards have no listed cycle. */
+  activeMonths: number[]
   unitLabel: string
   yahoo: string | null
   note: string | null
@@ -280,16 +295,16 @@ export interface HedgeRootSpec {
 const universeRoot = (root: 'ZC' | 'ZW' | 'ZM' | 'SB', label: string, note: string | null): HedgeRootSpec => {
   const f = futuresProduct(root)!
   const asset = assetOfRoot(root)!
-  return { root, label, kind: 'commodity', asset, contractSize: f.contractSize, pointValue: f.pointValue, unitLabel: UNIVERSE[asset].unitLabel, yahoo: f.yahoo, note }
+  return { root, label, kind: 'commodity', asset, contractSize: f.contractSize, pointValue: f.pointValue, activeMonths: [...f.activeMonths], unitLabel: UNIVERSE[asset].unitLabel, yahoo: f.yahoo, note }
 }
 
 export const HEDGE_ROOT_SPECS: Record<HedgeRoot, HedgeRootSpec> = {
   ZC: universeRoot('ZC', 'CBOT Corn', null),
   ZW: universeRoot('ZW', 'CBOT SRW Wheat', null),
-  KE: { root: 'KE', label: 'KC HRW Wheat', kind: 'commodity', asset: 'wheat', contractSize: 5000, pointValue: 50, unitLabel: '¢/bu', yahoo: 'KE=F', note: 'History-only symbol in the universe; sized like ZW (5,000 bu)' },
+  KE: { root: 'KE', label: 'KC HRW Wheat', kind: 'commodity', asset: 'wheat', contractSize: 5000, pointValue: 50, activeMonths: [3, 5, 7, 9, 12], unitLabel: '¢/bu', yahoo: 'KE=F', note: 'History-only symbol in the universe; sized like ZW (5,000 bu)' },
   ZM: universeRoot('ZM', 'CBOT Soybean Meal', null),
   SB: universeRoot('SB', 'ICE Sugar No. 11', 'World reference only for SRA-regulated sugar'),
-  USDPHP: { root: 'USDPHP', label: 'USD/PHP', kind: 'fx', asset: null, contractSize: 1, pointValue: 1, unitLabel: '₱/$', yahoo: 'PHP=X', note: 'FX leg: notional in USD; executed through group treasury' },
+  USDPHP: { root: 'USDPHP', label: 'USD/PHP', kind: 'fx', asset: null, contractSize: 1, pointValue: 1, activeMonths: [], unitLabel: '₱/$', yahoo: 'PHP=X', note: 'FX leg: notional in USD; executed through group treasury' },
 }
 
 export function isHedgeRoot(x: unknown): x is HedgeRoot {
@@ -986,7 +1001,7 @@ export interface Contract {
   futuresRoot: HedgeRoot | null
   futuresMonth: string | null
   indexRef: string | null
-  /** FX rate locked for the contract (USD/PHP); null = open FX exposure. */
+  /** PHP per unit of the contract currency when the FX leg is locked (as the migration and governance read it); null = open FX exposure. */
   fxRateLocked: number | null
   quotaBucket: QuotaBucket
   status: ContractStatus
@@ -1052,6 +1067,11 @@ export interface Hedge {
   ndfNoPreterminate: boolean
   notes: string | null
   tag: 'live' | 'DEMO'
+}
+
+/** An FX leg (a forward, NDF or option on a USD notional): it carries no tonnes and never goes through lotTonnes. */
+export function isFxHedge(h: Pick<Hedge, 'instrument' | 'root'>): boolean {
+  return h.instrument.startsWith('fx_') || h.root === 'USDPHP'
 }
 
 export interface Supplier {
@@ -1353,9 +1373,17 @@ export interface CfarResult {
 export const DECISION_ACTIONS = ['buy_physical', 'fix_price', 'hedge_futures', 'buy_call', 'collar', 'wait', 'reduce'] as const
 export type DecisionAction = (typeof DECISION_ACTIONS)[number]
 
+/**
+ * The scored outcome of a decision. PHP/t figures (realisedPhpT and every vs*) are the COGS view
+ * (effectiveCostPhpT: VAT removed when the unit can credit it); the USD/t figure (realisedUsdT) is
+ * the DDP-mill cash view (ddpMillUsdT, VAT included), so the pair does not tie through the FX.
+ * vs* = realised − benchmark, adverse-positive, null when the benchmark was never set.
+ */
 export interface DecisionOutcome {
   decisionId: string
+  /** Realised landed cost, COGS view (effectiveCostPhpT). */
   realisedPhpT: number
+  /** Realised landed cost, DDP-mill cash view (ddpMillUsdT). */
   realisedUsdT: number
   vsRatablePhpT: number | null
   vsBudgetPhpT: number | null
@@ -1365,7 +1393,12 @@ export interface DecisionOutcome {
   note: string | null
 }
 
-/** A frozen recommendation or override with its pre-registered benchmarks (append-only). */
+/**
+ * A frozen recommendation or override with its pre-registered benchmarks (append-only). PHP/t
+ * figures (referencePhpT, the benchmarks) are the COGS view (effectiveCostPhpT, the view
+ * budgetPhpT carries); USD/t figures (referenceUsdT) are the DDP-mill cash view (ddpMillUsdT, as
+ * budgetUsdT).
+ */
 export interface Decision {
   id: string
   asOf: string
@@ -1377,8 +1410,11 @@ export interface Decision {
   tonnes: number
   rationale: string
   signals: Record<string, unknown>
+  /** Reference landed cost of the target month at the as-of, DDP-mill cash view. */
   referenceUsdT: number | null
+  /** Reference landed cost of the target month at the as-of, COGS view. */
   referencePhpT: number | null
+  /** Pre-registered at record time, COGS view: ratable mean over the window, the budget lock, the curve. */
   benchmarks: { ratablePhpT: number | null; budgetLockPhpT: number | null; futuresCurvePhpT: number | null }
   forecastRunId: number | null
   policyVersion: number | null
@@ -1567,7 +1603,8 @@ export const personaSchema = z.enum(PERSONAS)
 export const commoditySchema = z.enum(PROC_COMMODITY_IDS)
 export const businessUnitSchema = z.enum(BUSINESS_UNIT_IDS)
 export const monthSchema = z.string().regex(MONTH_RE, 'month must be YYYY-MM')
-export const isoDateSchema = z.string().regex(ISO_DATE_RE, 'date must be YYYY-MM-DD')
+/** An ISO date that is also a real calendar date ('2026-13-01' and '2026-02-30' are refused). */
+export const isoDateSchema = z.string().regex(ISO_DATE_RE, 'date must be YYYY-MM-DD').refine(isCalendarDate, { message: 'date must be a calendar date' })
 export const hedgeRootSchema = z.enum(HEDGE_ROOTS)
 export const tagSchema = z.enum(['live', 'DEMO'])
 
@@ -1947,6 +1984,8 @@ export interface PriceSnapshot {
   months: { month: string; settle: number | null; source: string | null; asOf: string | null }[]
   front: { price: number; asOf: string; source: string } | null
   fx: { usdPhp: number | null; audPhp: number | null; asOf: string | null; source: string }
+  /** The caveat shown beside the prices (a proxy root, a cash-only series, no reference price); null when there is none. */
+  note: string | null
 }
 
 export interface ExposureView {

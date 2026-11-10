@@ -22,12 +22,12 @@ export function registerMacroJobs(): void {
     const results: string[] = []
     const errors: string[] = []
     try {
-      results.push(await refreshFred({ progress: (f, m) => ctx.progress(f * 0.7, m), log: ctx.log }))
+      results.push(await refreshFred({ progress: (f, m) => ctx.progress(f * 0.7, m), log: ctx.log, runId: ctx.runId }))
     } catch (err) {
       errors.push(err instanceof Error ? err.message : String(err))
     }
     try {
-      results.push(await refreshCot({ progress: (f, m) => ctx.progress(0.7 + f * 0.3, m), log: ctx.log }))
+      results.push(await refreshCot({ progress: (f, m) => ctx.progress(0.7 + f * 0.3, m), log: ctx.log, runId: ctx.runId }))
     } catch (err) {
       errors.push(err instanceof Error ? err.message : String(err))
     }

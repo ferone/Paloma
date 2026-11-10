@@ -248,7 +248,7 @@ const cfar: CfarResult = {
 const mark = (asOf: string, usdPhp: number): MarkInput => ({
   asOf,
   commodity: 'corn',
-  prices: { root: 'ZC', months: [{ month: '2027-03', settle: 455.25, source: 'yahoo', asOf }], front: null, fx: { usdPhp, audPhp: null, asOf, source: 'test' } },
+  prices: { root: 'ZC', months: [{ month: '2027-03', settle: 455.25, source: 'yahoo', asOf }], front: null, fx: { usdPhp, audPhp: null, asOf, source: 'test' }, note: null },
   coverage: { commodity: 'corn', asOf, policyVersion: 1, cells: [], summary: { next3mPriceProtectedPct: null, next12mPriceProtectedPct: null, next12mVolumeSecuredPct: null, derivativeSharePct: null, daysOfCover: null, breaches: 0 } },
   exposure: { commodity: 'corn', openTonnesByMonth: [], hedgeMtmUsd: null, hedgeMtmPhp: null, contractMtmUsd: null, realisedYtdUsd: null, ppvVsBudgetPhp: null, ppvSplit: null, marginStressUsd: null },
   risk: { commodity: 'corn', expectedPhp: 1, cfar95Php: 2, openTonnes: 3 },
@@ -434,6 +434,11 @@ describe('procurement repo: book', () => {
     expect(addFixation({ contractId: 'C1', fixedAt: '2026-10-10', tonnes: 1_750, futuresPrice: 450, note: null }).id).toBe('3')
     expect(() => addFixation({ contractId: 'nope', fixedAt: '2026-10-10', tonnes: 1, futuresPrice: 450, note: null })).toThrow(ProcNotFoundError)
     expect(listFixations()).toHaveLength(3)
+    upsertContract(contract('C2', { deliveryMonth: '2027-02' }))
+    addFixation({ contractId: 'C2', fixedAt: '2026-10-11', tonnes: 5_000, futuresPrice: 452, note: null })
+    expect(listFixations(['C1', 'C2']).map((f) => f.contractId)).toEqual(['C1', 'C1', 'C1', 'C2'])
+    expect(listFixations(['C2', 'nope']).map((f) => f.contractId)).toEqual(['C2'])
+    expect(listFixations([])).toEqual([])
   })
 
   it('hedges round-trip their JSON and booleans and audit a close', () => {
@@ -644,12 +649,15 @@ describe('procurement repo: governance rows, decisions, alerts', () => {
     expect(() => upsertDecisionOutcome({ ...outcome, decisionId: 'nope' })).toThrow(ProcNotFoundError)
   })
 
-  it('raiseAlert dedupes while open, allows a new one after resolve, and bulk-resolves the keys not seen', () => {
+  it('raiseAlert refreshes the open row with the same key (id, raisedAt, tag and acknowledgement kept), allows a new one after resolve, and bulk-resolves the keys not seen', () => {
     useFreshDb()
-    const base = { kind: 'coverage_below_min' as const, severity: 'breach' as const, commodity: 'corn' as const, month: '2027-01', dedupeKey: 'corn:2027-01:below', message: 'Corn Jan-2027 below minimum', payload: { pct: 42 } }
+    const base = { kind: 'coverage_below_min' as const, severity: 'breach' as const, commodity: 'corn' as const, month: '2027-01', dedupeKey: 'corn:2027-01:below', message: 'Corn Jan-2027 below minimum', payload: { pct: 42 }, raisedAt: '2026-11-10T00:00:00Z', tag: 'DEMO' as const }
     const a1 = raiseAlert(base)
-    const a2 = raiseAlert({ ...base, message: 'changed', payload: { pct: 40 } })
-    expect(a2).toEqual(a1)
+    expect(acknowledgeAlert(a1.id, 'desk')?.acknowledgedBy).toBe('desk')
+    const a2 = raiseAlert({ ...base, message: 'changed', payload: { pct: 40 }, raisedAt: '2026-11-11T00:00:00Z', tag: 'live' })
+    expect(a2).toEqual({ ...a1, message: 'changed', payload: { pct: 40 }, acknowledgedBy: 'desk', acknowledgedAt: expect.any(String) })
+    expect(a2.raisedAt).toBe('2026-11-10T00:00:00Z')
+    expect(demoCounts().proc_alerts).toBe(1)
     expect(openAlerts()).toHaveLength(1)
     expect(resolveAlert(a1.id, '2026-11-11T00:00:00Z')?.resolvedAt).toBe('2026-11-11T00:00:00Z')
     const a3 = raiseAlert({ ...base, raisedAt: '2026-11-12T00:00:00Z' })
@@ -872,6 +880,13 @@ describe('procurement repo: tag rule, constraint errors, ensure-on-write (fix pa
     upsertBudgets([budget('FY27-v2', 2027, 2, 350)])
     expect(budgetFor('corn', '2027-01')).toMatchObject({ id: 'FY27-v2', version: 2 })
     expect(latestBudgetVersion(2026)).toBe(2)
+    // With an as-of only the rows set on or before it (date part of set_at) are seen, in the same order.
+    upsertBudgets([{ ...budget('FY27-v3', 2027, 3, 360), setAt: '2026-11-20T22:30:00Z' }])
+    expect(budgetFor('corn', '2027-01')).toMatchObject({ id: 'FY27-v3' })
+    expect(budgetFor('corn', '2027-01', '2026-11-20')).toMatchObject({ id: 'FY27-v3' })
+    expect(budgetFor('corn', '2027-01', '2026-11-19')).toMatchObject({ id: 'FY27-v2' })
+    expect(budgetFor('corn', '2027-01', '2026-11-06')).toMatchObject({ id: 'FY27-v2' })
+    expect(budgetFor('corn', '2027-01', '2026-11-05')).toBeNull()
   })
 
   it('upsertRequirements refuses a DEMO row on a live natural key and lets a live row promote a DEMO one', () => {

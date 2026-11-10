@@ -14,13 +14,12 @@
 // priced in PHP carries no USD exposure, like one with a locked FX rate (AUD contracts stay in
 // the USD exposure until the FX resolver converts them). All ids come from ../procurement.ts.
 import {
-  HEDGE_ROOT_SPECS,
   ISO_DATE_RE,
   MONTH_RE,
   PROC_COMMODITIES,
   bandFor,
   bucketFor,
-  isHedgeRoot,
+  isFxHedge,
   lotTonnes,
   monthRange,
   monthsAhead,
@@ -72,11 +71,6 @@ const DAYS_PER_MONTH = 30.4375
 const fin = (x: number | null | undefined): number => (typeof x === 'number' && Number.isFinite(x) ? x : 0)
 
 const pctOf = (x: number, base: number): number | null => (base > 0 ? (100 * x) / base : null)
-
-/** FX legs (forwards, NDFs, options on a USD notional) never go through lotTonnes. */
-function isFxHedge(h: Hedge): boolean {
-  return h.instrument.startsWith('fx_') || (isHedgeRoot(h.root) && HEDGE_ROOT_SPECS[h.root].kind === 'fx')
-}
 
 /**
  * The corridor actually enforced: the P10 hard cap lowers the maximum, and the minimum can

@@ -880,7 +880,7 @@
       "method": "Correlated lognormal Monte Carlo (shared/procurement/rng.ts mulberry32 + Cholesky, 6 factors), the futures curve as the expected path; open tonnes × landed cost per served ladder month vs open tonnes × budget",
       "nPaths": 2000,
       "seed": 20261108,
-      "earningsAtRisk": { "quarterlyMtmSwing95Php": 89776852.7323, "derivativeNotionalUsd": 10571250, "note": "95 % quarterly MTM loss of the non-hedge-accounted derivative book (ZC and ZM futures, the ZW call at its Black-76 delta) from the same paths" },
+      "earningsAtRisk": { "quarterlyMtmSwing95Php": 89776852.7323, "derivativeNotionalUsd": 10571250, "note": "95 % quarterly MTM swing (two-sided) of the non-hedge-accounted derivative book (ZC and ZM futures, the ZW call at its Black-76 delta) from the same paths" },
       "byCommodity": [{ "commodity": "corn", "expectedPhp": 11100905030.3, "cfar95Php": 3260923642.94, "openTonnes": 499049.139282 }, { "commodity": "milling_wheat", "expectedPhp": 189350505.977, "cfar95Php": 15361394.7794, "openTonnes": 7916 }, { "commodity": "feed_wheat", "expectedPhp": 342373735.498, "cfar95Php": 49396129.0507, "openTonnes": 20000 }, { "commodity": "soymeal", "expectedPhp": 233730438.807, "cfar95Php": 12255306.429, "openTonnes": 8233 }, { "commodity": "malt", "expectedPhp": 21870417.0571, "cfar95Php": 207224.057476, "openTonnes": 527 }, { "commodity": "sugar", "expectedPhp": 394880670.059, "cfar95Php": 9404321.98334, "openTonnes": 6250 }, { "commodity": "molasses", "expectedPhp": 255436800, "cfar95Php": 0, "openTonnes": 26608 }]
     },
     "provenance": { "source": "proc_strategy_runs #14 (2026-11-06) over coverage ladder v1 and forecast run #12", "asOf": "2026-11-06", "modeled": true }

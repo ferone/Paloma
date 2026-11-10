@@ -1,13 +1,15 @@
 /// <reference types="node" />
 // Generator of src/features/procurement/__fixtures__/smc-demo.json: the demo payloads the
 // Commodity Procurement pages render until the BFF (server/procurement/views.ts) exists, keyed by
-// API path. Run from the repo root with `npm run proc:fixture`. Only the INPUTS are hand-written
-// here: the requirement model (annual tonnes per line, the business-unit split, the seasonal
-// indices, the scale priors and the research anchors), the demo book (suppliers, stock on hand,
-// contracts with their fixations, hedges, approvals, audit events), the policy (DEFAULT_POLICY as
-// version 1), the 2026-11-06 snapshot prices, the FX tick and forward strip, the regime flags, the
-// forecast skill table and the purchase-price-variance matrix. Everything else is DERIVED by the
-// hub engines so the fixture can never disagree with them:
+// API path. Run from the repo root with `npm run proc:fixture`. The demo INPUTS the seed shares —
+// the requirement model (annual tonnes per line, the business-unit split, the seasonal indices,
+// the scale priors), the demo book (suppliers, stock on hand, contracts with their fixations,
+// hedges) and the 2026-11-06 snapshot prices — come from shared/procurement/demo-book.ts, so the
+// demo database and this fixture never diverge. Hand-written HERE are the page-only inputs: the
+// research anchors, the approvals and audit events as the pages show them, the policy
+// (DEFAULT_POLICY as version 1), the forward strip, the regime flags, the forecast skill table and
+// the purchase-price-variance matrix. Everything else is DERIVED by the hub engines so the fixture
+// can never disagree with them:
 //   - coverageLadder() / poolCoverage() build every served ladder month (the as-of month included);
 //   - landedCost() builds every waterfall leg and origin row; freightUsdT() the freight derivation;
 //   - black76Call() marks the option hedge and prices its delta; lotTonnes() sizes hedge tonnes;
@@ -40,7 +42,6 @@ import {
   PERSONAS,
   PERSONA_LABEL,
   PROC_COMMODITIES,
-  QUOTA_LINES,
   allowedActions,
   businessUnit,
   commoditiesForAsset,
@@ -54,27 +55,21 @@ import {
   type ApprovalLadder,
   type BusinessUnitId,
   type Contract,
-  type ContractStatus,
   type CoverageStatus,
-  type Currency,
   type Derivation,
-  type Fixation,
   type FreightRoute,
   type FxQuote,
   type Hedge,
   type HedgeRoot,
-  type Incoterm,
-  type Inventory,
   type LandedCostInput,
   type Origin,
   type Persona,
   type ProcCommodityId,
   type ProcMeta,
-  type QuotaBucket,
   type ResolvedRequirement,
+  type ScalePrior,
   type SourceConfidence,
   type SourceRef,
-  type Supplier,
   type TariffApplied,
   type WaterfallKey,
   type WaterfallStep,
@@ -84,7 +79,23 @@ import type { Provenance } from '../../shared/api.js'
 import { procSeries } from '../../shared/procurement/series.js'
 import { coverageLadder, poolCoverage } from '../../shared/procurement/coverage.js'
 import { freightUsdT, landedCost, stepsSumCheck } from '../../shared/procurement/landedCost.js'
-import { black76Call, normCdf } from '../../shared/procurement/black76.js'
+import { black76Call } from '../../shared/procurement/black76.js'
+import {
+  DEMO_AS_OF,
+  DEMO_CONTRACTS,
+  DEMO_FIXATIONS,
+  DEMO_FX,
+  DEMO_HEDGES,
+  DEMO_INVENTORY,
+  DEMO_OPTION,
+  DEMO_OPTION_DELTA,
+  DEMO_PLAN,
+  DEMO_REQUIREMENT_MODELS,
+  DEMO_SETTLES,
+  DEMO_SUPPLIERS,
+  contractCode,
+  type DemoSupplier,
+} from '../../shared/procurement/demo-book.js'
 import { choleskyShrunk, correlatedNormals, mulberry32, quantile } from '../../shared/procurement/rng.js'
 import { HORIZON_BUCKET_IDS, validationStatus, type FvaStep, type HorizonBucket, type LeaderboardRow, type ValidationStatus } from '../../shared/procurement/forecast.js'
 import { SIGNAL_WEIGHTS, type EvidenceChip, type SignalKey, type StrategyBacktestResult } from '../../shared/procurement/strategy.js'
@@ -127,12 +138,12 @@ const OUT = fileURLToPath(new URL('../../src/features/procurement/__fixtures__/s
 const SIZE_BUDGET_BYTES = 150 * 1024
 
 // ── Constants ────────────────────────────────────────────────────────────────
-const ASOF = '2026-11-06'
+const ASOF = DEMO_AS_OF
 const ASOF_MONTH = '2026-11'
-const SPOT = 63.143
+const SPOT = DEMO_FX.usdPhp
 const BUDGET_FX = 63.65
 const FWD12 = 64.111
-const AUDUSD = 0.655
+const AUDUSD = DEMO_FX.audUsd
 const PERSONA: Persona = 'desk'
 const STAMP = { persona: PERSONA, authenticated: false as const }
 const DEMO = { db: 'data/demo.db', seeded: true }
@@ -162,18 +173,16 @@ const coef = (id: string) => DEFAULT_COEFFICIENTS.find((c) => c.id === id)!
 const calMonth = (m: string) => Number(m.slice(5, 7))
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const shortMonth = (m: string) => `${MONTH_SHORT[calMonth(m) - 1]}-${m.slice(0, 4)}`
-const MONTH_CODES = ['F', 'G', 'H', 'J', 'K', 'M', 'N', 'Q', 'U', 'V', 'X', 'Z']
-const contractCode = (root: HedgeRoot, month: string) => `${root}${MONTH_CODES[calMonth(month) - 1]}${month.slice(2, 4)}`
 const fail = (msg: string): never => {
   throw new Error(msg)
 }
 
-// ── Snapshot prices (2026-11-06 settles) ─────────────────────────────────────
-const ZC_SETTLES: Record<string, number> = { '2026-12': 434.25, '2027-03': 441.5, '2027-05': 450, '2027-07': 457.75, '2027-09': 454.5, '2027-12': 462 }
+// ── Snapshot prices (2026-11-06 settles, shared with the seed) ──────────────
+const ZC_SETTLES: Record<string, number> = DEMO_SETTLES.ZC ?? fail('the demo book has no ZC strip')
 /** ZWH27 settle, ¢/bu: the underlying of the milling-wheat call. */
-const ZW_H27 = 552
+const ZW_H27 = DEMO_SETTLES.ZW?.['2027-03'] ?? fail('the demo book has no ZWH27 settle')
 /** ZMN27 settle, $/st: the mark of the soybean-meal futures. */
-const ZM_N27 = 300
+const ZM_N27 = DEMO_SETTLES.ZM?.['2027-07'] ?? fail('the demo book has no ZMN27 settle')
 /** Linear interpolation between the listed months, flat outside them. */
 function interpQuote(quotes: Record<string, number>, month: string): number {
   const keys = Object.keys(quotes)
@@ -197,41 +206,16 @@ const FWD_MEAN = r3(sum(FWD_STRIP) / 12)
 if (FWD_MEAN !== BUDGET_FX) fail(`forward strip mean ${FWD_MEAN} ≠ ${BUDGET_FX}`)
 const FX_SPOT: FxQuote = { currency: 'USD', toPhp: SPOT, usdPhp: SPOT, kind: 'spot', asOf: ASOF, source: 'BSP weighted average' }
 
-// ── Requirement model (inputs) ───────────────────────────────────────────────
-const ANNUAL: Record<ProcCommodityId, number | null> = { corn: 1_080_000, milling_wheat: 620_000, feed_wheat: 400_000, soymeal: 590_000, malt: 100_000, sugar: 60_000, molasses: 310_000, ethanol: null }
-const SEASON: Partial<Record<ProcCommodityId, number[]>> = {
-  corn: coef('feed_season').profile!,
-  feed_wheat: coef('feed_season').profile!,
-  soymeal: coef('feed_season').profile!,
-  milling_wheat: coef('flour_season').profile!,
-  malt: coef('malt_season').profile!,
-  sugar: coef('sugar_season').profile!,
-  molasses: coef('sugar_season').profile!,
-}
-const SCALE_PRIOR: Partial<Record<ProcCommodityId, { low: number; high: number; note: string }>> = {
-  corn: { low: 760_000, high: 1_490_000, note: 'Feed 2.1–3.3 Mt × corn share 36–45 %' },
-  milling_wheat: { low: 520_000, high: 700_000, note: 'BOI flour base ÷ extraction 0.72–0.76 × growth 1.0–1.3' },
-  feed_wheat: { low: 300_000, high: 480_000, note: 'Feed 2.1–3.3 Mt × feed-wheat share 8–22 % (pool swing)' },
-  soymeal: { low: 500_000, high: 690_000, note: 'Feed 2.1–3.3 Mt × SBM inclusion 19–25 %' },
-  malt: { low: 85_000, high: 113_000, note: 'Beer 14.5–17.2 mhL × 5.0–6.5 kg/hL; WITS national malt imports 103.9–112.9 kt' },
-  sugar: { low: 48_000, high: 75_000, note: 'Brewery, processed meats and spirits sweetener volumes' },
-  molasses: { low: 250_000, high: 380_000, note: 'Ginebra absolute alcohol × own-distilled share ÷ 240–260 L/t' },
-}
-const BU_SHARE: Record<ProcCommodityId, { bu: BusinessUnitId; share: number }[]> = {
-  corn: [
-    { bu: 'bmeg', share: 0.75 },
-    { bu: 'magnolia', share: 0.25 },
-  ],
-  feed_wheat: [{ bu: 'bmeg', share: 1 }],
-  soymeal: [{ bu: 'bmeg', share: 1 }],
-  milling_wheat: [{ bu: 'smmi', share: 1 }],
-  malt: [{ bu: 'smb', share: 1 }],
-  sugar: [{ bu: 'smb', share: 1 }],
-  molasses: [{ bu: 'gsmi', share: 1 }],
-  ethanol: [],
-}
+// ── Requirement model (inputs shared with the seed) ─────────────────────────
+const modelOf = (line: ProcCommodityId) => DEMO_REQUIREMENT_MODELS.find((m) => m.commodity === line) ?? null
+/** The lines in the demo book's order, ethanol (no model) last: the order the overview totals are summed in. */
+const MODEL_LINES: ProcCommodityId[] = [...DEMO_REQUIREMENT_MODELS.map((m) => m.commodity), 'ethanol']
+const ANNUAL = Object.fromEntries(MODEL_LINES.map((l) => [l, modelOf(l)?.annualT ?? null])) as Record<ProcCommodityId, number | null>
+const SEASON: Partial<Record<ProcCommodityId, number[]>> = Object.fromEntries(DEMO_REQUIREMENT_MODELS.map((m) => [m.commodity, coef(m.seasonCoefficientId).profile!]))
+const SCALE_PRIOR: Partial<Record<ProcCommodityId, ScalePrior>> = Object.fromEntries(DEMO_REQUIREMENT_MODELS.map((m) => [m.commodity, m.scalePrior]))
+const BU_SHARE = Object.fromEntries(MODEL_LINES.map((l) => [l, modelOf(l)?.shares ?? []])) as Record<ProcCommodityId, { bu: BusinessUnitId; share: number }[]>
 /** Client plan rows: the B-MEG group feed-mill turnaround, low case 25 % of P50 (every corn business unit, so the cell resolves to `plan`). */
-const PLAN_MONTH = '2027-07'
+const PLAN_MONTH = DEMO_PLAN.month
 
 function requirementCells(line: ProcCommodityId, months: string[]): RequirementCell[] {
   const annual = ANNUAL[line] ?? fail(`${line} has no requirement model`)
@@ -242,8 +226,8 @@ function requirementCells(line: ProcCommodityId, months: string[]): RequirementC
     for (const { bu, share } of BU_SHARE[line]) {
       const p50 = r0((annual / 12) * idx[calMonth(m) - 1] * share)
       const band = requirementBand(p50, h)
-      const plan = line === 'corn' && m === PLAN_MONTH
-      cells.push({ line, bu, month: m, p10: plan ? r0(0.25 * p50) : r0(band.p10), p50, p90: r0(band.p90), source: plan ? 'plan' : 'modeled', state: plan ? 'client' : 'modeled', derivationId: plan ? null : `req_${line}_12m` })
+      const plan = line === DEMO_PLAN.commodity && m === PLAN_MONTH
+      cells.push({ line, bu, month: m, p10: plan ? r0(DEMO_PLAN.p10Share * p50) : r0(band.p10), p50, p90: r0(band.p90), source: plan ? 'plan' : 'modeled', state: plan ? 'client' : 'modeled', derivationId: plan ? null : `req_${line}_12m` })
     }
   }
   return cells
@@ -252,146 +236,17 @@ const CELLS: Partial<Record<ProcCommodityId, RequirementCell[]>> = Object.fromEn
 const resolvedRows = (line: ProcCommodityId): ResolvedRequirement[] =>
   CELLS[line]!.map((c) => ({ commodity: line, entityId: c.bu, month: c.month, p10: c.p10, p50: c.p50, p90: c.p90, sourceUsed: c.source, lineIds: [`req_${line}_${c.bu}_${c.month}`] }))
 
-// ── Book inputs: suppliers, stock on hand, contracts (+ fixations), hedges ──
-const SUPPLIER_INPUTS: (Supplier & { volumeShare12m: number; otif: number })[] = [
-  { id: 'S-01', name: 'Gulf Grain Trading (US)', kind: 'trader', country: 'US', origins: ['US'], commodities: ['corn', 'milling_wheat', 'soymeal'], accredited: true, notes: null, sourceNote: 'DEMO seed (fictional)', tag: 'DEMO', volumeShare12m: 0.41, otif: 0.94 },
-  { id: 'S-02', name: 'Paranaguá Export SA (BR)', kind: 'trader', country: 'BR', origins: ['BR'], commodities: ['corn'], accredited: true, notes: null, sourceNote: 'DEMO seed (fictional)', tag: 'DEMO', volumeShare12m: 0.12, otif: 0.9 },
-  { id: 'S-03', name: 'Río Paraná Cereales (AR)', kind: 'trader', country: 'AR', origins: ['AR'], commodities: ['corn', 'soymeal'], accredited: true, notes: null, sourceNote: 'DEMO seed (fictional)', tag: 'DEMO', volumeShare12m: 0.2, otif: 0.88 },
-  { id: 'S-04', name: 'Southern Cross Grains (AU)', kind: 'trader', country: 'AU', origins: ['AU'], commodities: ['milling_wheat', 'feed_wheat'], accredited: true, notes: null, sourceNote: 'DEMO seed (fictional)', tag: 'DEMO', volumeShare12m: 0.13, otif: 0.96 },
-  { id: 'S-05', name: 'Isabela Corn Cooperative (PH)', kind: 'domestic', country: 'PH', origins: ['PH'], commodities: ['corn'], accredited: true, notes: null, sourceNote: 'DEMO seed (fictional)', tag: 'DEMO', volumeShare12m: 0.01, otif: 0.8 },
-  { id: 'S-06', name: 'Maltster A (EU)', kind: 'maltster', country: 'BE', origins: ['EU'], commodities: ['malt'], accredited: true, notes: null, sourceNote: 'DEMO seed (fictional)', tag: 'DEMO', volumeShare12m: 0.08, otif: 0.98 },
-  { id: 'S-07', name: 'Victoria Sugar Mill (PH)', kind: 'sugar', country: 'PH', origins: ['PH'], commodities: ['sugar', 'molasses'], accredited: true, notes: null, sourceNote: 'DEMO seed (fictional)', tag: 'DEMO', volumeShare12m: 0.02, otif: 0.92 },
-]
+// ── Book inputs (shared with the seed): suppliers, stock on hand, contracts (+ fixations), hedges ──
+const SUPPLIER_INPUTS: DemoSupplier[] = DEMO_SUPPLIERS
 const supplierName = (id: string | null) => SUPPLIER_INPUTS.find((s) => s.id === id)?.name ?? null
-
-const inv = (n: number, entityId: BusinessUnitId, commodity: ProcCommodityId, location: string, tonnes: number, avgCostPhpT: number): Inventory => ({ id: `DEMO-INV-${String(n).padStart(4, '0')}`, entityId, commodity, asOf: ASOF, location, tonnes, avgCostPhpT, source: 'DEMO seed', tag: 'DEMO' })
-/** Stock on hand sized so every as-of month sits inside its corridor; malt holds exactly its Nov-2026 P10 (8,914 t), the cap the crop-year rule collides with. */
-const INVENTORY: Inventory[] = [
-  inv(1, 'bmeg', 'corn', 'Mariveles silo', 60_000, 20_850),
-  inv(2, 'bmeg', 'corn', 'Cebu flat store', 30_000, 21_120),
-  inv(3, 'smmi', 'milling_wheat', 'Mabini silo', 50_000, 23_400),
-  inv(4, 'bmeg', 'soymeal', 'Mariveles warehouse', 48_000, 27_900),
-  inv(5, 'bmeg', 'feed_wheat', 'Mariveles flat store', 33_000, 16_950),
-  inv(6, 'smb', 'malt', 'Manila malt store', 8_914, 41_200),
-]
-
-type PriceSpec = { fixed: number; currency?: Currency } | { basis: number; root: HedgeRoot; month: string; fixedPct: number; fixedAt: number }
-interface CtExtra {
-  approvalId?: number
-  vessel?: string
-  quotaBucket?: QuotaBucket
-  fxRateLocked?: number
-}
-/** A hub Contract plus the Fixation that records how much of a basis contract has its futures leg fixed. */
-function ct(
-  n: number,
-  entityId: BusinessUnitId,
-  commodity: ProcCommodityId,
-  supplierId: string,
-  origin: Origin,
-  loadPort: string,
-  dischargePort: string,
-  incoterm: Incoterm,
-  quantityT: number,
-  deliveryMonth: string,
-  ship: [string, string],
-  price: PriceSpec,
-  status: ContractStatus,
-  extra: CtExtra = {},
-): { contract: Contract; fixation: Fixation | null } {
-  const id = `DEMO-CT-${String(n).padStart(4, '0')}`
-  const createdAt = `2026-10-${String(n).padStart(2, '0')}T02:00:00Z`
-  const basis = 'basis' in price
-  const contract: Contract = {
-    id,
-    entityId,
-    commodity,
-    supplierId,
-    origin,
-    loadPort,
-    dischargePort,
-    incoterm,
-    quantityT,
-    tolerancePct: 0.05,
-    shipmentStart: ship[0],
-    shipmentEnd: ship[1],
-    deliveryMonth,
-    priceType: basis ? 'basis' : 'fixed',
-    currency: basis ? 'USD' : (price.currency ?? 'USD'),
-    fixedPrice: basis ? null : price.fixed,
-    basis: basis ? price.basis : null,
-    futuresRoot: basis ? price.root : null,
-    futuresMonth: basis ? price.month : null,
-    indexRef: null,
-    fxRateLocked: extra.fxRateLocked ?? null,
-    // Imported corn and sugar must state their quota bucket (hub contractInputSchema); a domestic (PH) row pays no tariff.
-    quotaBucket: extra.quotaBucket ?? (QUOTA_LINES.includes(commodity) && origin !== 'PH' ? 'in' : 'na'),
-    status,
-    approvalId: extra.approvalId ?? null,
-    vessel: extra.vessel ?? null,
-    notes: null,
-    tag: 'DEMO',
-    createdAt,
-    updatedAt: createdAt,
-  }
-  const fixation: Fixation | null =
-    basis && price.fixedPct > 0
-      ? { id: `DEMO-FX-${String(n).padStart(4, '0')}`, contractId: id, fixedAt: createdAt.slice(0, 10), tonnes: quantityT * price.fixedPct, futuresPrice: price.fixedAt, note: price.fixedPct < 1 ? `${Math.round(price.fixedPct * 100)} % fixed; the balance floats on ${contractCode(price.root, price.month)}` : null }
-      : null
-  return { contract, fixation }
-}
-
-const BOOK = [
-  // corn (B-MEG, Magnolia, Monterey): Nov covered by stock, Dec by two cargoes, Jan short, Feb basis-fixed + futures, Jul the client's turnaround month
-  ct(1, 'bmeg', 'corn', 'S-01', 'US', 'New Orleans', 'Mariveles', 'CFR', 35_000, '2026-12', ['2026-11-05', '2026-11-18'], { basis: 50, root: 'ZC', month: '2027-03', fixedPct: 1, fixedAt: 455.25 }, 'shipped', { vessel: 'MV Ocean Prime', fxRateLocked: 62.95 }),
-  ct(2, 'bmeg', 'corn', 'S-02', 'BR', 'Paranaguá', 'Mariveles', 'CFR', 45_000, '2027-01', ['2026-11-25', '2026-12-10'], { fixed: 262 }, 'open'),
-  ct(3, 'bmeg', 'corn', 'S-03', 'AR', 'Rosario', 'Cebu', 'CFR', 50_000, '2027-02', ['2026-12-15', '2027-01-05'], { basis: 40, root: 'ZC', month: '2027-03', fixedPct: 0.85, fixedAt: 448 }, 'open'),
-  ct(4, 'bmeg', 'corn', 'S-01', 'US', 'New Orleans', 'Mariveles', 'CFR', 62_000, '2027-03', ['2027-01-20', '2027-02-05'], { basis: 48, root: 'ZC', month: '2027-05', fixedPct: 1, fixedAt: 452.5 }, 'approved'),
-  ct(5, 'magnolia', 'corn', 'S-02', 'BR', 'Santos', 'Mariveles', 'CFR', 12_000, '2027-04', ['2027-02-20', '2027-03-05'], { fixed: 258.5 }, 'open'),
-  ct(6, 'bmeg', 'corn', 'S-03', 'AR', 'Rosario', 'Mariveles', 'CFR', 44_000, '2027-05', ['2027-03-20', '2027-04-08'], { basis: 38, root: 'ZC', month: '2027-07', fixedPct: 1, fixedAt: 456 }, 'open'),
-  ct(7, 'bmeg', 'corn', 'S-01', 'US', 'New Orleans', 'Cebu', 'CFR', 30_000, '2027-06', ['2027-04-20', '2027-05-06'], { fixed: 268 }, 'open'),
-  ct(8, 'bmeg', 'corn', 'S-05', 'PH', 'Isabela', 'Mariveles', 'DAP', 9_000, '2027-07', ['2027-07-01', '2027-07-31'], { fixed: 17_500, currency: 'PHP' }, 'open'),
-  ct(9, 'monterey', 'corn', 'S-01', 'US', 'New Orleans', 'Mariveles', 'CFR', 30_000, '2027-08', ['2027-06-20', '2027-07-06'], { fixed: 270.5 }, 'open'),
-  ct(10, 'bmeg', 'corn', 'S-02', 'BR', 'Paranaguá', 'Mariveles', 'CFR', 15_000, '2027-09', ['2027-07-25', '2027-08-10'], { fixed: 266 }, 'open'),
-  // DEMO-APR-0001: the 60 kt / US$14.2 M purchase routed to the CFO (submitted, not yet in cover)
-  ct(11, 'bmeg', 'corn', 'S-01', 'US', 'New Orleans', 'Mariveles', 'FOB', 60_000, '2027-04', ['2027-03-15', '2027-04-10'], { basis: 59.5, root: 'ZC', month: '2027-05', fixedPct: 1, fixedAt: 450 }, 'submitted', { approvalId: 1 }),
-  // milling wheat (SMMI): December in cover, the AU Apr-2027 cargo escalated
-  ct(12, 'smmi', 'milling_wheat', 'S-01', 'US', 'Portland', 'Mabini', 'CFR', 48_000, '2026-12', ['2026-11-01', '2026-11-12'], { fixed: 298 }, 'open'),
-  ct(13, 'smmi', 'milling_wheat', 'S-04', 'AU', 'Kwinana', 'Mabini', 'CFR', 25_000, '2027-04', ['2027-03-01', '2027-03-15'], { fixed: 445, currency: 'AUD' }, 'submitted', { approvalId: 3 }),
-  // feed wheat (B-MEG, pool rule)
-  ct(14, 'bmeg', 'feed_wheat', 'S-04', 'AU', 'Geelong', 'Mariveles', 'CFR', 30_000, '2026-12', ['2026-11-02', '2026-11-16'], { fixed: 252 }, 'open'),
-  ct(15, 'bmeg', 'feed_wheat', 'S-04', 'AU', 'Geelong', 'Mariveles', 'CFR', 20_000, '2027-01', ['2026-12-02', '2026-12-16'], { fixed: 254 }, 'open'),
-  // soybean meal (B-MEG)
-  ct(16, 'bmeg', 'soymeal', 'S-01', 'US', 'New Orleans', 'Mariveles', 'CFR', 48_000, '2026-12', ['2026-10-28', '2026-11-10'], { fixed: 415 }, 'open'),
-  ct(17, 'bmeg', 'soymeal', 'S-03', 'AR', 'Rosario', 'Mariveles', 'CFR', 11_000, '2027-03', ['2027-01-20', '2027-02-05'], { fixed: 420 }, 'approved', { approvalId: 4 }),
-  // malt (SMB crop-year call-offs)
-  ct(18, 'smb', 'malt', 'S-06', 'EU', 'Antwerp', 'Manila', 'CIF', 7_900, '2026-12', ['2026-10-20', '2026-11-02'], { fixed: 618 }, 'open'),
-  ct(19, 'smb', 'malt', 'S-06', 'EU', 'Antwerp', 'Manila', 'CIF', 7_900, '2027-01', ['2026-11-20', '2026-12-02'], { fixed: 618 }, 'open'),
-  // sugar (SRA allocation, domestic)
-  ct(20, 'smb', 'sugar', 'S-07', 'PH', 'Victorias', 'Manila', 'DAP', 4_000, '2026-12', ['2026-12-01', '2026-12-20'], { fixed: 62_000, currency: 'PHP' }, 'open'),
-  // the second December corn cargo (Santos, afloat): keeps December inside its band once the stock on hand is consumed in November
-  ct(21, 'bmeg', 'corn', 'S-02', 'BR', 'Santos', 'Mariveles', 'CFR', 52_000, '2026-12', ['2026-11-08', '2026-11-20'], { fixed: 259 }, 'shipped', { vessel: 'MV Santos Trader' }),
-]
-const CONTRACTS: Contract[] = BOOK.map((b) => b.contract)
-const FIXATIONS: Fixation[] = BOOK.flatMap((b) => (b.fixation ? [b.fixation] : []))
+const INVENTORY = DEMO_INVENTORY
+const CONTRACTS = DEMO_CONTRACTS
+const FIXATIONS = DEMO_FIXATIONS
 const fixedTonnes = (c: Contract) => (c.priceType === 'fixed' ? c.quantityT : sum(FIXATIONS.filter((f) => f.contractId === c.id).map((f) => f.tonnes)))
 
-/** Black-76 inputs of the milling-wheat call: ZWH27 at the snapshot, 60-day realised vol × the policy multiplier, 105 days to the 2027-02-19 expiry, 4 % rate. */
-const OPTION = { F: ZW_H27, K: 600, sigma: 0.27 * POLICY.options.volMultiplier, T: 105 / 365, r: 0.04 }
-const callDelta = (F: number, K: number, sigma: number, T: number, r: number): number => {
-  const sT = sigma * Math.sqrt(T)
-  return Math.exp(-r * T) * normCdf((Math.log(F / K) + 0.5 * sT * sT) / sT)
-}
-const OPTION_MARK = black76Call(OPTION.F, OPTION.K, OPTION.sigma, OPTION.T, OPTION.r)
-const OPTION_DELTA = callDelta(OPTION.F, OPTION.K, OPTION.sigma, OPTION.T, OPTION.r)
-
-const HEDGE_BASE = { counterparty: 'SMC Treasury', closePrice: null, closeDate: null, executedVia: 'SMC' as const, hedgeAccounted: false, docThresholdMet: null, ndfNoPreterminate: true, notes: null, tag: 'DEMO' as const }
-const HEDGE_INPUTS: Hedge[] = [
-  { ...HEDGE_BASE, id: 'DEMO-HG-0001', entityId: 'bmeg', commodity: 'corn', instrument: 'futures', root: 'ZC', contractMonth: '2027-03', side: 'buy', lots: 150, notionalUsd: null, price: 455.25, strike: null, premium: null, delta: 1, deltaSource: 'linear', tradeDate: '2026-10-21', linkedMonths: [{ month: '2027-02', share: 1 }], status: 'open', approvalId: null },
-  { ...HEDGE_BASE, id: 'DEMO-HG-0002', entityId: 'bmeg', commodity: 'soymeal', instrument: 'futures', root: 'ZM', contractMonth: '2027-07', side: 'buy', lots: 150, notionalUsd: null, price: 296.5, strike: null, premium: null, delta: 1, deltaSource: 'linear', tradeDate: '2026-11-03', linkedMonths: [{ month: '2027-04', share: 0.5 }, { month: '2027-05', share: 0.5 }], status: 'open', approvalId: 2 },
-  { ...HEDGE_BASE, id: 'DEMO-HG-0003', entityId: 'smmi', commodity: 'milling_wheat', instrument: 'option_call', root: 'ZW', contractMonth: '2027-03', side: 'buy', lots: 100, notionalUsd: null, price: 560, strike: 600, premium: 22.5, delta: OPTION_DELTA, deltaSource: 'black76', tradeDate: '2026-09-15', linkedMonths: [{ month: '2027-03', share: 1 }], status: 'open', approvalId: null },
-  { ...HEDGE_BASE, id: 'DEMO-HG-0004', entityId: 'bmeg', commodity: 'corn', instrument: 'fx_forward', root: 'USDPHP', contractMonth: '2027-05', side: 'buy', lots: 1, notionalUsd: 10_000_000, price: 63.611, strike: null, premium: null, delta: 1, deltaSource: 'linear', tradeDate: ASOF, linkedMonths: [{ month: '2027-05', share: 1 }], status: 'draft', approvalId: 6, docThresholdMet: true },
-]
+/** The milling-wheat call's Black-76 mark on the shared inputs (its delta rides on the hedge row). */
+const OPTION_MARK = black76Call(DEMO_OPTION.F, DEMO_OPTION.K, DEMO_OPTION.sigma, DEMO_OPTION.T, DEMO_OPTION.r)
+const HEDGE_INPUTS = DEMO_HEDGES
 /** Snapshot marks per hedge: the futures settle, the Black-76 premium of the call, nothing for the draft forward. */
 const MARK: Record<string, number | null> = { 'DEMO-HG-0001': ZC_SETTLES['2027-03'], 'DEMO-HG-0002': ZM_N27, 'DEMO-HG-0003': OPTION_MARK, 'DEMO-HG-0004': null }
 /** Mark of the underlying (quote unit) for notional sizing: the call's underlying is the ZWH27 future, not its premium. */
@@ -1449,7 +1304,7 @@ const CFAR: StrategyView['cfar'] = {
   method: `Correlated lognormal Monte Carlo (shared/procurement/rng.ts mulberry32 + Cholesky, ${FACTORS.length} factors), the futures curve as the expected path; open tonnes × landed cost per served ladder month vs open tonnes × budget`,
   nPaths: N_PATHS,
   seed: SEED,
-  earningsAtRisk: { quarterlyMtmSwing95Php: EAR95_PHP, derivativeNotionalUsd: DERIV_NOTIONAL_USD, note: '95 % quarterly MTM loss of the non-hedge-accounted derivative book (ZC and ZM futures, the ZW call at its Black-76 delta) from the same paths' },
+  earningsAtRisk: { quarterlyMtmSwing95Php: EAR95_PHP, derivativeNotionalUsd: DERIV_NOTIONAL_USD, note: '95 % quarterly MTM swing (two-sided) of the non-hedge-accounted derivative book (ZC and ZM futures, the ZW call at its Black-76 delta) from the same paths' },
   byCommodity: LADDER_LINES.filter((l) => CFAR_LINE[l]).map((l) => ({ commodity: l, expectedPhp: CFAR_LINE[l]!.expectedPhp, cfar95Php: CFAR_LINE[l]!.cfar95Php, openTonnes: mcOpenT(l) })),
 }
 const DOY_TICKS = [1, 32, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335].map((doy, i) => ({ doy, label: MONTH_SHORT[i] }))
@@ -1717,4 +1572,4 @@ console.log(`counts: contracts ${CONTRACTS.length}, fixations ${FIXATIONS.length
 console.log(`corn ladder: ${CORN_LADDER.cells.map((c) => `${shortMonth(c.month)} ${pct1(c.pct.priceProtected)}% ${c.status}${c.breaches.length ? ` [${c.breaches.join(',')}]` : ''}`).join(' | ')}`)
 console.log(`others: ${LADDERS.filter((l) => l.commodity !== 'corn').map((l) => `${l.commodity} ${l.cells.map((c) => `${shortMonth(c.month)} ${pct1(c.pct.priceProtected)}% ${c.status}`).join(', ')}`).join(' | ')}`)
 console.log(`landed corn US ${r2(LANDED_CORN_PHP)} PHP/t (budget ${BUDGET_CORN}); CFaR corn p5/p50/p95 ${[CFAR.before.p5Php, CFAR.before.p50Php, CFAR.before.p95Php].map((v) => (v / 1e9).toFixed(2)).join('/')} bn vs budget ${(CFAR.budgetPhp! / 1e9).toFixed(2)} bn, pOverBudget ${CFAR.before.pOverBudget} → after ${CFAR.after!.pOverBudget}; group cfar95 ${(CFAR_GROUP.cfar95Php / 1e9).toFixed(2)} bn, pOverBudget ${CFAR_GROUP.pOverBudget}; EaR95 ${(EAR95_PHP / 1e6).toFixed(1)} M`)
-console.log(`approvals: ${APPROVALS.map((a) => `${a.id}:${a.state}:${a.requiredTier}:${a.allowedActions.join('/') || '-'}`).join(' ')}; option mark ${r2(OPTION_MARK)}¢ delta ${r3(OPTION_DELTA)}; gates ${JSON.stringify(CORN_BUCKETS)}`)
+console.log(`approvals: ${APPROVALS.map((a) => `${a.id}:${a.state}:${a.requiredTier}:${a.allowedActions.join('/') || '-'}`).join(' ')}; option mark ${r2(OPTION_MARK)}¢ delta ${r3(DEMO_OPTION_DELTA)}; gates ${JSON.stringify(CORN_BUCKETS)}`)

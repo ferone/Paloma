@@ -35,6 +35,7 @@
     "ai:report": "tsx server/ai/cli.ts",
     "portfolio:seed-demo": "tsx server/portfolio/seed-demo.ts",
     "portfolio:clear-demo": "tsx server/portfolio/seed-demo.ts --clear",
+    "proc:fixture": "tsx scripts/procurement/gen-fixture.ts",
     "quant:recompute": "tsx server/quant/cli.ts",
     "quant:test": "vitest run server/quant src/charts src/features/quant"
   },

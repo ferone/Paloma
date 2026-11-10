@@ -13,6 +13,7 @@ import { router as jobsRouter } from '../jobs/router.js'
 import { router as overviewRouter } from '../overview/router.js'
 import { router as marketsRouter } from '../markets/router.js'
 import { router as settingsRouter, adminRouter } from '../settings/router.js'
+import { router as procurementRouter } from '../procurement/router.js'
 import { integrationStatus } from '../lib/env.js'
 import { requireAdmin } from '../lib/admin.js'
 import { requireModule } from '../lib/modules.js'
@@ -32,6 +33,18 @@ export function mountRoutes(app: Express): void {
   app.put('/api/marketdata/schedule', requireAdmin)
   app.put('/api/portfolio/settings', requireAdmin)
 
+  // Procurement: module gate first (403 module_disabled beats 401), then the PIN-gated config
+  // writes, then the domain router (mounted below with the other domains).
+  app.use('/api/procurement', requireModule('procurement'))
+  app.put('/api/procurement/policy', requireAdmin)
+  app.put('/api/procurement/budgets', requireAdmin)
+  app.post('/api/procurement/budgets/from-strip', requireAdmin)
+  app.put('/api/procurement/coefficients/:id', requireAdmin)
+  app.put('/api/procurement/landed-params', requireAdmin)
+  app.put('/api/procurement/tariffs', requireAdmin)
+  app.put('/api/procurement/freight-routes', requireAdmin)
+  app.put('/api/procurement/requirements/plan', requireAdmin)
+
   app.use('/api/settings', settingsRouter)
   app.use('/api/admin', adminRouter)
 
@@ -47,6 +60,7 @@ export function mountRoutes(app: Express): void {
   app.use('/api/jobs', jobsRouter)
   app.use('/api/overview', overviewRouter)
   app.use('/api/markets', marketsRouter)
+  app.use('/api/procurement', procurementRouter)
 
   app.get('/api/status', (_req, res) => {
     res.json(integrationStatus())

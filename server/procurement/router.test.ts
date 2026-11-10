@@ -1,0 +1,729 @@
+// HTTP tests of the procurement router through mountRoutes — the real mounting order (module gate,
+// admin pre-registrations, domain router) on a throwaway express app — one fresh in-memory DB per
+// test, the persona asserted by the X-Persona header and the admin PIN flow of settings.test.ts.
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import express from 'express'
+import type { AddressInfo } from 'node:net'
+import type { Server } from 'node:http'
+import { getDb, useTestDb } from '../db/client.js'
+import { __resetAdminForTests } from '../lib/admin.js'
+import { setEnabledModules } from '../lib/modules.js'
+import { mountRoutes } from '../routes/index.js'
+import { DEFAULT_HORIZON_BAND, DEFAULT_POLICY, PERSONAS, PROC_COMMODITY_IDS, type Alert, type Approval, type Contract, type Derivation, type FreightRoute, type ProcMeta, type RequirementLine, type TariffRate } from '../../shared/procurement.js'
+import type { ApprovalRow, PolicyView } from '../../shared/procurement-views.js'
+import { tariffFor } from '../../shared/procurement/landedCost.js'
+import { budgetRate } from './fx.js'
+import { demoCounts, ensureProcurement, landedParamsFor, listCoefficients, listTariffs, upsertConsumptionModel, upsertContract, upsertPriceSnapshots, upsertRequirements, type ConsumptionModelSpec } from './repo.js'
+import { modeledRowsFor } from './requirements.js'
+import type { ProcOverviewResponse } from './router.js'
+
+const P = '/api/procurement'
+const AS_OF = '2026-11-10'
+const SNAP = '2026-11-06'
+const PHP = 63.143
+const ANCHOR = 'req:corn:bmeg:2027-03'
+
+let server: Server
+let base = ''
+
+interface CallOptions {
+  token?: string
+  persona?: string
+}
+
+/** One request; an empty body (204) reads as null. */
+async function call<T = Record<string, unknown>>(method: string, path: string, body?: unknown, o: CallOptions = {}): Promise<{ status: number; body: T }> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  if (o.token) headers['x-admin-token'] = o.token
+  if (o.persona !== undefined) headers['x-persona'] = o.persona
+  const r = await fetch(`${base}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+  const text = await r.text()
+  return { status: r.status, body: (text ? JSON.parse(text) : null) as T }
+}
+
+const admin = async (): Promise<string> => (await call<{ token: string }>('POST', '/api/admin/pin', { pin: '2468' })).body.token
+
+/** The demo tick as dated snapshots (the price reader's last, labelled fallback): ZCH27 455.25 ¢/bu → 179.22 USD/t, USD/PHP 63.143. */
+function seedSnapshots(): void {
+  upsertPriceSnapshots([
+    { asOf: SNAP, symbol: 'ZCH27', price: 455.25, source: 'CME settle (demo snapshot)' },
+    { asOf: SNAP, symbol: 'USDPHP', price: PHP, source: 'BSP (demo snapshot)' },
+  ])
+}
+
+/** A modeled B-MEG corn month whose derivation id is the override anchor (what the drawer, POST /overrides and DELETE /overrides/:anchorId name). */
+function seedModeledMonth(): void {
+  const derivation: Derivation = { id: ANCHOR, label: 'Yellow corn · B-MEG · 2027-03', value: 90_000, unit: 't', low: 70_000, high: 110_000, formula: 'test', inputs: [], sources: [], confidence: 'C', askSmc: false, askSmcQuestion: null, override: null, scalePrior: null, horizonBand: null }
+  const row: RequirementLine = { id: 'M-corn-bmeg-2027-03', entityId: 'bmeg', commodity: 'corn', month: '2027-03', scenario: 'base', source: 'modeled', p10: 80_000, p50: 90_000, p90: 100_000, derivation, modelId: null, asOf: SNAP, tag: 'live' }
+  upsertRequirements([row])
+}
+
+/** The B-MEG corn model of requirements.test.ts: 1e6 t/Mt × feed_total_mt 2.7 × corn_share_feed 0.4 × (1 − 0.01) = 1,069,200 t/yr, split by feed_season (12 weights summing to 12; March 0.96). */
+const CORN_SPEC: ConsumptionModelSpec = {
+  driver: { kind: 'constant', annualT: 1_000_000, unit: 't/Mt', seasonalityCoefficientId: 'feed_season' },
+  coefficientIds: ['feed_total_mt', 'corn_share_feed'],
+  scalePrior: { low: 760_000, high: 1_490_000, unit: 't', note: 'Feed 2.1–3.3 Mt × corn share 36–45 %' },
+  horizonBand: DEFAULT_HORIZON_BAND,
+  lossPct: 0.01,
+  note: 'B-MEG feed model',
+}
+
+/** The corn model stored and evaluated over 2027-03 as of the snapshot date (what PUT /coefficients/:id must re-evaluate). */
+function seedCornModel(): void {
+  ensureProcurement()
+  const model = upsertConsumptionModel({ id: 'CM-bmeg-corn', entityId: 'bmeg', commodity: 'corn', spec: CORN_SPEC, tag: 'live' })
+  upsertRequirements(modeledRowsFor(model, listCoefficients(), ['2027-03'], SNAP))
+}
+
+/** A DEMO-tagged draft of CONTRACT written through the repo, the demo seed's path: a router write on it must audit under the DEMO tag. */
+function seedDemoContract(): Contract {
+  ensureProcurement()
+  const at = '2026-11-06T00:00:00Z'
+  return upsertContract({
+    id: 'DEMO-CT-0001',
+    entityId: 'bmeg',
+    commodity: 'corn',
+    supplierId: null,
+    origin: 'US',
+    loadPort: 'New Orleans',
+    dischargePort: 'Mariveles',
+    incoterm: 'CFR',
+    quantityT: 60_000,
+    tolerancePct: 0.05,
+    shipmentStart: '2027-02-10',
+    shipmentEnd: '2027-02-28',
+    deliveryMonth: '2027-03',
+    priceType: 'basis',
+    currency: 'USD',
+    fixedPrice: null,
+    basis: 50,
+    futuresRoot: 'ZC',
+    futuresMonth: '2027-03',
+    indexRef: null,
+    fxRateLocked: null,
+    quotaBucket: 'in',
+    status: 'draft',
+    approvalId: null,
+    vessel: null,
+    notes: null,
+    tag: 'DEMO',
+    createdAt: at,
+    updatedAt: at,
+  })
+}
+
+/** 60 kt of corn priced off ZCH27 + 50 USD/t basis: ≈ US$13.75 M ≈ ₱875 M at the 63.65 budget rate governance sizes with — above the Head's ₱320 M, under the CFO's ₱1.6 B. */
+const CONTRACT = {
+  entityId: 'bmeg',
+  commodity: 'corn',
+  origin: 'US',
+  loadPort: 'New Orleans',
+  dischargePort: 'Mariveles',
+  incoterm: 'CFR',
+  quantityT: 60_000,
+  shipmentStart: '2027-02-10',
+  shipmentEnd: '2027-02-28',
+  deliveryMonth: '2027-03',
+  priceType: 'basis',
+  basis: 50,
+  futuresRoot: 'ZC',
+  futuresMonth: '2027-03',
+  quotaBucket: 'in',
+}
+
+const HEDGE = { entityId: null, commodity: 'corn', instrument: 'futures', root: 'ZC', contractMonth: '2027-03', side: 'buy', lots: 10, price: 455.25, tradeDate: '2026-11-09', linkedMonths: [{ month: '2027-03', share: 1 }] }
+
+const ADMIN_WRITES: [string, string][] = [
+  ['PUT', '/policy'],
+  ['PUT', '/budgets'],
+  ['POST', '/budgets/from-strip'],
+  ['PUT', '/coefficients/malt_kg_per_hl'],
+  ['PUT', '/landed-params'],
+  ['PUT', '/tariffs'],
+  ['PUT', '/freight-routes'],
+  ['PUT', '/requirements/plan'],
+]
+
+type ApprovalBody = Approval & ApprovalRow & { blocked: Record<string, string>; persona: string; authenticated: boolean }
+type FxBody = { kind: string; tenorMonths: number | null; quote: { usdPhp: number; kind: string; source: string } | null; budgetRate: { usdPhp: number; kind: string } | null; forwards: unknown[]; provenance: { modeled?: boolean; note?: string } }
+type ErrorBody = { error: string; message?: string; issues?: { path: string; message: string }[]; [k: string]: unknown }
+type Rows<T> = { rows: T[]; provenance: { source: string; asOf: string | null; note?: string; modeled?: boolean } }
+
+beforeAll(async () => {
+  const app = express()
+  app.use(express.json())
+  mountRoutes(app)
+  await new Promise<void>((resolve) => (server = app.listen(0, '127.0.0.1', () => resolve())))
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+})
+
+afterAll(() => {
+  server.close()
+})
+
+beforeEach(() => {
+  useTestDb()
+  __resetAdminForTests()
+  delete process.env.MODULES
+})
+
+describe('mounting and gates', () => {
+  it('403 module_disabled beats 401 on a PIN-gated write and blocks every read while the module is off', async () => {
+    setEnabledModules(['fund'])
+    const write = await call<ErrorBody>('PUT', `${P}/policy`, { policy: DEFAULT_POLICY })
+    expect(write.status).toBe(403)
+    expect(write.body).toMatchObject({ status: 'module_disabled', module: 'procurement' })
+    expect((await call('GET', `${P}/meta`)).status).toBe(403)
+    setEnabledModules(['fund', 'procurement'])
+    expect((await call('GET', `${P}/meta`)).status).toBe(200)
+  })
+
+  it('the eight config writes answer 401 admin_required without a token and act as admin with the PIN', async () => {
+    for (const [method, path] of ADMIN_WRITES) {
+      const r = await call<ErrorBody>(method, `${P}${path}`, {})
+      expect(r.status, `${method} ${path}`).toBe(401)
+      expect(r.body.error, `${method} ${path}`).toBe('admin_required')
+    }
+    const token = await admin()
+    const bad = await call<ErrorBody>('PUT', `${P}/policy`, { policy: { ...DEFAULT_POLICY, hardRules: { ...DEFAULT_POLICY.hardRules, timeTriggerBizDays: 99 } } }, { token })
+    expect(bad.status).toBe(400)
+    expect(bad.body.error).toBe('invalid')
+    expect(bad.body.issues?.some((i) => i.path.includes('timeTriggerBizDays'))).toBe(true)
+
+    // PUT and GET /policy answer the client's PolicyView: the budget rate the USD equivalents use and both DOA ladders per persona.
+    const v2 = await call<PolicyView>('PUT', `${P}/policy`, { policy: DEFAULT_POLICY, note: 'calibrated with treasury' }, { token })
+    expect(v2.status).toBe(200)
+    expect(v2.body).toMatchObject({ version: 2, setBy: 'admin', note: 'calibrated with treasury', fxSource: expect.stringMatching(/^12M forward-strip average/) })
+    expect(v2.body.fxRate).toBeCloseTo(63.65, 2)
+    const policy = await call<PolicyView & { provenance: { source: string } }>('GET', `${P}/policy`)
+    expect(policy.body).toMatchObject({ version: 2, setBy: 'admin', provenance: { source: expect.stringMatching(/proc_policy_versions/) } })
+    expect(policy.body.limits).toHaveLength(10)
+    expect(policy.body.limits.find((l) => l.ladder === 'physical' && l.persona === 'head_procurement')).toMatchObject({ limitPhp: 320_000_000 })
+    expect(policy.body.limits.find((l) => l.ladder === 'derivative' && l.persona === 'treasury')?.limitUsd).toBeCloseTo(320_000_000 / policy.body.fxRate, 4)
+    expect(policy.body.limits.find((l) => l.ladder === 'derivative' && l.persona === 'risk_committee')).toMatchObject({ limitPhp: null, limitUsd: null })
+    expect(policy.body.policy.doa.chains.physical).toEqual(['head_procurement', 'cfo', 'risk_committee'])
+    expect((await call<Rows<{ version: number }>>('GET', `${P}/policy/versions`)).body.rows.map((r) => r.version)).toEqual([1, 2])
+    const audit = await call<Rows<{ action: string; actorPersona: string }>>('GET', `${P}/audit?entity=policy`)
+    expect(audit.body.rows[0]).toMatchObject({ action: 'policy_update', actorPersona: 'admin' })
+
+    const tariff = await call<{ id: string; ratePct: number }>('PUT', `${P}/tariffs`, { commodity: 'corn', hsCode: '1005.90', regime: 'MFN', quotaBucket: 'in', ratePct: 35, validFrom: '2029-01-01', source: 'EO 62 reversion', confidence: 'high' }, { token })
+    expect(tariff.status).toBe(200)
+    expect(tariff.body).toMatchObject({ id: 'corn_mfn_in_2029', ratePct: 35 })
+    expect((await call<Rows<{ actorPersona: string }>>('GET', `${P}/audit?entity=tariff`)).body.rows[0].actorPersona).toBe('admin')
+  })
+
+  it('PUT /tariffs and PUT /freight-routes edit a stored row on its natural key — one row remains and the resolvers read the correction; a new key gets a derived id', async () => {
+    const token = await admin()
+    const cornRows = listTariffs('corn').length
+    const corrected = { commodity: 'corn', hsCode: '1005.90', regime: 'MFN', quotaBucket: 'in', ratePct: 40, validFrom: '2029-01-01', source: 'EO 62 reversion, corrected', confidence: 'high' }
+    const edit = await call<TariffRate>('PUT', `${P}/tariffs`, corrected, { token })
+    expect(edit.status).toBe(200)
+    expect(edit.body).toMatchObject({ id: 'corn_mfn_in_2029', ratePct: 40, source: 'EO 62 reversion, corrected' })
+    const after = listTariffs('corn')
+    expect(after).toHaveLength(cornRows)
+    expect(tariffFor(after, { commodity: 'corn', origin: 'US', quotaBucket: 'in', date: '2029-03' })).toMatchObject({ id: 'corn_mfn_in_2029', ratePct: 40 })
+    const audit = await call<Rows<{ action: string; before: TariffRate | null }>>('GET', `${P}/audit?entity=tariff`)
+    expect(audit.body.rows[0]).toMatchObject({ action: 'update', before: { id: 'corn_mfn_in_2029', ratePct: 35 } })
+    const fresh = await call<TariffRate>('PUT', `${P}/tariffs`, { ...corrected, validFrom: '2030-01-01', ratePct: 30 }, { token })
+    expect(fresh.body.id).toBe('corn_mfn_in_20300101')
+    expect(listTariffs('corn')).toHaveLength(cornRows + 1)
+    expect((await call<Rows<{ action: string }>>('GET', `${P}/audit?entity=tariff`)).body.rows[0].action).toBe('create')
+
+    const routes = (await call<Rows<FreightRoute>>('GET', `${P}/freight-routes`)).body.rows
+    const gulf = await call<FreightRoute>('PUT', `${P}/freight-routes`, { origin: 'us', originLabel: 'US Gulf', dischargePort: 'Batangas', proxySeries: null, distanceFactor: 1.1, parcelPremiumUsdT: 4, fixedUsdT: 95, vesselClass: 'Panamax', confidence: 'medium' }, { token })
+    expect(gulf.status).toBe(200)
+    expect(gulf.body).toMatchObject({ id: 'us_gulf', origin: 'US', fixedUsdT: 95, proxySeries: null })
+    const east = await call<FreightRoute>('PUT', `${P}/freight-routes`, { origin: 'AU', originLabel: 'Australia east (Newcastle / Geelong)', dischargePort: 'Batangas', distanceFactor: 1, parcelPremiumUsdT: 0, fixedUsdT: 999, vesselClass: 'Supramax', confidence: 'low' }, { token })
+    expect(east.body.id).toBe('australia_east')
+    expect((await call<Rows<FreightRoute>>('GET', `${P}/freight-routes`)).body.rows).toHaveLength(routes.length)
+    // The default-route resolver reads the edited row: malt from Australia ships on australia_east.
+    upsertPriceSnapshots([{ asOf: SNAP, symbol: 'USDPHP', price: PHP, source: 'BSP (demo snapshot)' }])
+    const malt = await call<{ inputs: { freightUsdT: number | null } | null }>('GET', `${P}/landed-cost?commodity=malt&origin=AU&month=2027-03&asOf=${AS_OF}`)
+    expect(malt.status).toBe(200)
+    expect(malt.body.inputs?.freightUsdT).toBe(999)
+  })
+
+  it('coefficient patches, plan rows, landed params and freight routes act as admin and are audited', async () => {
+    const token = await admin()
+    const coef = await call<{ id: string; value: number }>('PUT', `${P}/coefficients/malt_kg_per_hl`, { value: 6 }, { token })
+    expect(coef.status).toBe(200)
+    expect(coef.body).toMatchObject({ id: 'malt_kg_per_hl', value: 6 })
+    expect((await call('PUT', `${P}/coefficients/nope`, { value: 1 }, { token })).status).toBe(404)
+
+    const plan = await call<{ written: number; auditId: number }>('PUT', `${P}/requirements/plan`, { entries: [{ entityId: 'bmeg', commodity: 'corn', month: '2027-03', p50: 70_000 }] }, { token })
+    expect(plan.status).toBe(200)
+    expect(plan.body.written).toBe(1)
+    const req = await call<{ resolved: { sourceUsed: string; p50: number }[] }>('GET', `${P}/requirements?commodity=corn&from=2027-03&to=2027-03`)
+    expect(req.body.resolved[0]).toMatchObject({ sourceUsed: 'plan', p50: 70_000 })
+    expect((await call<Rows<{ actorPersona: string }>>('GET', `${P}/audit?entity=requirements`)).body.rows[0].actorPersona).toBe('admin')
+
+    const params = await call<{ id: string; origin: string | null }>(
+      'PUT',
+      `${P}/landed-params`,
+      { commodity: 'corn', origin: 'br', insurancePct: 0.001, wharfagePhpT: 18.325, handlingPhpT: 120, portDuesUsdT: 0.2, brokeragePhpT: 150, sraFeePhpT: 0, shrinkPct: 0.0075, inlandPhpT: 400, financeDays: 45, financeRate: 0.065, vatExempt: true, demurrageExpPhpT: 60, source: 'test' },
+      { token },
+    )
+    expect(params.status).toBe(200)
+    // The origin is stored uppercase, the key the resolver looks up (a lowercase row would be written but never read).
+    expect(params.body).toMatchObject({ id: 'corn:BR', origin: 'BR' })
+    expect(landedParamsFor('corn', 'br')).toMatchObject({ id: 'corn:BR', handlingPhpT: 120 })
+    const route = await call<{ id: string }>('PUT', `${P}/freight-routes`, { origin: 'UA', originLabel: 'Ukraine (Odesa)', dischargePort: 'Batangas', distanceFactor: 1.2, parcelPremiumUsdT: 5, fixedUsdT: 70, vesselClass: 'Panamax', confidence: 'low' }, { token })
+    expect(route.status).toBe(200)
+    expect(route.body.id).toBe('ua_ukraine_odesa')
+    const audit = await call<Rows<{ entity: string; actorPersona: string }>>('GET', `${P}/audit?limit=10`)
+    expect(audit.body.rows.map((r) => r.entity)).toEqual(expect.arrayContaining(['freight_route', 'landed_params', 'requirements', 'coefficient']))
+    expect(audit.body.rows.every((r) => r.actorPersona === 'admin')).toBe(true)
+  })
+})
+
+describe('meta and persona', () => {
+  it('GET /meta: 8 lines, 7 business units, 5 personas with both limits, never authenticated, demo not seeded', async () => {
+    const r = await call<ProcMeta>('GET', `${P}/meta`)
+    expect(r.status).toBe(200)
+    expect(r.body.commodities.map((c) => c.id)).toEqual([...PROC_COMMODITY_IDS])
+    expect(r.body.businessUnits).toHaveLength(7)
+    expect(r.body.personas.map((p) => p.id)).toEqual([...PERSONAS])
+    expect(r.body.personas.find((p) => p.id === 'treasury')).toMatchObject({ physicalLimitPhp: 0, derivativeLimitPhp: 320_000_000 })
+    expect(r.body.personas.find((p) => p.id === 'risk_committee')).toMatchObject({ physicalLimitPhp: null, derivativeLimitPhp: null })
+    expect(r.body).toMatchObject({ policyVersion: 1, authenticated: false, demo: { seeded: false } })
+    expect(r.body.buckets).toHaveLength(7)
+    expect(typeof r.body.demo.db).toBe('string')
+  })
+
+  it('GET /persona: the desk by default, treasury on the derivative ladder, a bad header is 400 with the allowed list', async () => {
+    const desk = await call<{ persona: string; authenticated: boolean; limitsPhp: { physical: number | null; derivative: number | null }; actions: Record<string, string[]> }>('GET', `${P}/persona`)
+    expect(desk.body).toMatchObject({ persona: 'desk', authenticated: false, limitsPhp: { physical: 0, derivative: 0 } })
+    expect(desk.body.actions.draft).toEqual(['submit', 'withdraw'])
+    const treasury = await call<typeof desk.body>('GET', `${P}/persona`, undefined, { persona: ' treasury ' })
+    expect(treasury.body).toMatchObject({ persona: 'treasury', limitsPhp: { physical: 0, derivative: 320_000_000 } })
+    expect(treasury.body.actions.submitted).toEqual(['approve', 'reject', 'escalate'])
+    expect(treasury.body.actions.approved).toEqual(['execute', 'supersede'])
+    const ceo = await call<ErrorBody>('GET', `${P}/persona`, undefined, { persona: 'ceo' })
+    expect(ceo.status).toBe(400)
+    expect(ceo.body).toMatchObject({ error: 'invalid_persona', allowed: [...PERSONAS] })
+    const write = await call<ErrorBody>('POST', `${P}/approvals`, { subjectType: 'contract', subjectId: 'X' }, { persona: 'ceo' })
+    expect(write.status).toBe(400)
+    expect(write.body.error).toBe('invalid_persona')
+  })
+})
+
+describe('approval flow over HTTP', () => {
+  it('desk submits a 60 kt corn contract priced off the snapshots; head doa_exceeded → escalate → cfo approve → desk execute → contract open; the chain verifies', async () => {
+    seedSnapshots()
+    const created = await call<{ id: string; status: string; tag: string }>('POST', `${P}/contracts`, CONTRACT, { persona: 'desk' })
+    expect(created.status).toBe(201)
+    expect(created.body).toMatchObject({ status: 'draft', tag: 'live' })
+    expect(created.body.id).toMatch(/^CT-\d{8}-001$/)
+    const contractId = created.body.id
+
+    const submitted = await call<ApprovalBody>('POST', `${P}/approvals?asOf=${AS_OF}`, { subjectType: 'contract', subjectId: contractId, note: 'ratable tranche' }, { persona: 'desk' })
+    expect(submitted.status).toBe(201)
+    expect(submitted.body).toMatchObject({ state: 'submitted', ladder: 'physical', commodity: 'corn', requiredTier: 'cfo', makerPersona: 'desk', policyBreach: false, volumeT: 60_000, persona: 'desk', authenticated: false, allowedActions: ['withdraw'], blockedReason: null })
+    // The client's ApprovalRow fields beside the hub's row: the line and its asset, a title from the stored subject, the window.
+    expect(submitted.body).toMatchObject({ line: 'corn', asset: 'corn', title: 'Corn 60,000 t US CFR, ZCH27 + $50/t, Mar-2027', window: { from: '2027-02-10', to: '2027-02-28' } })
+    expect(submitted.body.notionalUsd).toBeGreaterThan(13_700_000)
+    expect(submitted.body.notionalUsd).toBeLessThan(13_800_000)
+    // Sized at the one resolver's budget rate (fx.ts governanceFx), the tick the demo seed sizes with — never the spot.
+    const budget = budgetRate(AS_OF)!
+    expect(budget).toMatchObject({ kind: 'budget', source: expect.stringMatching(/^12M forward-strip average/) })
+    expect(budget.usdPhp).toBeCloseTo(63.65, 2)
+    expect(submitted.body.notionalPhp).toBeCloseTo(submitted.body.notionalUsd! * budget.usdPhp, 2)
+    expect(submitted.body.evidence.notional).toMatchObject({ priceSource: expect.stringMatching(/^ZCH27 snapshot 2026-11-06/), fxSource: expect.stringMatching(/^USD\/PHP 63\.65\d* \(12M forward-strip average/) })
+    const id = submitted.body.id
+    expect((await call<{ status: string; approval: { id: number } | null }>('GET', `${P}/contracts/${contractId}`)).body).toMatchObject({ status: 'submitted', approval: { id } })
+
+    const head = await call<ErrorBody>('POST', `${P}/approvals/${id}/approve`, {}, { persona: 'head_procurement' })
+    expect(head.status).toBe(403)
+    expect(head.body).toMatchObject({ error: 'doa_exceeded', requiredTier: 'cfo', limitPhp: 320_000_000, ladder: 'physical' })
+    expect(head.body.limitUsd).toBeCloseTo(320_000_000 / budget.usdPhp, 4)
+    expect(head.body.message).toMatch(/requires CFO$/)
+
+    const list = await call<{ asOf: string; rows: ApprovalBody[]; persona: string; authenticated: boolean }>('GET', `${P}/approvals?state=submitted`, undefined, { persona: 'head_procurement' })
+    expect(list.body).toMatchObject({ persona: 'head_procurement', authenticated: false, asOf: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) })
+    expect(list.body.rows).toHaveLength(1)
+    expect(list.body.rows[0]).toMatchObject({ id, line: 'corn', asset: 'corn', allowedActions: ['reject', 'escalate'], blockedReason: null })
+    expect(list.body.rows[0].blocked.approve).toMatch(/requires CFO$/)
+
+    const escalated = await call<ApprovalBody>('POST', `${P}/approvals/${id}/escalate`, { reason: 'above my authority' }, { persona: 'head_procurement' })
+    expect(escalated.status).toBe(200)
+    expect(escalated.body).toMatchObject({ state: 'escalated', requiredTier: 'cfo', allowedActions: [], blockedReason: 'Escalated — requires CFO' })
+    const detail = await call<ApprovalBody & { subject: { status: string } | null; audit: { action: string }[] }>('GET', `${P}/approvals/${id}`, undefined, { persona: 'head_procurement' })
+    expect(detail.body.subject?.status).toBe('submitted')
+    expect(detail.body.audit.map((a) => a.action)).toEqual(['escalate', 'submit', 'create'])
+    expect((await call<ErrorBody>('POST', `${P}/approvals/${id}/approve`, {}, { persona: 'head_procurement' })).body.error).toBe('persona_not_allowed')
+
+    const approved = await call<ApprovalBody>('POST', `${P}/approvals/${id}/approve`, { reason: 'within limit' }, { persona: 'cfo' })
+    expect(approved.status).toBe(200)
+    expect(approved.body).toMatchObject({ state: 'approved', decidedBy: 'cfo', decisionNote: 'within limit' })
+    expect((await call<ErrorBody>('POST', `${P}/approvals/${id}/execute`, {}, { persona: 'treasury' })).status).toBe(403)
+    const executed = await call<ApprovalBody>('POST', `${P}/approvals/${id}/execute`, {}, { persona: 'desk' })
+    expect(executed.body).toMatchObject({ state: 'executed', allowedActions: [] })
+    expect((await call<{ status: string }>('GET', `${P}/contracts/${contractId}`)).body.status).toBe('open')
+
+    const terminal = await call<ErrorBody>('POST', `${P}/approvals/${id}/approve`, {}, { persona: 'cfo' })
+    expect(terminal.status).toBe(409)
+    expect(terminal.body).toMatchObject({ error: 'invalid_transition', from: 'executed', action: 'approve' })
+
+    const verify = await call<{ ok: boolean; rows: number; brokenAt: number | null }>('GET', `${P}/audit/verify`)
+    expect(verify.body).toMatchObject({ ok: true, brokenAt: null })
+    expect(verify.body.rows).toBeGreaterThanOrEqual(9)
+
+    const unknown = await call<ErrorBody>('POST', `${P}/approvals/${id}/frobnicate`, {}, { persona: 'cfo' })
+    expect(unknown.status).toBe(400)
+    expect(unknown.body.issues?.[0].path).toBe('action')
+    expect((await call('GET', `${P}/approvals/999`)).status).toBe(404)
+    expect((await call('POST', `${P}/approvals/abc/approve`, {})).status).toBe(400)
+  })
+
+  it('POST /approvals/from-recommendation validates its body and answers 501 until Stage 9', async () => {
+    expect((await call('POST', `${P}/approvals/from-recommendation`, {})).status).toBe(400)
+    const r = await call<ErrorBody>('POST', `${P}/approvals/from-recommendation`, { recommendationId: 1 })
+    expect(r.status).toBe(501)
+    expect(r.body).toMatchObject({ error: 'not_implemented', message: 'Strategy recommendations arrive in Stage 9' })
+  })
+
+  it('a malformed body or query is a zod 400 with the issues', async () => {
+    const contract = await call<ErrorBody>('POST', `${P}/contracts`, { ...CONTRACT, futuresRoot: null, futuresMonth: null })
+    expect(contract.status).toBe(400)
+    expect(contract.body.error).toBe('invalid')
+    expect(contract.body.issues?.some((i) => /basis/.test(i.message))).toBe(true)
+    const asOf = await call<ErrorBody>('GET', `${P}/coverage?asOf=2026-13-01`)
+    expect(asOf.status).toBe(400)
+    expect(asOf.body.issues?.[0].path).toBe('asOf')
+    const month = await call<ErrorBody>('GET', `${P}/landed-cost?commodity=corn&origin=US&month=2027-3`)
+    expect(month.status).toBe(400)
+    expect(month.body.issues?.[0].path).toBe('month')
+    expect((await call('GET', `${P}/risk?paths=5`)).status).toBe(400)
+    expect((await call('GET', `${P}/requirements?asset=gold`)).status).toBe(400)
+  })
+})
+
+describe('empty states', () => {
+  it('requirements, coverage and exposure answer their shapes with notes on an empty database', async () => {
+    const req = await call<{ rows: unknown[]; resolved: unknown[]; coefficients: unknown[]; provenance: { note?: string } }>('GET', `${P}/requirements`)
+    expect(req.status).toBe(200)
+    expect(req.body).toMatchObject({ rows: [], resolved: [], coefficients: [] })
+    expect(req.body.provenance.note).toMatch(/proc:seed-demo/)
+    const wheat = await call<typeof req.body>('GET', `${P}/requirements?asset=wheat`)
+    expect(wheat.body.rows).toEqual([])
+    expect(wheat.body.provenance.note).toMatch(/proc:seed-demo/)
+
+    const cov = await call<{ ladders: { commodity: string; cells: { status: string }[] }[]; pool: unknown; policyVersion: number; provenance: { note?: string } }>('GET', `${P}/coverage`)
+    expect(cov.status).toBe(200)
+    expect(cov.body.ladders.map((l) => l.commodity)).toEqual([...PROC_COMMODITY_IDS])
+    expect(cov.body.policyVersion).toBe(1)
+    expect(cov.body.provenance.note).toMatch(/No requirements/)
+    const corn = await call<typeof cov.body>('GET', `${P}/coverage?asset=corn&horizonMonths=3&asOf=${AS_OF}`)
+    expect(corn.body.ladders).toHaveLength(1)
+    expect(corn.body.ladders[0].cells).toHaveLength(4)
+    expect(corn.body.ladders[0].cells.every((c) => c.status === 'no_requirement')).toBe(true)
+
+    const exp = await call<{ byCommodity: unknown[]; prices: unknown[]; provenance: { source: string } }>('GET', `${P}/exposure?asOf=${AS_OF}`)
+    expect(exp.status).toBe(200)
+    expect(exp.body.byCommodity).toHaveLength(8)
+    expect(exp.body.prices).toHaveLength(8)
+    expect(exp.body.provenance.source).toMatch(/no USD\/PHP rate/)
+  })
+
+  it('landed cost without settles is result null with the fix named, through GET and the what-if quote', async () => {
+    const bare = await call<{ result: unknown; inputs: unknown; alternatives: unknown[]; provenance: { note?: string } }>('GET', `${P}/landed-cost?commodity=corn&origin=US&month=2027-03&asOf=${AS_OF}`)
+    expect(bare.status).toBe(200)
+    expect(bare.body).toMatchObject({ result: null, inputs: null })
+    expect(bare.body.provenance.note).toMatch(/no USD\/PHP rate/)
+    upsertPriceSnapshots([{ asOf: SNAP, symbol: 'USDPHP', price: PHP, source: 'BSP (demo snapshot)' }])
+    const r = await call<typeof bare.body>('GET', `${P}/landed-cost?commodity=corn&origin=US&month=2027-03&asOf=${AS_OF}`)
+    expect(r.body).toMatchObject({ result: null, inputs: null })
+    expect(r.body.provenance.note).toMatch(/No stored settlements for ZC/)
+    expect(r.body.alternatives.length).toBeGreaterThan(0)
+    const quote = await call<typeof bare.body>('POST', `${P}/landed-cost/quote`, { commodity: 'corn', origin: 'US', month: '2027-03', asOf: AS_OF })
+    expect(quote.status).toBe(200)
+    expect(quote.body.result).toBeNull()
+    expect(quote.body.provenance.note).toMatch(/No stored settlements/)
+    // Without landed params the gap names the route the router serves (the reference rows are ensured once per connection, so the deletion holds).
+    getDb().prepare(`DELETE FROM proc_landed_params WHERE commodity = 'corn'`).run()
+    const noParams = await call<typeof bare.body>('GET', `${P}/landed-cost?commodity=corn&origin=US&month=2027-03&asOf=${AS_OF}`)
+    expect(noParams.body).toMatchObject({ result: null, inputs: null })
+    expect(noParams.body.provenance.note).toMatch(/no landed-cost parameters for corn:US or corn:\* — PUT \/api\/procurement\/landed-params/)
+  })
+
+  it('GET /risk: no FX rate is risk null with the fix; with a USD/PHP tick the engine answers its empty result, seeded as asked', async () => {
+    const none = await call<{ risk: unknown; note: string; fx: unknown; lines: string[] }>('GET', `${P}/risk?asOf=${AS_OF}`)
+    expect(none.status).toBe(200)
+    expect(none.body).toMatchObject({ risk: null, fx: null, lines: [] })
+    expect(none.body.note).toMatch(/no USD\/PHP rate/)
+    upsertPriceSnapshots([{ asOf: SNAP, symbol: 'USDPHP', price: PHP, source: 'BSP (demo snapshot)' }])
+    const empty = await call<{ risk: { empty: boolean; seed: number; paths: number; cfar95Php: number; modeled: boolean }; note: string; fx: { usdPhp: number } }>('GET', `${P}/risk?asOf=${AS_OF}&seed=7&paths=100`)
+    expect(empty.status).toBe(200)
+    expect(empty.body.risk).toMatchObject({ empty: true, seed: 7, paths: 100, cfar95Php: 0, modeled: true })
+    expect(empty.body.note).toMatch(/nothing to simulate/)
+    expect(empty.body.fx.usdPhp).toBe(PHP)
+  })
+
+  it('GET /overview on an empty database: the coverage strip, no marks, no alerts, the forecast placeholder', async () => {
+    const r = await call<ProcOverviewResponse>('GET', `${P}/overview?asOf=${AS_OF}`)
+    expect(r.status).toBe(200)
+    expect(r.body.coverage.map((c) => c.commodity)).toEqual([...PROC_COMMODITY_IDS])
+    expect(r.body.coverage.every((c) => c.status === 'no_requirement' && c.next12mPct === null)).toBe(true)
+    expect(r.body).toMatchObject({ asOf: AS_OF, policyVersion: 1, costVsBudget: [], exposure: null, alerts: { open: 0, bySeverity: { info: 0, watch: 0, breach: 0 } }, forecastSkill: { scoredOrigins: 0, ready: false }, demo: { seeded: false } })
+    expect(r.body.provenance.note).toMatch(/No marks yet/)
+  })
+
+  it('POST /alerts/recompute raises the data_stale rows of an empty store; ack stamps the persona', async () => {
+    // The client's AlertRecomputeResult: `open` is the count; the open rows travel under `rows`.
+    const r = await call<{ asOf: string; raised: number; resolved: number; open: number; rows: Alert[] }>('POST', `${P}/alerts/recompute?asOf=${AS_OF}`)
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ asOf: AS_OF, resolved: 0 })
+    expect(r.body.raised).toBeGreaterThan(0)
+    expect(r.body.open).toBe(r.body.rows.length)
+    expect(r.body.rows.some((a) => a.kind === 'data_stale')).toBe(true)
+    const open = await call<Rows<Alert>>('GET', `${P}/alerts?open=1`)
+    expect(open.body.rows).toHaveLength(r.body.open)
+    const ack = await call<Alert>('POST', `${P}/alerts/${r.body.rows[0].id}/ack`, {}, { persona: 'cfo' })
+    expect(ack.status).toBe(200)
+    expect(ack.body.acknowledgedBy).toBe('cfo')
+    expect((await call('POST', `${P}/alerts/999999/ack`, {})).status).toBe(404)
+    const again = await call<typeof r.body>('POST', `${P}/alerts/recompute?asOf=${AS_OF}`)
+    expect(again.body.raised).toBe(0)
+    expect(again.body.open).toBe(r.body.open)
+  })
+
+  it('marks, decisions, fx, calendar, policy events, reference rows and budgets answer empty or seeded shapes', async () => {
+    const marks = await call<{ rows: unknown[]; group: unknown[]; provenance: { note?: string } }>('GET', `${P}/marks`)
+    expect(marks.body).toMatchObject({ rows: [], group: [] })
+    expect(marks.body.provenance.note).toMatch(/procurement\.mark/)
+    expect((await call<{ rows: unknown[]; group: unknown }>('GET', `${P}/marks/latest`)).body).toMatchObject({ rows: [], group: null })
+    expect((await call<Rows<unknown>>('GET', `${P}/decisions`)).body.rows).toEqual([])
+    const backtest = await call<{ n: number; scored: number; provenance: { note?: string } }>('GET', `${P}/decisions/backtest`)
+    expect(backtest.body).toMatchObject({ n: 0, scored: 0 })
+    expect(backtest.body.provenance.note).toMatch(/nothing is backdated/)
+
+    const noFx = await call<FxBody>('GET', `${P}/fx?asOf=${AS_OF}`)
+    expect(noFx.body.quote).toBeNull()
+    expect(noFx.body.provenance).toMatchObject({ modeled: false, note: expect.stringMatching(/no USD\/PHP rate/) })
+    expect(noFx.body.forwards).toHaveLength(13)
+    expect(noFx.body.budgetRate?.kind).toBe('budget')
+    expect(noFx.body.budgetRate?.usdPhp).toBeCloseTo(63.65, 2)
+    upsertPriceSnapshots([{ asOf: SNAP, symbol: 'USDPHP', price: PHP, source: 'BSP (demo snapshot)' }])
+    const spot = await call<FxBody>('GET', `${P}/fx?asOf=${AS_OF}`)
+    expect(spot.body.quote).toMatchObject({ usdPhp: PHP, kind: 'spot', source: 'snapshot:BSP (demo snapshot)' })
+    expect(spot.body.provenance).toEqual({ source: 'snapshot:BSP (demo snapshot)', asOf: SNAP, modeled: false })
+    const fwd = await call<FxBody>('GET', `${P}/fx?asOf=${AS_OF}&kind=forward&tenorMonths=6`)
+    expect(fwd.body).toMatchObject({ tenorMonths: 6, quote: { usdPhp: 63.611, kind: 'forward' }, provenance: { modeled: false } })
+    expect(fwd.body.provenance.note).toBeUndefined()
+    // A forward needs its tenor (never the spot under kind 'forward'); modeled follows the quote answered; a stand-in says so.
+    const noTenor = await call<ErrorBody>('GET', `${P}/fx?asOf=${AS_OF}&kind=forward`)
+    expect(noTenor.status).toBe(400)
+    expect(noTenor.body.issues?.[0].path).toBe('tenorMonths')
+    const budget = await call<FxBody>('GET', `${P}/fx?asOf=${AS_OF}&kind=budget`)
+    expect(budget.body).toMatchObject({ kind: 'budget', quote: { kind: 'budget' }, provenance: { modeled: true } })
+    expect(budget.body.provenance.note).toBeUndefined()
+    upsertPriceSnapshots([{ asOf: '2026-11-01', symbol: 'USDPHP', price: 62.9, source: 'BSP (demo snapshot)' }])
+    const standIn = await call<FxBody>('GET', `${P}/fx?asOf=2026-11-01&kind=budget`)
+    expect(standIn.body).toMatchObject({ kind: 'budget', quote: { kind: 'spot', usdPhp: 62.9 }, provenance: { modeled: false } })
+    expect(standIn.body.provenance.note).toMatch(/spot stands in for the budget rate/)
+
+    const calendar = await call<{ rows: unknown[]; next: unknown; provenance: { note?: string } }>('GET', `${P}/calendar`)
+    expect(calendar.body).toMatchObject({ rows: [], next: null })
+    expect(calendar.body.provenance.note).toMatch(/Stage 7/)
+    for (const path of ['/policy-events', '/tariffs', '/freight-routes', '/landed-params', '/coefficients']) {
+      const r = await call<Rows<unknown>>('GET', `${P}${path}`)
+      expect(r.status, path).toBe(200)
+      expect(r.body.rows.length, path).toBeGreaterThan(0)
+      expect(r.body.provenance.source, path).toBeTruthy()
+    }
+    expect((await call<Rows<unknown>>('GET', `${P}/tariffs?commodity=malt`)).body.rows).toHaveLength(3)
+    const models = await call<Rows<unknown>>('GET', `${P}/consumption-models`)
+    expect(models.body.rows).toEqual([])
+    expect(models.body.provenance.note).toMatch(/proc:seed-demo/)
+    expect((await call<Rows<unknown>>('GET', `${P}/suppliers`)).body.rows).toEqual([])
+    const budgets = await call<Rows<unknown> & { versions: unknown[] }>('GET', `${P}/budgets`)
+    expect(budgets.body).toMatchObject({ rows: [], versions: [] })
+    expect(budgets.body.provenance.note).toMatch(/No budget set/)
+  })
+})
+
+describe('overrides', () => {
+  it('POST /overrides: the desk is refused, the CFO writes a client figure the derivation shows; DELETE reverts it', async () => {
+    seedModeledMonth()
+    const body = { kind: 'requirement', target: ANCHOR, value: 75_000, note: 'client figure' }
+    const desk = await call<ErrorBody>('POST', `${P}/overrides`, body, { persona: 'desk' })
+    expect(desk.status).toBe(403)
+    expect(desk.body).toMatchObject({ error: 'persona_not_allowed', message: expect.stringMatching(/CFO/) })
+
+    const cfo = await call<{ kind: string; target: string; anchorId: string; before: number | null; after: number; affected: number; auditId: number; derivation: Derivation | null; recomputed: string[]; persona: string; authenticated: boolean }>('POST', `${P}/overrides?asOf=${AS_OF}`, body, { persona: 'cfo' })
+    expect(cfo.status).toBe(200)
+    // The client's OverrideResult (kind, target, derivation, auditId, recomputed) beside the service's outcome.
+    expect(cfo.body).toMatchObject({ kind: 'requirement', target: ANCHOR, anchorId: ANCHOR, before: 90_000, after: 75_000, affected: 2, recomputed: ['requirements', 'coverage', 'cfar'], persona: 'cfo', authenticated: false })
+    expect(cfo.body.auditId).toBeGreaterThan(0)
+    expect(cfo.body.derivation?.override).toMatchObject({ value: 75_000, persona: 'cfo', note: 'client figure' })
+    const drawer = await call<Derivation>('GET', `${P}/derivations/${ANCHOR}`)
+    expect(drawer.status).toBe(200)
+    expect(drawer.body.override).toMatchObject({ value: 75_000, persona: 'cfo' })
+    const req = await call<{ resolved: { sourceUsed: string; p50: number }[] }>('GET', `${P}/requirements?commodity=corn&from=2027-03&to=2027-03`)
+    expect(req.body.resolved[0]).toMatchObject({ sourceUsed: 'plan', p50: 75_000 })
+    expect((await call<Rows<{ actorPersona: string; action: string }>>('GET', `${P}/audit?entity=override`)).body.rows[0]).toMatchObject({ actorPersona: 'cfo', action: 'override' })
+
+    expect((await call('DELETE', `${P}/overrides/${ANCHOR}`, undefined, { persona: 'desk' })).status).toBe(403)
+    const revert = await call<{ kind: string; target: string; anchorId: string; reverted: number; derivation: Derivation | null; recomputed: string[] }>('DELETE', `${P}/overrides/${ANCHOR}`, undefined, { persona: 'cfo' })
+    expect(revert.status).toBe(200)
+    expect(revert.body.reverted).toBeGreaterThan(0)
+    expect(revert.body).toMatchObject({ kind: 'requirement', target: ANCHOR, anchorId: ANCHOR, recomputed: ['requirements', 'coverage', 'cfar'] })
+    expect((await call<Derivation>('GET', `${P}/derivations/${ANCHOR}`)).body.override).toBeNull()
+    expect((await call<{ resolved: { sourceUsed: string }[] }>('GET', `${P}/requirements?commodity=corn&from=2027-03&to=2027-03`)).body.resolved[0].sourceUsed).toBe('modeled')
+
+    expect((await call('GET', `${P}/derivations/req:corn:bmeg:2030-01`)).status).toBe(404)
+    const negative = await call<ErrorBody>('POST', `${P}/overrides`, { ...body, value: -1 }, { persona: 'cfo' })
+    expect(negative.status).toBe(400)
+    expect(negative.body.message).toMatch(/positive/)
+  })
+})
+
+describe('book writes', () => {
+  it('hedges, inventory and suppliers get generated ids and persona-stamped audit rows; inventory deletes', async () => {
+    const h1 = await call<{ id: string; status: string; hedgeAccounted: boolean; executedVia: string }>('POST', `${P}/hedges`, HEDGE, { persona: 'treasury' })
+    expect(h1.status).toBe(201)
+    expect(h1.body).toMatchObject({ status: 'draft', hedgeAccounted: false, executedVia: 'SMC' })
+    expect(h1.body.id).toMatch(/^HG-\d{8}-001$/)
+    const h2 = await call<{ id: string }>('POST', `${P}/hedges`, HEDGE, { persona: 'treasury' })
+    expect(h2.body.id).toMatch(/^HG-\d{8}-002$/)
+    const close = await call<ErrorBody>('POST', `${P}/hedges/${h1.body.id}/close`, { closePrice: 460, closeDate: '2026-11-12' }, { persona: 'treasury' })
+    expect(close.status).toBe(409)
+    expect(close.body).toMatchObject({ error: 'invalid_transition', from: 'draft', action: 'close' })
+    expect((await call('POST', `${P}/hedges/HG-nope/close`, { closePrice: 460, closeDate: '2026-11-12' })).status).toBe(404)
+    expect((await call<Rows<unknown>>('GET', `${P}/hedges?status=draft`)).body.rows).toHaveLength(2)
+    expect((await call<Rows<{ actorPersona: string; action: string }>>('GET', `${P}/audit?entity=hedge`)).body.rows[0]).toMatchObject({ actorPersona: 'treasury', action: 'create' })
+
+    const stock = await call<{ id: string; tonnes: number; tag: string }>('POST', `${P}/inventory`, { entityId: 'bmeg', commodity: 'corn', asOf: '2026-11-08', location: 'Mariveles silo', tonnes: 12_000, avgCostPhpT: 15_000 }, { persona: 'desk' })
+    expect(stock.status).toBe(201)
+    expect(stock.body).toMatchObject({ id: 'INV-bmeg-corn-2026-11-08-mariveles-silo', tonnes: 12_000, tag: 'live' })
+    expect((await call<Rows<unknown>>('GET', `${P}/inventory?commodity=corn`)).body.rows).toHaveLength(1)
+    expect((await call<Rows<{ actorPersona: string; action: string }>>('GET', `${P}/audit?entity=inventory`)).body.rows[0]).toMatchObject({ actorPersona: 'desk', action: 'create' })
+    // A second count on the natural key refreshes the row: 200, the same id, audited as an update.
+    const refreshed = await call<{ id: string; tonnes: number }>('POST', `${P}/inventory`, { entityId: 'bmeg', commodity: 'corn', asOf: '2026-11-08', location: 'Mariveles silo', tonnes: 11_500, avgCostPhpT: 15_000 }, { persona: 'desk' })
+    expect(refreshed.status).toBe(200)
+    expect(refreshed.body).toMatchObject({ id: stock.body.id, tonnes: 11_500 })
+    expect((await call<Rows<unknown>>('GET', `${P}/inventory?commodity=corn`)).body.rows).toHaveLength(1)
+    expect((await call<Rows<{ action: string }>>('GET', `${P}/audit?entity=inventory`)).body.rows.map((r) => r.action)).toEqual(['update', 'create'])
+    expect((await call('DELETE', `${P}/inventory/${stock.body.id}`, undefined, { persona: 'desk' })).status).toBe(204)
+    expect((await call('DELETE', `${P}/inventory/${stock.body.id}`, undefined, { persona: 'desk' })).status).toBe(404)
+    expect((await call<Rows<unknown>>('GET', `${P}/inventory`)).body.rows).toEqual([])
+
+    const supplier = await call<{ id: string; accredited: boolean }>('POST', `${P}/suppliers`, { name: 'Cargill Asia', kind: 'trader', commodities: ['corn', 'soymeal'] }, { persona: 'head_procurement' })
+    expect(supplier.status).toBe(201)
+    expect(supplier.body).toMatchObject({ id: 'SUP-cargill-asia', accredited: false })
+    expect((await call('POST', `${P}/suppliers`, { name: 'Cargill Asia', kind: 'trader', commodities: ['corn'] })).status).toBe(409)
+    expect((await call<Rows<unknown>>('GET', `${P}/suppliers?commodity=soymeal`)).body.rows).toHaveLength(1)
+    expect((await call<Rows<unknown>>('GET', `${P}/suppliers?commodity=malt`)).body.rows).toHaveLength(0)
+    expect((await call<Rows<{ actorPersona: string }>>('GET', `${P}/audit?entity=supplier`)).body.rows[0].actorPersona).toBe('head_procurement')
+  })
+
+  it('contracts: fixations are recorded by the persona and capped at the quantity plus tolerance', async () => {
+    seedSnapshots()
+    const { body: contract } = await call<{ id: string }>('POST', `${P}/contracts`, CONTRACT, { persona: 'desk' })
+    const fix = await call<{ id: string; contractId: string; tonnes: number }>('POST', `${P}/contracts/${contract.id}/fixations`, { fixedAt: '2026-11-09', tonnes: 30_000, futuresPrice: 455 }, { persona: 'desk' })
+    expect(fix.status).toBe(201)
+    expect(fix.body).toMatchObject({ contractId: contract.id, tonnes: 30_000 })
+    const over = await call<ErrorBody>('POST', `${P}/contracts/${contract.id}/fixations`, { fixedAt: '2026-11-10', tonnes: 40_000, futuresPrice: 456 }, { persona: 'desk' })
+    expect(over.status).toBe(409)
+    expect(over.body.message).toMatch(/above the contract/)
+    expect((await call('POST', `${P}/contracts/CT-nope/fixations`, { fixedAt: '2026-11-10', tonnes: 1, futuresPrice: 456 })).status).toBe(404)
+    const list = await call<{ rows: { id: string }[]; fixations: { contractId: string }[] }>('GET', `${P}/contracts?commodity=corn&status=draft`)
+    expect(list.body.rows.map((c) => c.id)).toEqual([contract.id])
+    expect(list.body.fixations).toHaveLength(1)
+    expect((await call<Rows<{ action: string; actorPersona: string }>>('GET', `${P}/audit?entity=contract&entityId=${contract.id}`)).body.rows.map((r) => r.action)).toEqual(['update', 'create'])
+    expect((await call('GET', `${P}/contracts/CT-nope`)).status).toBe(404)
+    // A contract naming a supplier that is not in the book is refused before any write, naming it (never a raw FOREIGN KEY 409).
+    const orphan = await call<ErrorBody>('POST', `${P}/contracts`, { ...CONTRACT, supplierId: 'SUP-nope' }, { persona: 'desk' })
+    expect(orphan.status).toBe(404)
+    expect(orphan.body).toMatchObject({ error: 'not_found', message: 'supplier SUP-nope not found' })
+    expect((await call<{ rows: unknown[] }>('GET', `${P}/contracts?commodity=corn`)).body.rows).toHaveLength(1)
+  })
+
+  it('a fixation on a DEMO contract is audited under the DEMO tag (the subject tag, as governance audits), so the demo counters stay honest', async () => {
+    seedSnapshots()
+    seedDemoContract()
+    expect(demoCounts()).toMatchObject({ proc_contracts: 1, proc_fixations: 0, proc_audit_log: 0 })
+    const fix = await call<{ contractId: string; tonnes: number }>('POST', `${P}/contracts/DEMO-CT-0001/fixations`, { fixedAt: '2026-11-09', tonnes: 20_000, futuresPrice: 455 }, { persona: 'desk' })
+    expect(fix.status).toBe(201)
+    expect(fix.body).toMatchObject({ contractId: 'DEMO-CT-0001', tonnes: 20_000 })
+    // The fixation inherits the contract's tag in the store (the hub's Fixation carries none); the audit row now does too.
+    expect(demoCounts()).toMatchObject({ proc_fixations: 1, proc_audit_log: 1 })
+    expect((await call<Rows<{ action: string; actorPersona: string }>>('GET', `${P}/audit?entity=contract&entityId=DEMO-CT-0001`)).body.rows[0]).toMatchObject({ action: 'update', actorPersona: 'desk' })
+  })
+
+  it('budgets: PUT writes the next version as admin and audits; GET lists the versions; from-strip skips unpriced lines', async () => {
+    const token = await admin()
+    const rows = [
+      { commodity: 'corn', month: '2027-01', budgetUsdT: 300, budgetPhpT: 19_095, fxAssumption: 63.65 },
+      { commodity: 'corn', month: '2027-02', budgetUsdT: 305, budgetPhpT: 19_413, fxAssumption: 63.65 },
+    ]
+    const v1 = await call<{ version: number; written: number; rows: { id: string; setBy: string; tag: string }[] }>('PUT', `${P}/budgets`, { fiscalYear: 2027, rows }, { token })
+    expect(v1.status).toBe(200)
+    expect(v1.body).toMatchObject({ version: 1, written: 2 })
+    expect(v1.body.rows[0]).toMatchObject({ id: 'B-2027-v1-corn-2027-01', setBy: 'admin', tag: 'live' })
+    expect((await call<{ version: number }>('PUT', `${P}/budgets`, { fiscalYear: 2027, rows }, { token })).body.version).toBe(2)
+    const all = await call<{ rows: unknown[]; versions: { version: number; rows: number; setBy: string }[] }>('GET', `${P}/budgets?fiscalYear=2027`)
+    expect(all.body.rows).toHaveLength(4)
+    expect(all.body.versions).toEqual([expect.objectContaining({ version: 1, rows: 2, setBy: 'admin' }), expect.objectContaining({ version: 2, rows: 2, setBy: 'admin' })])
+    expect((await call<{ rows: unknown[] }>('GET', `${P}/budgets?fiscalYear=2027&version=2`)).body.rows).toHaveLength(2)
+    expect((await call<Rows<{ actorPersona: string; entityId: string }>>('GET', `${P}/audit?entity=budget`)).body.rows[0]).toMatchObject({ actorPersona: 'admin', entityId: '2027:v2' })
+
+    const strip = await call<{ rows: unknown[]; skipped: { commodity: string; reason: string }[] }>('POST', `${P}/budgets/from-strip?asOf=${AS_OF}`, { fiscalYear: 2027, commodities: ['corn', 'soymeal'] }, { token })
+    expect(strip.status).toBe(200)
+    expect(strip.body.rows).toEqual([])
+    expect(strip.body.skipped.map((s) => s.commodity)).toEqual(['corn', 'soymeal'])
+  })
+
+  it('decisions: recorded by the persona with null benchmarks on an empty store, scored and backtested honestly', async () => {
+    const body = { commodity: 'corn', entityId: 'bmeg', kind: 'recommendation', targetMonth: '2027-03', action: 'buy_physical', tonnes: 10_000, rationale: 'ratable tranche' }
+    const rec = await call<{ id: string; asOf: string; benchmarks: Record<string, number | null>; policyVersion: number; outcome: unknown }>('POST', `${P}/decisions?asOf=${AS_OF}`, body, { persona: 'head_procurement' })
+    expect(rec.status).toBe(201)
+    expect(rec.body).toMatchObject({ asOf: AS_OF, benchmarks: { ratablePhpT: null, budgetLockPhpT: null, futuresCurvePhpT: null }, policyVersion: 1, outcome: null })
+    expect((await call<Rows<{ id: string }>>('GET', `${P}/decisions?commodity=corn`)).body.rows.map((d) => d.id)).toEqual([rec.body.id])
+    expect((await call<Rows<{ actorPersona: string }>>('GET', `${P}/audit?entity=decision`)).body.rows[0].actorPersona).toBe('head_procurement')
+    const past = await call<ErrorBody>('POST', `${P}/decisions?asOf=${AS_OF}`, { ...body, targetMonth: '2026-10' }, { persona: 'head_procurement' })
+    expect(past.status).toBe(400)
+    expect(past.body.message).toMatch(/before the as-of month/)
+    const score = await call<{ asOf: string; scored: number; skipped: { id: string }[] }>('POST', `${P}/decisions/score?asOf=${AS_OF}`)
+    expect(score.body).toMatchObject({ asOf: AS_OF, scored: 0 })
+    expect(score.body.skipped.map((s) => s.id)).toEqual([rec.body.id])
+    const backtest = await call<{ n: number; scored: number; pBeatRatable: number | null; provenance: { note?: string } }>('GET', `${P}/decisions/backtest?commodity=corn&asOf=${AS_OF}`)
+    expect(backtest.body).toMatchObject({ n: 1, scored: 0, pBeatRatable: null })
+    expect(backtest.body.provenance.note).toMatch(/Track record building/)
+  })
+})
+
+describe('coefficient edits', () => {
+  it('PUT /coefficients/:id re-evaluates the models reading the coefficient: a value edit and a profile edit move the modeled P50; a bad edit is a 400 that changes nothing', async () => {
+    seedCornModel()
+    const token = await admin()
+    type Req = { resolved: { p50: number; sourceUsed: string }[]; rows: RequirementLine[] }
+    const path = `${P}/requirements?commodity=corn&from=2027-03&to=2027-03`
+    const before = (await call<Req>('GET', path)).body
+    expect(before.resolved[0]).toMatchObject({ sourceUsed: 'modeled' })
+    expect(before.resolved[0].p50).toBeCloseTo((1_069_200 * 0.96) / 12, 6)
+
+    const edit = await call<{ id: string; value: number; recomputedRows: number }>('PUT', `${P}/coefficients/corn_share_feed`, { value: 0.5 }, { token })
+    expect(edit.status).toBe(200)
+    expect(edit.body).toMatchObject({ id: 'corn_share_feed', value: 0.5, recomputedRows: 1 })
+    const after = (await call<Req>('GET', path)).body
+    expect(after.resolved[0].p50).toBeCloseTo(before.resolved[0].p50 * 1.25, 6)
+    expect(after.rows[0]).toMatchObject({ id: 'MOD-bmeg-corn-2027-03-base', asOf: SNAP })
+    expect(after.rows[0].derivation?.inputs.find((i) => i.anchorId === 'corn_share_feed')?.value).toBe(0.5)
+
+    const flat = await call<{ id: string; recomputedRows: number; profile: number[] | null }>('PUT', `${P}/coefficients/feed_season`, { value: 1, profile: Array.from({ length: 12 }, () => 1) }, { token })
+    expect(flat.status).toBe(200)
+    expect(flat.body).toMatchObject({ id: 'feed_season', recomputedRows: 1 })
+    const flatP50 = (1_000_000 * 2.7 * 0.5 * 0.99) / 12
+    expect((await call<Req>('GET', path)).body.resolved[0].p50).toBeCloseTo(flatP50, 6)
+
+    const zero = await call<ErrorBody>('PUT', `${P}/coefficients/corn_share_feed`, { value: 0 }, { token })
+    expect(zero.status).toBe(400)
+    expect(zero.body.issues?.[0].path).toBe('value')
+    const short = await call<ErrorBody>('PUT', `${P}/coefficients/feed_season`, { value: 1, profile: [1, 1, 1] }, { token })
+    expect(short.status).toBe(400)
+    expect(short.body.issues?.[0].path).toBe('profile')
+    expect((await call<Req>('GET', path)).body.resolved[0].p50).toBeCloseTo(flatP50, 6)
+    expect((await call<Rows<{ id: string; value: number }>>('GET', `${P}/coefficients`)).body.rows.find((c) => c.id === 'corn_share_feed')?.value).toBe(0.5)
+  })
+})

@@ -364,8 +364,8 @@ function modelsUsing(coefficientId: string): ConsumptionModel[] {
   return listConsumptionModels().filter((m) => m.spec.coefficientIds.some((id) => stripDivisor(id) === coefficientId) || m.spec.driver.seasonalityCoefficientId === coefficientId)
 }
 
-/** Re-evaluate every model that lists the coefficient (after its patch); returns the modeled rows written. */
-function recomputeDependents(coefficientId: string): number {
+/** Re-evaluate every model that lists the coefficient (after its patch or override); returns the modeled rows written. PUT /coefficients/:id calls it beside patchCoefficient in one transaction, so an admin edit moves the modeled figures as an override does. */
+export function recomputeDependents(coefficientId: string): number {
   const coefficients = listCoefficients()
   return modelsUsing(coefficientId).reduce((n, m) => n + recomputeModeledRows(m, coefficients), 0)
 }

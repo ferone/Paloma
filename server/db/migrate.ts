@@ -9,6 +9,8 @@ const MIGRATIONS_DIR = fileURLToPath(new URL('./migrations', import.meta.url))
 // Ranges are reserved per domain so parallel work never collides:
 //   001-009 core · 010-019 portfolio · 020-029 quant · 030-039 market data
 //   040-049 macro/ai · 050-059 ml · 060-069 markets · 070-079 multi-asset
+//   080-089 procurement (080 core · 081 book · 082 landed cost · 083 governance ·
+//   084 decisions/alerts · 085 external data · 086 forecasts · 087 strategy)
 //
 // A file whose first line is `-- migrate:foreign-keys-off` runs with foreign
 // keys disabled (needed to rebuild a referenced table: create/copy/drop/rename).

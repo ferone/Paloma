@@ -74,6 +74,7 @@ server/
   lib/env.ts     typed config; integrationStatus()
   db/            client.ts (better-sqlite3, WAL), migrate.ts, migrations/NNN_*.sql, repo.ts (settings, artifacts, prices_daily, job_runs)
   <domain>/      portfolio · quant · marketdata · macro · ai · ml — each exports `router` from router.ts
+                 ai = reports + assistant (chat, SSE) + analyst (page readings: GET/POST /api/ai/analyst/read, table ai_analyses, one shared monthly cap)
   services/      yahoo-finance.service.ts (live quotes/history)
   data/          static curated datasets (gold-only modeled WGC splits, universe-derived liquidity instruments, market events), NOT the marketdata domain
 src/
@@ -85,6 +86,7 @@ src/
 ```
 
 ### Conventions that span files
+- **AI on a page:** a page publishes what it shows with `useAssistantContext(build, deps)` (or `<AssistantContextSource>` inside render props; PURE builders in `src/features/assistant/summaries*.ts`, no wall-clock text so the digest stays stable). The assistant (Ctrl+J) and the `<AiAnalyst />` panel ("What the data says", mounted once per section after `<Outlet />`, never on Data Center/Settings or `/macro/analyst`) both read that registry. Trusted server blocks for a new section: `registerBlockProvider(section, fn)` from `server/ai/analyst/providers.ts` at the domain router's import. Readings are cached per (route, asset, summary digest, server as-of) and cost ≈ $0.02; e2e runs with the OpenRouter key blanked so it can never bill.
 - **Adding a server domain:** create `server/<domain>/router.ts`, then mount it in `server/routes/index.ts`. Server-internal relative imports must end in `.js` (ESM), even for `.ts` files.
 - **Adding a client section:** create `src/features/<x>/routes.tsx` exporting `routes: RouteObject[]`, then spread it in `src/app/router.tsx` and add a nav entry in `src/app/nav.ts`. Pages are `lazy()` and wrapped with `page()`.
 - **Migrations:** numbered SQL files applied once, in order, inside a transaction. Ranges are reserved per domain: 001–009 core, 010 portfolio, 020 quant, 030 marketdata, 040 macro/ai, 050 ml, 060 markets, 070 multi-asset. Never edit an applied migration; add a new one.

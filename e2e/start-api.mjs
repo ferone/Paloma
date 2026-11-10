@@ -10,7 +10,9 @@ import { resolve } from 'node:path'
 const db = resolve('data/e2e.db')
 for (const f of [db, `${db}-wal`, `${db}-shm`]) rmSync(f, { force: true })
 
-const env = { ...process.env, DB_PATH: db, SCHEDULER: '0', OFFLINE: '1', PORT: process.env.E2E_API_PORT || '3901' }
+// OPENROUTER_API_KEY is set to '' on purpose: dotenv never overrides a variable that
+// is already set, so .env cannot re-inject a real key and the suite can never bill OpenRouter.
+const env = { ...process.env, DB_PATH: db, SCHEDULER: '0', OFFLINE: '1', OPENROUTER_API_KEY: '', PORT: process.env.E2E_API_PORT || '3901' }
 const shell = process.platform === 'win32'
 
 // The demo seed prices its trades from real Yahoo closes (free), so it runs online;

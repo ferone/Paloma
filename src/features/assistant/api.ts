@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { normalizeRoute, summaryDigest, type AnalystReadRequest, type AnalystReadResponse } from '@shared/analyst'
 import type { NotConfigured } from '@shared/api'
 import { createSseParser, type AssistantChatRequest, type AssistantDone, type AssistantSettings, type AssistantUsage } from '@shared/assistant'
 import { api } from '../../api/client'
+import { isNotConfigured } from '../../ui'
 
 // /api/ai/assistant: the chat stream (fetch + SSE, axios cannot stream) and
 // TanStack Query hooks for usage and settings. Keys are prefixed 'assistant'.
@@ -85,6 +87,35 @@ export function useAssistantSettings() {
   return useQuery({
     queryKey: ['assistant', 'settings'],
     queryFn: async () => (await api.get<AssistantSettings>('/ai/assistant/settings')).data,
+  })
+}
+
+// ── AI analyst (page readings) ──────────────────────────────────────────────
+// One cache entry per (route, asset, digest of the RAW summary): the free GET
+// lookup and the paid POST share it, so a revisit never re-bills.
+
+export const analystKey = (route: string, asset: string | null, digest: string) => ['assistant', 'analyst', route, asset, digest] as const
+
+/** Free cache lookup; enabled only once the page has published a summary. */
+export function useAnalystRead(route: string, asset: string | null, digest: string, enabled: boolean) {
+  return useQuery({
+    queryKey: analystKey(route, asset, digest),
+    enabled,
+    staleTime: 60_000,
+    queryFn: async () => (await api.get<AnalystReadResponse | NotConfigured>('/ai/analyst/read', { params: { route, asset: asset ?? undefined, digest } })).data,
+  })
+}
+
+/** Paid generation (or a cache hit). 120 s timeout: a Sonnet call with ~6k tokens in outlasts the 15 s axios default. */
+export function useReadPage() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (req: AnalystReadRequest) => (await api.post<AnalystReadResponse | NotConfigured>('/ai/analyst/read', req, { timeout: 120_000 })).data,
+    onSuccess: (data, req) => {
+      if (isNotConfigured(data)) return
+      qc.setQueryData(analystKey(normalizeRoute(req.route), req.asset ?? null, summaryDigest(req.page.summary)), data)
+      if (data.status === 'fresh') qc.setQueryData<AssistantUsage>(['assistant', 'usage'], (u) => (u ? { ...u, monthSpendUsd: data.monthSpendUsd, capUsd: data.capUsd } : u))
+    },
   })
 }
 

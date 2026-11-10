@@ -13,6 +13,8 @@ import { PERIODS, periodReturns, rebase, returnCorrelation, type Period } from '
 import { seriesColor, shortSymbol, symbolLabel } from '../lib/symbols'
 import { useChartTheme } from '../charts/chartTheme'
 import { dateTick, rechartsStyle } from '../charts/recharts'
+import { useAssistantContext } from '../../assistant/context'
+import { comparisonSummary } from '../../assistant/summaries-pages'
 
 const RANGES = ['1M', '3M', '6M', '1Y', '5Y', 'MAX'] as const satisfies readonly TimeRange[]
 
@@ -151,6 +153,7 @@ function ReturnsAndCorrelation({ symbols }: { symbols: string[] }) {
   const rows = useMemo(() => series.map((s) => ({ symbol: s.symbol, r: periodReturns(s.bars) })), [series])
   const matrix = useMemo(() => series.map((a) => series.map((b) => (a === b ? 1 : returnCorrelation(a.bars, b.bars)))), [series])
   const asOf = series.map((s) => s.bars.at(-1)?.date.slice(0, 10)).filter(Boolean).sort().at(-1) ?? null
+  useAssistantContext(() => (loading ? null : comparisonSummary(symbols, rows, matrix, asOf)), [loading, symbols, rows, matrix, asOf])
 
   const cols: Column<(typeof rows)[number]>[] = [
     { key: 'symbol', header: 'Instrument', cell: (r) => <span className="num font-medium text-foreground" title={symbolLabel(r.symbol)}>{shortSymbol(r.symbol)}</span>, sortValue: (r) => r.symbol },

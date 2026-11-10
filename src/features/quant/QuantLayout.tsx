@@ -7,6 +7,7 @@ import { useSettings } from '../../store/settings-context'
 import { fmtAge, fmtDate } from '../../design/format'
 import { Button, PageHeader, RouteTabs, Segmented } from '../../ui'
 import { useQuantStatus, useRecompute } from './api'
+import { AiAnalyst } from '../assistant/AiAnalyst'
 import { useAssistantContext } from '../assistant/context'
 
 export interface QuantOutletContext {
@@ -95,6 +96,7 @@ export function QuantLayout() {
         ]}
       />
       <Outlet context={{ asset, mode } satisfies QuantOutletContext} />
+      <AiAnalyst density="dense" className="mt-4" />
     </>
   )
 }

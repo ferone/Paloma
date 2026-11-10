@@ -2,6 +2,7 @@ import { Outlet } from 'react-router-dom'
 import { UNIVERSE } from '@shared/universe'
 import { useSettings } from '../../store/settings-context'
 import { PageHeader, RouteTabs } from '../../ui'
+import { AiAnalyst } from '../assistant/AiAnalyst'
 
 export function MarketsLayout() {
   const { asset: metal } = useSettings()
@@ -25,6 +26,7 @@ export function MarketsLayout() {
         ]}
       />
       <Outlet />
+      <AiAnalyst density="dense" className="mt-4" />
     </>
   )
 }

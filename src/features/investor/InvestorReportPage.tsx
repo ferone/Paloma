@@ -10,6 +10,9 @@ import { Button, EmptyState, ErrorNote, PanelSkeleton } from '../../ui'
 import { fmtDate, fmtNum, fmtPct, fmtPctSigned, fmtUsd, fmtUsdCompact } from '../../design/format'
 import { signColor } from '../../design/tokens'
 import { NavChart } from './NavChart'
+import { AiAnalyst } from '../assistant/AiAnalyst'
+import { useAssistantContext } from '../assistant/context'
+import { investorSummary } from '../assistant/summaries-pages'
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const SLEEVE_LABEL: Record<string, string> = { physical: 'Direct holdings', etf: 'ETFs', futures: 'Futures', equity: 'Equities', cash: 'Cash' }
@@ -25,6 +28,7 @@ export default function InvestorReportPage() {
   const perf = useQuery({ queryKey: ['portfolio', 'performance', DEFAULT_BENCHMARK], queryFn: async () => (await api.get<PerformanceResponse>('/portfolio/performance', { params: { benchmark: DEFAULT_BENCHMARK } })).data })
   const risk = useQuery({ queryKey: ['portfolio', 'risk'], queryFn: async () => (await api.get<RiskResponse>('/portfolio/risk')).data })
   const holdings = useQuery({ queryKey: ['portfolio', 'holdings'], queryFn: async () => (await api.get<HoldingsResponse>('/portfolio/holdings')).data })
+  useAssistantContext(() => investorSummary(summary.data, perf.data, risk.data, holdings.data), [summary.data, perf.data, risk.data, holdings.data])
   const commentary = useQuery({
     queryKey: ['ai', 'reports', 'portfolio_commentary', 'latest'],
     queryFn: async () => {
@@ -236,6 +240,8 @@ export default function InvestorReportPage() {
       <footer className="border-t border-border pt-4 text-[10px] leading-relaxed text-muted">
         Figures are unaudited and computed from the fund ledger with Yahoo Finance closing prices; futures are marked to the front-month contract and direct holdings (vault bullion, custody balances) to each asset's reference price. NAV is struck on business days; assets that trade around the clock are marked at the business-day close, so weekend moves appear in the following business day{s.warnings.length > 0 ? ` (${s.warnings.length} data warning${s.warnings.length > 1 ? 's' : ''})` : ''}. Past performance is not a reliable indicator of future results. The value of investments can fall as well as rise. This document is for information only and does not constitute an offer or solicitation. Fund NAV {fmtUsd(s.nav, 0)} as of {fmtDate(s.asOf)}.
       </footer>
+      {/* Internal reading, never printed: LPs get the manager-reviewed commentary above. */}
+      <AiAnalyst className="mt-8" />
     </article>
   )
 }

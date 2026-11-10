@@ -1,3 +1,5 @@
+import { useAssistantContext } from '../../assistant/context'
+import { runsSummary } from '../../assistant/summaries-pages'
 import type { MlRunSummary } from '@shared/ml'
 import { UNIVERSE } from '@shared/universe'
 import { fmtDate, fmtDateTime, fmtNum } from '../../../design/format'
@@ -19,6 +21,7 @@ export default function RunsPage() {
   const { asset } = useSettings()
   const runs = useMlRuns(asset)
   const status = useMlStatus()
+  useAssistantContext(() => (runs.data ? runsSummary(runs.data) : null), [runs.data])
   const py = status.data?.python
 
   const columns: Column<MlRunSummary>[] = [

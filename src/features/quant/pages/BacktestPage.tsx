@@ -1,3 +1,5 @@
+import { useAssistantContext } from '../../assistant/context'
+import { backtestSummary } from '../../assistant/summaries-pages'
 import { Link } from 'react-router-dom'
 import { isQuantEmpty, type BacktestDecisionRow, type BacktestInstrumentRow, type BacktestView, type GateAblationRow } from '@shared/quant'
 import { UNIVERSE } from '@shared/universe'
@@ -50,6 +52,7 @@ const GATE_COLS: Column<GateAblationRow>[] = [
 function Backtest({ b }: { b: BacktestView }) {
   const t = b.totals
   const gates = useGates(b.metal)
+  useAssistantContext(() => backtestSummary(b, gates.data), [b, gates.data])
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-4 rounded-lg border border-border bg-surface p-4 sm:grid-cols-3 lg:grid-cols-6">

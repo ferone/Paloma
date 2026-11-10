@@ -1,3 +1,6 @@
+import { isQuantEmpty } from '@shared/quant'
+import { useAssistantContext } from '../../assistant/context'
+import { spreadsSummary } from '../../assistant/summaries-pages'
 import { Link } from 'react-router-dom'
 import { useState } from 'react'
 import type { InstrumentListItem } from '@shared/quant'
@@ -27,6 +30,7 @@ function Spreads({ items, root }: { items: InstrumentListItem[]; root: string })
   const options = items.filter((i) => i.id.startsWith(`${root}.`) && (i.kind === 'calendar' || i.kind === 'butterfly'))
   const [id, setId] = useState(options.find((o) => o.kind === 'butterfly')?.id ?? options[0]?.id ?? '')
   const q = useInstrument(id || undefined)
+  useAssistantContext(() => (q.data && !isQuantEmpty(q.data) ? spreadsSummary(q.data, mode) : null), [q.data, mode])
   if (options.length === 0) {
     return (
       <Panel>

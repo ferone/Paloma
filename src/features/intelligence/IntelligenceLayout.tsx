@@ -1,3 +1,4 @@
+import { AiAnalyst } from '../assistant/AiAnalyst'
 import { Outlet } from 'react-router-dom'
 import { UNIVERSE } from '@shared/universe'
 import { useSettings } from '../../store/settings-context'
@@ -23,6 +24,7 @@ export function IntelligenceLayout() {
         ]}
       />
       <Outlet />
+      <AiAnalyst density="dense" className="mt-4" />
     </>
   )
 }

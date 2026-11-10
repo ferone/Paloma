@@ -10,6 +10,8 @@ import { useCurve } from '../api'
 import { QuantQuery } from '../components/QuantQuery'
 import { ContangoExplainer } from '../components/glossary'
 import { useQuantContext } from '../QuantLayout'
+import { useAssistantContext } from '../../assistant/context'
+import { quantCurveSummary } from '../../assistant/summaries-pages'
 
 /** Term structure of every enabled asset with listed futures, the asset in focus first (a cash-only asset such as barley has none). */
 export default function CurvePage() {
@@ -52,6 +54,8 @@ function CurveBlock({ root }: { root: string }) {
 }
 
 function Curve({ c }: { c: CurveView }) {
+  // Each root publishes its own block; the registry joins them for the assistant and the analyst.
+  useAssistantContext(() => quantCurveSummary(c), [c])
   const curves = useMemo(() => {
     const out: CurveSeries[] = []
     if (c.points.length) out.push({ key: 'latest', label: `settle ${fmtDate(c.asOf)}`, color: ASSET_COLOR[c.metal], nodes: c.points.filter((p) => p.days !== null).map((p) => ({ days: p.days!, label: p.label, price: p.price, active: p.active })) })

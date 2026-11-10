@@ -1,13 +1,15 @@
-import { Outlet } from 'react-router-dom'
+import { Outlet, useLocation } from 'react-router-dom'
 import { RiRefreshLine } from 'react-icons/ri'
 import { Button, PageHeader, RouteTabs } from '../../ui'
 import { useSettings } from '../../store/settings-context'
 import { fmtAge } from '../../design/format'
 import { UNIVERSE } from '@shared/universe'
+import { AiAnalyst } from '../assistant/AiAnalyst'
 import { errorMessage, useMacroDashboard, useMacroRefresh } from './api'
 
 export function MacroLayout() {
   const { asset } = useSettings()
+  const { pathname } = useLocation()
   const dash = useMacroDashboard(asset)
   const refresh = useMacroRefresh()
   const jobs = dash.data?.refresh
@@ -47,6 +49,8 @@ export function MacroLayout() {
         ]}
       />
       <Outlet />
+      {/* No AI reading of AI reports: the analyst page keeps its own reader. */}
+      {!pathname.startsWith('/macro/analyst') && <AiAnalyst density="dense" className="mt-4" />}
     </>
   )
 }

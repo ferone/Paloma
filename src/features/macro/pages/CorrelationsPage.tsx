@@ -1,3 +1,5 @@
+import { useAssistantContext } from '../../assistant/context'
+import { correlationsSummary } from '../../assistant/summaries-pages'
 import { CHART_INITIAL_SIZE } from '../../../design/tokens'
 import { useMemo, useState, type CSSProperties } from 'react'
 import { CartesianGrid, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
@@ -24,6 +26,7 @@ export default function CorrelationsPage() {
   const { asset } = useSettings()
   const [win, setWin] = useState<'63' | '252'>('63')
   const q = useCorrelations(asset, Number(win))
+  useAssistantContext(() => (q.data ? correlationsSummary(q.data, Number(win)) : null), [q.data, win])
 
   return (
     <div className="space-y-5">

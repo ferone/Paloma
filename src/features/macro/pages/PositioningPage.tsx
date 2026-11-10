@@ -10,6 +10,8 @@ import { signColor, CHART_INITIAL_SIZE } from '../../../design/tokens'
 import { useCot } from '../api'
 import { tickMonth, useChartColors } from '../lib'
 import { cotStanceLabel } from '../cot'
+import { useAssistantContext } from '../../assistant/context'
+import { positioningSummary } from '../../assistant/summaries-pages'
 
 export default function PositioningPage() {
   const { asset } = useSettings()
@@ -71,6 +73,7 @@ function MarketSection({ asset }: { asset: AssetId }) {
 }
 
 function MarketBody({ data, asset }: { data: CotResponse; asset: AssetId }) {
+  useAssistantContext(() => positioningSummary(asset, data), [asset, data])
   const l = data.latest!
   const spec = l.categories.find((c) => c.speculator)
   const who = data.speculator

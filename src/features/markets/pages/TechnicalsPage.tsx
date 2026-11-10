@@ -1,3 +1,5 @@
+import { useAssistantContext } from '../../assistant/context'
+import { technicalsSummary } from '../../assistant/summaries-pages'
 import { useMemo } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import clsx from 'clsx'
@@ -61,6 +63,7 @@ export default function TechnicalsPage() {
     return { ...out, cross: cross ? { ...cross, date: bars[cross.index].date } : null, signals, aggregate: aggregateSignals(valid) }
   }, [q.data])
 
+  useAssistantContext(() => (ind ? technicalsSummary(ind, symbol) : null), [ind, symbol])
   const mas: MaLine[] = useMemo(
     () =>
       ind

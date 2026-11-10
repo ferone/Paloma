@@ -14,6 +14,9 @@ import { fmtAge, fmtNum, fmtPct, fmtPctSigned, fmtQuote, fmtSigned, fmtUsd, fmtU
 import { PALETTE, signColor, TIER } from '../../design/tokens'
 import { useChartWidth } from '../../charts/frame'
 import { pickColumns } from './strip'
+import { AiAnalyst } from '../assistant/AiAnalyst'
+import { useAssistantContext } from '../assistant/context'
+import { overviewSummary } from '../assistant/summaries-pages'
 
 const SLEEVE_LABEL: Record<Sleeve, string> = {
   physical: 'Direct holdings',
@@ -38,6 +41,7 @@ export default function OverviewPage() {
     refetchInterval,
   })
 
+  useAssistantContext(() => (q.data ? overviewSummary(q.data) : null), [q.data])
   const today = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date())
   // Shared landing page: fund-owned panels show only when the fund module is on;
   // shared panels (markets, opportunities, macro, model) are filtered to the enabled modules' assets.
@@ -73,6 +77,7 @@ export default function OverviewPage() {
             <MacroPanel regime={q.data.macro?.data.regime ?? null} drivers={q.data.macro?.data.drivers ?? null} generatedAt={q.data.macro?.generatedAt ?? null} />
             <MlPanel predictions={q.data.ml?.data.predictions?.filter((p) => inScope(p.asset)) ?? null} generatedAt={q.data.ml?.generatedAt ?? null} />
           </div>
+          <AiAnalyst />
         </div>
       )}
     </>

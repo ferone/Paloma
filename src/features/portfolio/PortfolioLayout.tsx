@@ -1,3 +1,4 @@
+import { AiAnalyst } from '../assistant/AiAnalyst'
 import { Outlet } from 'react-router-dom'
 import { PageHeader, RouteTabs } from '../../ui'
 
@@ -19,6 +20,7 @@ export function PortfolioLayout() {
         ]}
       />
       <Outlet />
+      <AiAnalyst density="dense" className="mt-4" />
     </>
   )
 }

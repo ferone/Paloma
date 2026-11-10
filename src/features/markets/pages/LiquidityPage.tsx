@@ -10,6 +10,8 @@ import { fmtCompact, fmtDate, fmtNum, fmtPct, fmtUsdCompact } from '../../../des
 import { useLiquidity, useLiquidityHistory } from '../hooks'
 import { useChartTheme, type ChartTheme } from '../charts/chartTheme'
 import { dateTick, rechartsStyle } from '../charts/recharts'
+import { useAssistantContext } from '../../assistant/context'
+import { liquiditySummary } from '../../assistant/summaries-pages'
 
 /** "GC $100 = 100 oz, ZC $50 = 5,000 bu, …" for the enabled assets with futures. */
 function pointValuesLine(assets: readonly AssetId[]): string {
@@ -27,6 +29,7 @@ type Range = (typeof RANGES)[number]
 export default function LiquidityPage() {
   const { asset: metal } = useSettings()
   const snap = useLiquidity(metal)
+  useAssistantContext(() => (snap.data ? liquiditySummary(snap.data) : null), [snap.data])
   return (
     <div className="space-y-4">
       <p className="text-xs text-muted">

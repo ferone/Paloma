@@ -3,7 +3,7 @@
 // engine is server/procurement/strategy/* (Stage 9); the CFaR type and the substitution rule
 // live in shared/procurement.ts. PURE: types + constants.
 import type { Provenance } from '../api.js'
-import type { ProcCommodityId, Persona } from '../procurement.js'
+import type { ProcCommodityId } from '../procurement.js'
 import type { ValidationStatus } from './forecast.js'
 
 export type RecommendationAction = 'buy_now' | 'layer' | 'wait' | 'restrict'
@@ -134,9 +134,5 @@ export type SignalKey = keyof typeof SIGNAL_WEIGHTS
 /** Inflation-adjusted price percentile rule (4-year lookback): buy below the 30th, hold the minimum above the 80th. */
 export const VALUE_TRIGGER = { buyPct: 0.3, restrictPct: 0.8, lookbackMonths: 48 } as const
 
-/** What the Strategy page submits when the desk accepts a recommendation. */
-export interface SubmitRecommendationBody {
-  recommendationId: number
-  persona: Persona
-  note: string | null
-}
+// The Strategy page accepts a recommendation with POST /approvals/from-recommendation
+// (approvalFromRecommendationSchema in shared/procurement.ts; the persona travels in the header).

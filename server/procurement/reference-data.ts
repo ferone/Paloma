@@ -123,8 +123,10 @@ const route = (id: string, origin: string, originLabel: string, dischargePort: s
 
 /** Every modeled freight estimate is low confidence until a CFR Manila quote replaces it; the two Atlantic proxies carry a bunker beta. */
 export const FREIGHT_ROUTES: FreightRoute[] = [
-  route('us_gulf', 'US', 'US Gulf', 'Batangas', 'Panamax', 'low', '82–90 at Gulf–Japan 76: proxy route × distance factor + parcel premium (Modeled)', { proxySeries: 'FRT_GULF_JAPAN', distanceFactor: 1.1, parcelPremiumUsdT: 4, bunkerBeta: 0.05, lowUsdT: 82, highUsdT: 90 }),
-  route('us_pnw', 'US', 'US Pacific Northwest', 'Batangas', 'Panamax', 'low', '48–55 at PNW–Japan: proxy route × distance factor + parcel premium (Modeled)', { proxySeries: 'FRT_PNW_JAPAN', distanceFactor: 1.3, parcelPremiumUsdT: 3, bunkerBeta: 0.05, lowUsdT: 48, highUsdT: 55 }),
+  // The two proxy routes carry a fixed estimate too (the research range's midpoint): the pure engine uses it only
+  // while the proxy series is empty (before the first npm run proc:data), labelled 'fixed estimate', Modeled.
+  route('us_gulf', 'US', 'US Gulf', 'Batangas', 'Panamax', 'low', '82–90 at Gulf–Japan 76: proxy route × distance factor + parcel premium (Modeled); 86 fixed estimate while the proxy series is empty', { proxySeries: 'FRT_GULF_JAPAN', distanceFactor: 1.1, parcelPremiumUsdT: 4, bunkerBeta: 0.05, fixedUsdT: 86, lowUsdT: 82, highUsdT: 90 }),
+  route('us_pnw', 'US', 'US Pacific Northwest', 'Batangas', 'Panamax', 'low', '48–55 at PNW–Japan: proxy route × distance factor + parcel premium (Modeled); 52 fixed estimate while the proxy series is empty', { proxySeries: 'FRT_PNW_JAPAN', distanceFactor: 1.3, parcelPremiumUsdT: 3, bunkerBeta: 0.05, fixedUsdT: 52, lowUsdT: 48, highUsdT: 55 }),
   route('brazil_santos', 'BR', 'Brazil (Santos / Paranaguá)', 'Batangas', 'Panamax', 'low', 'Brazil–Shanghai 2025Q3 39–42 scaled ×1.4 (Modeled)', { fixedUsdT: 60, lowUsdT: 55, highUsdT: 65 }),
   route('argentina_upriver', 'AR', 'Argentina (Up-River / Rosario)', 'Batangas', 'Panamax', 'low', 'Fixed estimate (Modeled)', { fixedUsdT: 66, lowUsdT: 60, highUsdT: 72 }),
   route('myanmar_yangon', 'MM', 'Myanmar (Yangon)', 'Batangas', 'Supramax', 'low', 'Regional parcel, fixed estimate (Modeled)', { fixedUsdT: 38 }),

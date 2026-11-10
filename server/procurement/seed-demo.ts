@@ -63,6 +63,7 @@ import { basename } from 'node:path'
 import { dbPath } from '../db/client.js'
 import type { JobContext } from '../jobs/registry.js'
 import {
+  PROC_COMMODITY_IDS,
   isoDateSchema,
   monthOf,
   monthRange,
@@ -88,7 +89,7 @@ import { preRegisteredBenchmarks, recordDecision, type DecisionBody, type PreReg
 import { governanceFx } from './fx.js'
 import { submit, transition } from './governance.js'
 import { runMark } from './jobs.js'
-import { budgetsFromStrip, type BudgetsFromStrip } from './landedCost.js'
+import { DEFAULT_ORIGINS, budgetsFromStrip, type BudgetsFromStrip } from './landedCost.js'
 import { contractSymbol, settleFor } from './prices.js'
 import {
   ProcInvariantError,
@@ -102,6 +103,7 @@ import {
   getContract,
   getHedge,
   getSupplier,
+  landedParamsFor,
   listApprovals,
   listAudit,
   listBudgets,
@@ -114,6 +116,7 @@ import {
   upsertContract,
   upsertHedge,
   upsertInventory,
+  upsertLandedParams,
   upsertPriceSnapshots,
   upsertRequirements,
   upsertSupplier,
@@ -157,6 +160,8 @@ export interface SeedReport {
   governance: { approvals: Record<string, number>; applied: string[]; skipped: string[] }
   /** Budget rows written by this run (0 when the fiscal year was already seeded) and the lines or months the strip could not price. */
   budgets: { written: number; existing: number; skipped: BudgetsFromStrip['skipped'] }
+  /** DEMO per-origin landed-cost parameter rows written (the modeled arrastre charge the live base rows leave as a required input). */
+  landedParams: number
   /** Decision ids recorded by this run, the ones skipped (already recorded, target month past) and the ones no benchmark resolves for yet (header). */
   decisions: { recorded: string[]; skipped: string[]; unresolved: string[] }
   /** runMark's one-line summary. */
@@ -527,6 +532,40 @@ function seedGovernance(ctx: SeedContext, clock: string): SeedReport['governance
   return out
 }
 
+/** Modeled arrastre / stevedoring charge of the demo, PHP/t (a private-berth estimate; a live install enters its own). */
+export const DEMO_HANDLING_PHP_T = 420
+
+/**
+ * The live base landed-params rows leave the arrastre charge NULL on purpose (a required input of a
+ * live install, an explicit empty state). The demo cannot price a single import tonne without it, so
+ * the seed writes one DEMO row per (line, import origin) that copies the line's base row and fills the
+ * charge with a modeled 420 PHP/t — hatched as Modeled on every waterfall, cleared with the demo, never
+ * touching the live rows (new ids, so the repo's tag rule admits them).
+ */
+function seedLandedParams(): number {
+  let written = 0
+  for (const line of PROC_COMMODITY_IDS) {
+    for (const origin of DEFAULT_ORIGINS[line]) {
+      if (origin === 'PH') continue
+      const base = landedParamsFor(line, origin)
+      if (!base || base.handlingPhpT != null) continue
+      upsertLandedParams(
+        {
+          ...base,
+          id: `${line}:${origin}`,
+          origin,
+          handlingPhpT: DEMO_HANDLING_PHP_T,
+          source: `${base.source} · DEMO: arrastre / stevedoring ${DEMO_HANDLING_PHP_T} PHP/t (private-berth estimate; a required input in a live install)`,
+          modeled: true,
+        },
+        TAG,
+      )
+      written++
+    }
+  }
+  return written
+}
+
 /** The fiscal year's budgets from the strip, once: a re-run reports the rows already there. */
 function seedBudgets(asOf: string): SeedReport['budgets'] {
   const existing = listBudgets({ fiscalYear: FISCAL_YEAR, tag: TAG }).length
@@ -599,9 +638,10 @@ export async function seedDemo(opts: SeedOptions = {}): Promise<SeedReport> {
       })
     }
     const governance = seedGovernance(ctx, clock)
+    const landedParams = seedLandedParams()
     const budgets = seedBudgets(asOf)
     const decisions = seedDecisions(asOf, clock, governance.approvals)
-    return { requirements, snapshots, book, governance, budgets, decisions }
+    return { requirements, snapshots, book, governance, landedParams, budgets, decisions }
   })
   const mark = await runMark(noop, { asOf, tag: TAG })
   const zc = settleFor('ZC', '2027-03', asOf)
@@ -612,6 +652,7 @@ export async function seedDemo(opts: SeedOptions = {}): Promise<SeedReport> {
     requirements: seeded.requirements,
     book: seeded.book,
     governance: seeded.governance,
+    landedParams: seeded.landedParams,
     budgets: seeded.budgets,
     decisions: seeded.decisions,
     mark,

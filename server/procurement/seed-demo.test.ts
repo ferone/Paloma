@@ -73,17 +73,21 @@ describe('seedDemo', () => {
       proc_hedges: 5,
       proc_price_snapshots: 17,
       proc_approvals: 6,
-      proc_decisions: 1,
+      proc_decisions: 5,
       proc_marks: 8,
       proc_marks_group: 1,
+      proc_budgets: 12,
+      proc_landed_params: 15,
     })
     expect(r.counts.proc_audit_log).toBeGreaterThan(10)
     expect(r.counts.proc_alerts).toBeGreaterThan(0)
     expect(r.counts).toEqual(demoCounts())
     expect(r.governance.applied).toHaveLength(6 + 6) // six submits and six later steps
     expect(r.governance.skipped).toEqual([])
-    expect(r.decisions).toMatchObject({ recorded: ['DEC-2026-11-08-feed_wheat-001'], skipped: [] })
-    expect(r.decisions.unresolved).toHaveLength(5)
+    // The DEMO per-origin landed-params rows carry the modeled arrastre charge, so the strip-priced lines resolve on the first run.
+    expect(r.landedParams).toBe(15)
+    expect(r.decisions).toMatchObject({ recorded: ['DEC-2026-11-08-corn-001', 'DEC-2026-11-08-corn-002', 'DEC-2026-11-08-soymeal-001', 'DEC-2026-11-08-milling_wheat-001', 'DEC-2026-11-08-feed_wheat-001'], skipped: [] })
+    expect(r.decisions.unresolved).toHaveLength(1)
     expect(r.mark).toMatch(/^marked 8 lines · /)
     // Ethanol stays the explicit empty state; the corn plan rows stand beside the modeled ones.
     expect(listRequirements({ commodity: 'ethanol' })).toEqual([])
@@ -130,9 +134,11 @@ describe('seedDemo', () => {
     expect(second.governance.applied).toEqual([])
     expect(second.governance.skipped).toHaveLength(12)
     expect(second.governance.approvals).toEqual(first.governance.approvals)
-    expect(second.decisions).toMatchObject({ recorded: [], skipped: ['feed_wheat buy_physical 2027-01: already recorded'] })
+    expect(second.decisions.recorded).toEqual([])
+    expect(second.decisions.skipped).toHaveLength(5)
+    for (const s of second.decisions.skipped) expect(s).toMatch(/: already recorded$/)
     expect(second.decisions.unresolved.map(labelOf)).toEqual(first.decisions.unresolved.map(labelOf))
-    expect(second.budgets).toMatchObject({ written: 0 })
+    expect(second.budgets).toMatchObject({ written: 0, existing: 12 })
     expect(listApprovals().map((a) => [a.id, a.state])).toEqual(approvals)
     expect(listDecisions().map((d) => d.id)).toEqual(decisions)
     expect(getContract('DEMO-CT-0011')).toMatchObject({ status: 'submitted', approvalId: first.governance.approvals['DEMO-APR-0001'] })
@@ -168,22 +174,24 @@ describe('seedDemo', () => {
     expect(count('proc_audit_log')).toBe(0)
   })
 
-  it('records a decision only once a benchmark resolves: the fresh database records feed wheat alone, the rest wait for the price chain and the next run records them once', async () => {
+  it('records a decision only once a benchmark resolves: the fresh database records the five strip-priced calls, malt waits for a contract price, and a later run records nothing twice', async () => {
     const first = await seedDemo(OPTS)
-    expect(first.decisions.recorded).toEqual(['DEC-2026-11-08-feed_wheat-001'])
-    expect(first.decisions.unresolved.map(labelOf)).toEqual(['corn buy_physical 2027-03', 'corn wait 2027-09', 'soymeal hedge_futures 2027-04', 'milling_wheat buy_call 2027-03', 'malt buy_physical 2027-01'])
-    expect(first.decisions.unresolved[0]).toMatch(/no benchmark resolves at 2026-11-08 — complete the price chain \(npm run proc:data, the landed-params inputs\) and re-run the seed, which records it once: US 2027-03: missing handling, freight — .*handlingPhpT.*route us_gulf: no freight proxy$/)
-    expect(listDecisions()).toHaveLength(1)
-    expect(first.budgets).toMatchObject({ written: 0, existing: 0 })
-    expect(first.budgets.skipped.map((s) => s.commodity)).toContain('corn')
+    expect(first.decisions.recorded).toEqual(['DEC-2026-11-08-corn-001', 'DEC-2026-11-08-corn-002', 'DEC-2026-11-08-soymeal-001', 'DEC-2026-11-08-milling_wheat-001', 'DEC-2026-11-08-feed_wheat-001'])
+    // Malt budgets at an AU origin while the demo book's maltster is EU: no contract price, so the call-off stays unresolved.
+    expect(first.decisions.unresolved.map(labelOf)).toEqual(['malt buy_physical 2027-01'])
+    expect(first.decisions.unresolved[0]).toMatch(/^malt buy_physical 2027-01: no benchmark resolves at 2026-11-08 — complete the price chain \(npm run proc:data, the landed-params inputs\) and re-run the seed, which records it once: AU 2027-01: missing price — no open or approved Barley malt contract from AU/)
+    expect(listDecisions()).toHaveLength(5)
+    // Corn is the one line the 2026-11-06 snapshot prices for every month of FY2027; the other strips stop at their listed months until real settles are stored.
+    expect(first.budgets).toMatchObject({ written: 12, existing: 0 })
+    expect(first.budgets.skipped.map((s) => s.commodity).sort()).toEqual(['ethanol', 'feed_wheat', 'malt', 'milling_wheat', 'molasses', 'soymeal', 'sugar'])
+    expect(first.budgets.skipped.find((s) => s.commodity === 'feed_wheat')?.reason).toMatch(/No stored settlements for ZW/)
     completePriceChain()
     const second = await seedDemo(OPTS)
-    expect(second.decisions.recorded).toEqual(['DEC-2026-11-08-corn-001', 'DEC-2026-11-08-corn-002', 'DEC-2026-11-08-soymeal-001', 'DEC-2026-11-08-milling_wheat-001'])
-    expect(second.decisions.skipped).toEqual(['feed_wheat buy_physical 2027-01: already recorded'])
-    // Malt budgets at an AU origin while the demo book's maltster is EU: no contract price, so the call-off stays unresolved.
+    expect(second.decisions.recorded).toEqual([])
+    expect(second.decisions.skipped).toHaveLength(5)
     expect(second.decisions.unresolved).toHaveLength(1)
     expect(second.decisions.unresolved[0]).toMatch(/^malt buy_physical 2027-01: .*no open or approved Barley malt contract from AU/)
-    expect(second.budgets).toMatchObject({ written: 12, existing: 0 }) // corn, the one line the strip prices for all of FY2027
+    expect(second.budgets).toMatchObject({ written: 0, existing: 12 })
     const soy = listDecisions().find((d) => d.commodity === 'soymeal')!
     expect(soy).toMatchObject({ approvalId: second.governance.approvals['DEMO-APR-0002'], tag: 'DEMO', asOf: AS_OF })
     expect(soy.benchmarks.ratablePhpT).toBeGreaterThan(0)

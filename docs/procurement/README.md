@@ -54,12 +54,35 @@ Jobs (Data Center → Jobs): `procurement.data.refresh`, `procurement.mark`, `pr
 themselves when the module is off and never reach the network under `OFFLINE=1`. Freshness and exports
 for every `proc_` table appear in the Data Center (Stages 7–10).
 
+Stage 5 note: `procurement.mark` exists (`server/procurement/jobs.ts`). One run is one pass over every
+line — the coverage ladders, the exposure view on them, one group Monte Carlo (cost-at-risk and
+earnings-at-risk), a `proc_marks` row per line and a `proc_marks_group` row written in one transaction,
+then the scoring of the decisions whose target month has ended and the alerts pass. It reads prices only
+from the local tables (nothing is pulled), never touches a forecast table, writes `tag='DEMO'` when the
+whole book is demo, and answers "skipped: Commodity Procurement is switched off in Settings → Modules"
+when the module is off. The other four jobs arrive with Stages 7–9 and the scheduler entry with Stage 10;
+until then the mark runs on demand from the Jobs page. Formulas: `DATA_MODEL.md`.
+
 ## 7. Demo dataset
 
-`DB_PATH=data/demo.db npm run proc:seed-demo` (never the real database; the seed refuses `gold.db`).
-Every demo row carries `tag='DEMO'` and the Demo-book chip; prices come from stored history or a dated
-snapshot table, never invented. Run the server with the same `DB_PATH` and, for a procurement-only demo,
-`MODULES=procurement`. The 20–30 minute walk-through is in `DEMO.md` (Stage 11).
+`DB_PATH=data/demo.db npm run proc:seed-demo` (never the real database; the seed refuses `gold.db`,
+and without `DB_PATH` it exits 1). Every demo row carries `tag='DEMO'` and the Demo-book chip; prices
+come from stored history or a dated snapshot table (`proc_price_snapshots`, dated 2026-11-06), never
+invented and never written into the market-data tables. Seeding twice yields identical counts (the audit
+rows stay and are reported); `clearDemo` deletes by tag, keeps the audit chain and refuses while a live
+row still references a demo row. Run the server with the same `DB_PATH` and, for a procurement-only demo,
+`MODULES=procurement`. The 20–30 minute walk-through is in `DEMO.md` (Stage 11). A fresh demo database
+prices only what its snapshots cover: a decision whose three benchmarks all fail to resolve, and a
+FY2027 budget line whose chain is incomplete (the freight proxies `npm run proc:data` stores, the
+handling input of the landed-cost parameters), are reported — `unresolved` and `skipped` — never
+invented, and the next seed run records them once the chain exists; run `npm run proc:data` before the
+first seed to have the full decision log from the start.
+
+Stage 5 note: the services, the governance and the mark job are built and tested on an in-memory
+database; the seed script itself is Stage 5's S5-10 and is not in `package.json` yet — until it lands the
+command above is the contract's name, not a runnable one. The demo book (DEMO-APR-0001: 60 kt of corn,
+≈ US$14.2 M, routed to the CFO) and the three-minute approval walk-through are described in
+`GOVERNANCE.md`.
 
 ## 8. Limits
 

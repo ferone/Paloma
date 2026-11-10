@@ -279,8 +279,9 @@ describe('request schemas', () => {
       quotaBucket: 'in',
     }
     expect(contractInputSchema.parse(base)).toMatchObject({ currency: 'USD', quotaBucket: 'in', tolerancePct: 0.05 })
-    // Quota lines must say which bucket they clear under; other lines default to 'na'.
+    // Imported quota lines must say which bucket they clear under; domestic rows and other lines default to 'na'.
     expect(contractInputSchema.safeParse({ ...base, quotaBucket: undefined }).success).toBe(false)
+    expect(contractInputSchema.safeParse({ ...base, origin: 'PH', quotaBucket: undefined }).success).toBe(true)
     expect(contractInputSchema.safeParse({ ...base, commodity: 'soymeal', quotaBucket: undefined }).success).toBe(true)
     expect(contractInputSchema.safeParse({ ...base, fixedPrice: null }).success).toBe(false)
     expect(contractInputSchema.safeParse({ ...base, priceType: 'basis', basis: 50 }).success).toBe(false)

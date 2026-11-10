@@ -1517,7 +1517,13 @@ export function isAllowedMethod(id: string): boolean {
   return isForecastMethod(id) && FORECAST_METHODS[id].allowedInProduct
 }
 
-/** Metric ids of the scorecard (TS mirror in shared/procurement/metrics.ts; Python in ml/procurement/metrics.py). */
+/**
+ * Metric ids of the scorecard (TS mirror in shared/procurement/metrics.ts; Python in
+ * ml/procurement/metrics.py). Conventions both sides follow: `theil_u2` is the textbook Theil U2
+ * (errors scaled by the benchmark forecast, i.e. the lagged actual under the naive benchmark);
+ * `dir_acc` and `pt_p` share the Pesaran–Timmermann "move > 0" indicator (a zero move is "not up");
+ * `mase`/`rmsse` are null on any non-finite in-sample value; `rrmse_futures` = rmse(method) / rmse(futures).
+ */
 export const FORECAST_METRICS = [
   'me',
   'pct_bias',
@@ -1740,7 +1746,7 @@ export const contractInputSchema = z
   .refine((c) => c.priceType !== 'basis' || (c.basis != null && c.futuresRoot != null && c.futuresMonth != null), { message: 'a basis contract needs basis, futuresRoot and futuresMonth' })
   .refine((c) => c.shipmentStart <= c.shipmentEnd, { message: 'shipmentStart ≤ shipmentEnd' })
   .refine((c) => c.deliveryMonth >= c.shipmentStart.slice(0, 7), { message: 'deliveryMonth on or after the shipment start month' })
-  .refine((c) => !QUOTA_LINES.includes(c.commodity) || c.quotaBucket !== 'na', { message: 'corn and sugar contracts must state the quota bucket (in or out)' })
+  .refine((c) => !QUOTA_LINES.includes(c.commodity) || c.origin === 'PH' || c.quotaBucket !== 'na', { message: 'imported corn and sugar contracts must state the quota bucket (in or out)' })
 
 export const fixationInputSchema = z.object({
   fixedAt: isoDateSchema,

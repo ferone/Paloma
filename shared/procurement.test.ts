@@ -39,6 +39,8 @@ import {
   requirementPlanSchema,
   requiredTier,
   usdEquivalent,
+  approvalFromRecommendationSchema,
+  PROC_ERROR_CODES,
   type ProcPolicy,
   type ProcState,
 } from './procurement'
@@ -143,6 +145,9 @@ describe('governance', () => {
     expect(checkTransition('submitted', 'approve', 'treasury', ok)).toEqual({ ok: false, error: 'persona_not_allowed' })
     expect(checkTransition('submitted', 'approve', 'cfo', { ...ok, isMaker: true })).toEqual({ ok: false, error: 'maker_checker' })
     expect(checkTransition('submitted', 'approve', 'head_procurement', { ...ok, withinLimit: false })).toEqual({ ok: false, error: 'doa_exceeded' })
+    expect(PROC_ERROR_CODES).toContain('invalid_persona')
+    expect(approvalFromRecommendationSchema.parse({ recommendationId: 101 })).toEqual({ recommendationId: 101, note: null })
+    expect(approvalFromRecommendationSchema.safeParse({ recommendationId: 0 }).success).toBe(false)
   })
 
   it('picks the required tier per ladder in pesos; a breach always goes to the risk committee', () => {
@@ -271,8 +276,12 @@ describe('request schemas', () => {
       deliveryMonth: '2027-01',
       priceType: 'fixed',
       fixedPrice: 265,
+      quotaBucket: 'in',
     }
-    expect(contractInputSchema.parse(base)).toMatchObject({ currency: 'USD', quotaBucket: 'na', tolerancePct: 0.05 })
+    expect(contractInputSchema.parse(base)).toMatchObject({ currency: 'USD', quotaBucket: 'in', tolerancePct: 0.05 })
+    // Quota lines must say which bucket they clear under; other lines default to 'na'.
+    expect(contractInputSchema.safeParse({ ...base, quotaBucket: undefined }).success).toBe(false)
+    expect(contractInputSchema.safeParse({ ...base, commodity: 'soymeal', quotaBucket: undefined }).success).toBe(true)
     expect(contractInputSchema.safeParse({ ...base, fixedPrice: null }).success).toBe(false)
     expect(contractInputSchema.safeParse({ ...base, priceType: 'basis', basis: 50 }).success).toBe(false)
     expect(contractInputSchema.safeParse({ ...base, priceType: 'basis', basis: 50, futuresRoot: 'ZC', futuresMonth: '2027-03' }).success).toBe(true)

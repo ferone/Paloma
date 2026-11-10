@@ -483,10 +483,13 @@ export function allowedActions(state: ProcState, persona: Persona, ctx: Transiti
   )
 }
 
-export type ProcErrorCode = 'invalid_transition' | 'persona_not_allowed' | 'maker_checker' | 'doa_exceeded'
+/** Error codes of the procurement API (besides zod 400s, 401 admin_required and 403 module_disabled). */
+export const PROC_ERROR_CODES = ['invalid_transition', 'persona_not_allowed', 'maker_checker', 'doa_exceeded', 'invalid_persona', 'no_reference_price'] as const
+export type ProcErrorCode = (typeof PROC_ERROR_CODES)[number]
+export type TransitionErrorCode = Extract<ProcErrorCode, 'invalid_transition' | 'persona_not_allowed' | 'maker_checker' | 'doa_exceeded'>
 
 /** Why a transition is refused: the first failing rule, in the order the server reports them. */
-export function checkTransition(state: ProcState, action: ProcAction, persona: Persona, ctx: TransitionContext): { ok: true; transition: Transition } | { ok: false; error: ProcErrorCode } {
+export function checkTransition(state: ProcState, action: ProcAction, persona: Persona, ctx: TransitionContext): { ok: true; transition: Transition } | { ok: false; error: TransitionErrorCode } {
   const candidates = TRANSITIONS[state].filter((t) => t.action === action && (!t.ladders || t.ladders.includes(ctx.ladder)))
   if (candidates.length === 0) return { ok: false, error: 'invalid_transition' }
   const forPersona = candidates.filter((t) => t.personas.includes(persona))
@@ -942,6 +945,9 @@ export const CURRENCIES = ['USD', 'AUD', 'PHP'] as const
 export type Currency = (typeof CURRENCIES)[number]
 export const QUOTA_BUCKETS = ['in', 'out', 'na'] as const
 export type QuotaBucket = (typeof QUOTA_BUCKETS)[number]
+
+/** Lines whose MFN tariff depends on the quota bucket (in-quota / out-quota): a contract must state it. */
+export const QUOTA_LINES: readonly ProcCommodityId[] = ['corn', 'sugar']
 
 /** Origins the landed-cost and book surfaces know (ISO-3166 alpha-2; `PH` is the domestic route). */
 export const ORIGINS = ['US', 'BR', 'AR', 'MM', 'VN', 'AU', 'CA', 'EU', 'TH', 'PH'] as const
@@ -1421,7 +1427,7 @@ export interface ProcAuditEntry {
   id: number
   entity: string
   entityId: string
-  action: ProcAction | 'create' | 'update' | 'override' | 'policy_update' | 'seed'
+  action: ProcAction | 'create' | 'update' | 'override' | 'revert' | 'policy_update' | 'seed'
   actorPersona: Actor
   actorNote: string | null
   reason: string | null
@@ -1734,6 +1740,7 @@ export const contractInputSchema = z
   .refine((c) => c.priceType !== 'basis' || (c.basis != null && c.futuresRoot != null && c.futuresMonth != null), { message: 'a basis contract needs basis, futuresRoot and futuresMonth' })
   .refine((c) => c.shipmentStart <= c.shipmentEnd, { message: 'shipmentStart ≤ shipmentEnd' })
   .refine((c) => c.deliveryMonth >= c.shipmentStart.slice(0, 7), { message: 'deliveryMonth on or after the shipment start month' })
+  .refine((c) => !QUOTA_LINES.includes(c.commodity) || c.quotaBucket !== 'na', { message: 'corn and sugar contracts must state the quota bucket (in or out)' })
 
 export const fixationInputSchema = z.object({
   fixedAt: isoDateSchema,
@@ -1786,6 +1793,12 @@ export const approvalCreateSchema = z.object({
   subjectId: z.string().min(1),
   evidence: z.record(z.string(), z.unknown()).default({}),
   note: z.string().max(1000).optional(),
+})
+
+/** POST /approvals/from-recommendation: the desk accepts a Strategy recommendation (draft + submit in one step; persona from the header). */
+export const approvalFromRecommendationSchema = z.object({
+  recommendationId: z.number().int().positive(),
+  note: z.string().max(1000).nullable().default(null),
 })
 
 export const transitionSchema = z.object({
@@ -1969,7 +1982,7 @@ export interface DecisionBacktest {
 
 /** Error bodies the procurement API answers with (besides zod 400s and 401 admin_required). */
 export type ProcErrorBody =
-  | { error: 'doa_exceeded'; requiredTier: Persona; limitPhp: number | null; ladder: ApprovalLadder }
+  | { error: 'doa_exceeded'; requiredTier: Persona; limitPhp: number | null; limitUsd: number | null; ladder: ApprovalLadder }
   | { error: 'maker_checker' }
   | { error: 'invalid_transition'; from: ProcState; action: ProcAction }
   | { error: 'persona_not_allowed' }

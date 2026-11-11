@@ -33,13 +33,15 @@ router.get('/health', (_req, res) => {
   res.json({ domain: 'ml', status: 'ok' })
 })
 
-router.get('/status', (_req, res) => {
+router.get('/status', async (_req, res) => {
   const lastRuns: MlStatus['lastRuns'] = {}
   for (const m of ASSETS) {
     const [r] = listRuns(m, 1)
     if (r) lastRuns[m] = r
   }
-  const body: MlStatus = { python: pythonStatus(), lastRuns, maxModelAgeDays: MAX_MODEL_AGE_DAYS }
+  // The Python probe is asynchronous (server/ml/python.ts): a cold import of torch takes seconds
+  // and must never hold the event loop while other pages wait.
+  const body: MlStatus = { python: await pythonStatus(), lastRuns, maxModelAgeDays: MAX_MODEL_AGE_DAYS }
   res.json(body)
 })
 

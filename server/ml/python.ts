@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { ML_DEVICE_MODES, type MlDeviceMode, type MlPythonStatus } from '../../shared/ml.js'
@@ -6,6 +6,12 @@ import { getSetting } from '../db/repo.js'
 
 // Locates the Python interpreter (same order as ml/run.mjs) and runs
 // ml/pipeline.py, streaming its `PROGRESS <f> <msg>` lines.
+//
+// Every probe is asynchronous: importing torch and xgboost takes 10–20 s on a cold machine, and
+// a synchronous spawn here once froze the whole API (every other request queued behind it) the
+// first time Settings asked for the ML status after boot. The interpreter and the version
+// status are cached (the interpreter for the process, the status for 10 minutes) and a probe in
+// flight is shared by concurrent callers, so the cost is paid once and never on the event loop.
 
 const ML_DIR = resolve('ml')
 const PIPELINE = join(ML_DIR, 'pipeline.py')
@@ -29,87 +35,139 @@ export function mlDeviceMode(): MlDeviceMode {
   return isMode(env) ? env : 'auto'
 }
 
-let cachedPython: string | null | undefined
+interface RunResult {
+  status: number | null
+  stdout: string
+  stderr: string
+  error?: Error
+}
 
-export function resolvePython(): string | null {
-  if (cachedPython !== undefined) return cachedPython
-  const candidates = [
-    process.env.ML_PYTHON,
-    join(ML_DIR, '.venv', 'Scripts', 'python.exe'),
-    join(ML_DIR, '.venv', 'bin', 'python'),
-  ].filter((x): x is string => !!x)
-  for (const c of candidates) {
-    if (c === process.env.ML_PYTHON || existsSync(c)) {
-      cachedPython = c
-      return c
-    }
-  }
-  // On PATH: prefer an interpreter that can import the pipeline deps (several
-  // Pythons often coexist); else the first that runs at all.
-  let runnable: string | null = null
-  for (const cmd of process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']) {
+/** Run a command to completion without blocking the event loop; a spawn failure or a timeout is a result, never a throw. */
+function run(cmd: string, args: string[], opts: { timeoutMs: number; env?: NodeJS.ProcessEnv }): Promise<RunResult> {
+  return new Promise((done) => {
+    let stdout = ''
+    let stderr = ''
+    let child: ReturnType<typeof spawn>
     try {
-      if (spawnSync(cmd, ['-c', 'import sklearn, pandas, joblib, xgboost, torch'], { stdio: 'pipe', windowsHide: true }).status === 0) {
-        cachedPython = cmd
-        return cmd
-      }
-      if (!runnable && spawnSync(cmd, ['--version'], { stdio: 'pipe', windowsHide: true }).status === 0) runnable = cmd
-    } catch {
-      // try the next candidate
+      child = spawn(cmd, args, { env: opts.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch (e) {
+      done({ status: null, stdout, stderr, error: e as Error })
+      return
     }
-  }
-  cachedPython = runnable
-  return runnable
+    const timer = setTimeout(() => child.kill(), opts.timeoutMs)
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    child.stdout?.on('data', (c: string) => {
+      stdout += c
+    })
+    child.stderr?.on('data', (c: string) => {
+      stderr += c
+    })
+    child.on('error', (error) => {
+      clearTimeout(timer)
+      done({ status: null, stdout, stderr, error })
+    })
+    child.on('close', (status) => {
+      clearTimeout(timer)
+      done({ status, stdout, stderr })
+    })
+  })
+}
+
+let cachedPython: string | null | undefined
+let pythonInflight: Promise<string | null> | null = null
+
+/**
+ * The interpreter: ML_PYTHON, else ml/.venv, else — on PATH — the first Python that imports the
+ * pipeline dependencies (several Pythons often coexist), else the first that runs at all.
+ * Resolved once per process; concurrent callers share the probe.
+ */
+export function resolvePython(): Promise<string | null> {
+  if (cachedPython !== undefined) return Promise.resolve(cachedPython)
+  if (pythonInflight) return pythonInflight
+  pythonInflight = (async () => {
+    const candidates = [
+      process.env.ML_PYTHON,
+      join(ML_DIR, '.venv', 'Scripts', 'python.exe'),
+      join(ML_DIR, '.venv', 'bin', 'python'),
+    ].filter((x): x is string => !!x)
+    for (const c of candidates) {
+      if (c === process.env.ML_PYTHON || existsSync(c)) return c
+    }
+    let runnable: string | null = null
+    for (const cmd of process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']) {
+      if ((await run(cmd, ['-c', 'import sklearn, pandas, joblib, xgboost, torch'], { timeoutMs: 120_000 })).status === 0) return cmd
+      if (!runnable && (await run(cmd, ['--version'], { timeoutMs: 20_000 })).status === 0) runnable = cmd
+    }
+    return runnable
+  })()
+    .then((found) => {
+      cachedPython = found
+      return found
+    })
+    .finally(() => {
+      pythonInflight = null
+    })
+  return pythonInflight
 }
 
 let statusCache: { at: number; value: MlPythonStatus } | null = null
+let statusInflight: Promise<MlPythonStatus> | null = null
 
-/** Interpreter + library versions (cached for 10 minutes). */
-export function pythonStatus(): MlPythonStatus {
-  if (statusCache && Date.now() - statusCache.at < 600_000) return { ...statusCache.value, deviceMode: mlDeviceMode() }
-  const interpreter = resolvePython()
-  let value: MlPythonStatus
-  if (!interpreter) {
-    value = { available: false, interpreter: null, pythonVersion: null, sklearnVersion: null, error: 'No Python interpreter found (set ML_PYTHON or create ml/.venv)' }
-  } else {
-    const r = spawnSync(interpreter, [PIPELINE, 'version'], { encoding: 'utf8', timeout: 60_000, env: pyEnv() })
-    if (r.status === 0) {
-      try {
-        const v = JSON.parse(r.stdout.trim().split('\n').at(-1) ?? '{}') as {
-          python?: string
-          sklearn?: string
-          xgboost?: string | null
-          torch?: string | null
-          cuda?: boolean
-          gpu?: string | null
-        }
-        value = {
-          available: true,
-          interpreter,
-          pythonVersion: v.python ?? null,
-          sklearnVersion: v.sklearn ?? null,
-          xgboostVersion: v.xgboost ?? null,
-          torchVersion: v.torch ?? null,
-          cuda: v.cuda ?? false,
-          gpu: v.gpu ?? null,
-          error: null,
-        }
-      } catch {
-        value = { available: false, interpreter, pythonVersion: null, sklearnVersion: null, error: 'Unexpected version output' }
-      }
-    } else {
-      const err = (r.stderr || r.error?.message || '').trim().split('\n').at(-1) ?? 'python failed'
-      value = {
-        available: false,
-        interpreter,
-        pythonVersion: null,
-        sklearnVersion: null,
-        error: `Python found but the pipeline dependencies are missing: ${err} (pip install -r ml/requirements.txt)`,
-      }
-    }
+/** Interpreter + library versions (cached for 10 minutes; one probe at a time, shared by concurrent callers). */
+export function pythonStatus(): Promise<MlPythonStatus> {
+  if (statusCache && Date.now() - statusCache.at < 600_000) return Promise.resolve({ ...statusCache.value, deviceMode: mlDeviceMode() })
+  if (statusInflight) return statusInflight
+  statusInflight = probeStatus()
+    .then((value) => {
+      statusCache = { at: Date.now(), value }
+      return { ...value, deviceMode: mlDeviceMode() }
+    })
+    .finally(() => {
+      statusInflight = null
+    })
+  return statusInflight
+}
+
+async function probeStatus(): Promise<MlPythonStatus> {
+  const interpreter = await resolvePython()
+  if (!interpreter) return { available: false, interpreter: null, pythonVersion: null, sklearnVersion: null, error: 'No Python interpreter found (set ML_PYTHON or create ml/.venv)' }
+  const r = await run(interpreter, [PIPELINE, 'version'], { timeoutMs: 60_000, env: pyEnv() })
+  if (r.status !== 0) {
+    const err = (r.stderr || r.error?.message || '').trim().split('\n').at(-1) || 'python failed'
+    return { available: false, interpreter, pythonVersion: null, sklearnVersion: null, error: `Python found but the pipeline dependencies are missing: ${err} (pip install -r ml/requirements.txt)` }
   }
-  statusCache = { at: Date.now(), value }
-  return { ...value, deviceMode: mlDeviceMode() }
+  try {
+    const v = JSON.parse(r.stdout.trim().split('\n').at(-1) ?? '{}') as {
+      python?: string
+      sklearn?: string
+      xgboost?: string | null
+      torch?: string | null
+      cuda?: boolean
+      gpu?: string | null
+    }
+    return {
+      available: true,
+      interpreter,
+      pythonVersion: v.python ?? null,
+      sklearnVersion: v.sklearn ?? null,
+      xgboostVersion: v.xgboost ?? null,
+      torchVersion: v.torch ?? null,
+      cuda: v.cuda ?? false,
+      gpu: v.gpu ?? null,
+      error: null,
+    }
+  } catch {
+    return { available: false, interpreter, pythonVersion: null, sklearnVersion: null, error: 'Unexpected version output' }
+  }
+}
+
+/** Tests only: forget the resolved interpreter and the status cache. */
+export function __resetPythonForTests(): void {
+  cachedPython = undefined
+  pythonInflight = null
+  statusCache = null
+  statusInflight = null
 }
 
 function pyEnv(device?: MlDeviceMode): NodeJS.ProcessEnv {
@@ -121,13 +179,13 @@ function pyEnv(device?: MlDeviceMode): NodeJS.ProcessEnv {
  * tail of stderr when the process fails. `device` becomes ML_DEVICE for the
  * child (default: `mlDeviceMode()`).
  */
-export function runPipeline(
+export async function runPipeline(
   args: string[],
   onProgress: (fraction: number, message: string) => void = () => {},
   opts: { device?: MlDeviceMode } = {},
 ): Promise<string> {
-  const python = resolvePython()
-  if (!python) return Promise.reject(new Error('No Python interpreter found (set ML_PYTHON or create ml/.venv)'))
+  const python = await resolvePython()
+  if (!python) throw new Error('No Python interpreter found (set ML_PYTHON or create ml/.venv)')
   return new Promise((resolvePromise, reject) => {
     const child = spawn(python, [PIPELINE, ...args], { env: pyEnv(opts.device ?? mlDeviceMode()), windowsHide: true })
     let resultPath: string | null = null

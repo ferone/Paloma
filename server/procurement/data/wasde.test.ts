@@ -458,7 +458,7 @@ describe('ingestWasdeCsv and the leakage contract', () => {
   it('refuses a monthly file naming another month, several vintages in a monthly file, and a file without the selected tables', () => {
     expect(() => ingestWasdeCsv(OCT, { expectMonth: '2026-09' })).toThrow(/WASDE 2026-09: the file's ReportDate names 2026-10, not 2026-09/)
     expect(() => ingestWasdeCsv(ARCHIVE_2010, { expectMonth: '2010-04' })).toThrow(/names 2010-04, 2010-05, not 2010-04/)
-    expect(() => ingestWasdeCsv(csvOf(OCT.split('\r\n')[47]), { label: 'beef' })).toThrow(/WASDE beef: no selected rows/)
+    expect(() => ingestWasdeCsv(csvOf(OCT.split(/\r?\n/)[47]), { label: 'beef' })).toThrow(/WASDE beef: no selected rows/)
     expect(countReleases('wasde')).toBe(0)
   })
 

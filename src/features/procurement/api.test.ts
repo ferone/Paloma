@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { approvalFromRecommendationSchema } from '@shared/procurement'
 import { api } from '../../api/client'
-import { fmtPhpCompact, postRecommendation, procErrorMessage, procKeys } from './api'
+import { postRecommendation, procErrorMessage, procKeys } from './api'
 
 vi.mock('../../api/client', () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }))
 
@@ -49,6 +49,21 @@ describe('procErrorMessage', () => {
     )
   })
 
+  it('reads a zod 400 as its issues, path first', () => {
+    expect(
+      procErrorMessage(
+        axiosError(400, {
+          error: 'invalid',
+          issues: [
+            { path: 'policy.hardRules.timeTriggerBizDays', message: 'Too big: expected number to be <=30' },
+            { path: '', message: 'minPct ≤ targetPct ≤ maxPct' },
+          ],
+        }),
+      ),
+    ).toBe('policy.hardRules.timeTriggerBizDays: Too big: expected number to be <=30; minPct ≤ targetPct ≤ maxPct')
+    expect(procErrorMessage(axiosError(400, { error: 'invalid', issues: [] }))).toBe('invalid')
+  })
+
   it('falls back to the server message, then the error code, then the axios message, then a generic one', () => {
     expect(procErrorMessage(axiosError(400, { error: 'invalid', message: 'month must be YYYY-MM' }))).toBe('month must be YYYY-MM')
     expect(procErrorMessage(axiosError(401, { error: 'admin_required', pinSet: true }))).toBe('Admin PIN required')
@@ -71,17 +86,6 @@ describe('postRecommendation', () => {
     expect(approvalFromRecommendationSchema.parse({ recommendationId: 101 })).toEqual({ recommendationId: 101, note: null })
     expect(approvalFromRecommendationSchema.safeParse({ recommendationId: 101, persona: 'desk' }).success).toBe(true)
     expect(approvalFromRecommendationSchema.safeParse({ recommendationId: 'x' }).success).toBe(false)
-  })
-})
-
-describe('fmtPhpCompact', () => {
-  it('formats pesos compactly with the typographic minus and an em dash for missing values', () => {
-    expect(fmtPhpCompact(320_000_000)).toBe('₱320M')
-    expect(fmtPhpCompact(1_600_000_000)).toBe('₱1.6B')
-    expect(fmtPhpCompact(903_830_000)).toBe('₱903.8M')
-    expect(fmtPhpCompact(-1_250)).toBe('−₱1.3K')
-    expect(fmtPhpCompact(null)).toBe('—')
-    expect(fmtPhpCompact(Number.NaN)).toBe('—')
   })
 })
 

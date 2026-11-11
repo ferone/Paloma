@@ -1,7 +1,24 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { z } from 'zod'
 import { isModuleDisabled } from '@shared/api'
 import type { AssetId } from '@shared/universe'
-import { LADDER_LABEL, PERSONA_LABEL, PROC_ERROR_CODES, type AuditVerifyResponse, type CoverageResponse, type Derivation, type LandedCostResponse, type Origin, type ProcAction, type ProcErrorBody, type ProcMeta } from '@shared/procurement'
+import {
+  LADDER_LABEL,
+  PERSONA_LABEL,
+  PROC_ERROR_CODES,
+  type AuditVerifyResponse,
+  type BudgetRow,
+  type CoverageResponse,
+  type Derivation,
+  type LandedCostResponse,
+  type Origin,
+  type ProcAction,
+  type ProcCommodityId,
+  type ProcErrorBody,
+  type ProcMeta,
+  type budgetFromStripSchema,
+  type requirementPlanSchema,
+} from '@shared/procurement'
 import {
   PROC_VIEW_PATHS,
   type AlertRecomputeResult,
@@ -23,16 +40,17 @@ import {
   type TransitionBody,
 } from '@shared/procurement-views'
 import { api } from '../../api/client'
-import { fmtUsdCompact } from '../../design/format'
+import { fmtPhpCompact, fmtUsdCompact } from '../../design/format'
 
 // TanStack Query hooks for /api/procurement: the view BFF (GET /views/*) and the domain endpoints
 // the pages read and write. ONE key registry: every key starts with 'procurement', so a mutation
 // invalidates the whole module at once. The X-Persona header is added by the axios interceptor
-// built in Stage 6, not here: accepting a recommendation posts only { recommendationId, note } to
-// POST /approvals/from-recommendation (the hub's approvalFromRecommendationSchema) and the server
-// reads the persona from the header. A 401 admin_required on PUT /policy is replayed by the
-// existing src/api/admin.ts interceptor (AdminGate dialog), nothing to add. Request functions are
-// exported beside their hooks so they can be tested without a QueryClient.
+// in src/api/persona.ts, not here: accepting a recommendation posts only { recommendationId, note }
+// to POST /approvals/from-recommendation (the hub's approvalFromRecommendationSchema) and the
+// server reads the persona from the header. A 401 admin_required on the admin-PIN writes (policy,
+// budgets from the strip, plan volumes) is replayed by the existing src/api/admin.ts interceptor
+// (AdminGate dialog), nothing to add. Request functions are exported beside their hooks so they
+// can be tested without a QueryClient.
 
 const BASE = '/procurement'
 const ROOT = ['procurement'] as const
@@ -223,17 +241,43 @@ export function useRecomputeAlerts() {
   })
 }
 
-// ── Errors ──────────────────────────────────────────────────────────────────
+// ── Configuration writes (admin PIN; Settings → Procurement policy) ─────────
 
-const DASH = '—'
-const MINUS = '−'
-
-/** ₱1.6B / ₱320M; em dash for a missing value. Local until fmtPhp lands in src/design/format.ts (Stage 6). */
-export function fmtPhpCompact(n: number | null | undefined): string {
-  if (n == null || !Number.isFinite(n)) return DASH
-  const s = Math.abs(n).toLocaleString('en-US', { notation: 'compact', maximumFractionDigits: 1 })
-  return `${n < 0 ? MINUS : ''}₱${s}`
+/** PUT /requirements/plan body: the hub's requirementPlanSchema (client plan volumes, source 'plan'). */
+export type PlanPutBody = z.input<typeof requirementPlanSchema>
+export interface PlanWriteResult {
+  written: number
+  auditId: number
 }
+
+/** POST /budgets/from-strip body: the hub's budgetFromStripSchema. */
+export type BudgetFromStripBody = z.input<typeof budgetFromStripSchema>
+/** Mirror of the server's BudgetsFromStrip (server/procurement/landedCost.ts); not in the shared contract yet. */
+export interface BudgetsFromStripResult {
+  rows: BudgetRow[]
+  /** Months not written per line with the reason (a whole line, or only its months before the as-of month). */
+  skipped: { commodity: ProcCommodityId; months: string[]; reason: string }[]
+}
+
+/** Client plan volumes replace the modeled prior for those months (every forecast and risk figure recomputes). */
+export function useSavePlan() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (body: PlanPutBody) => (await api.put<PlanWriteResult>(url('/requirements/plan'), body)).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: procKeys.all }),
+  })
+}
+
+/** Build a fiscal year's budgets from the futures strip at the budget FX rate (the next version of the year). */
+export function useBuildBudgetsFromStrip() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (body: BudgetFromStripBody) => (await api.post<BudgetsFromStripResult>(url('/budgets/from-strip'), body)).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: procKeys.all }),
+  })
+}
+
+// ── Errors ──────────────────────────────────────────────────────────────────
 
 type ProcError = Exclude<ProcErrorBody, { status: 'module_disabled' }>
 
@@ -245,7 +289,18 @@ function isProcError(x: unknown): x is ProcError {
 const lowerFirst = (s: string) => s.charAt(0).toLowerCase() + s.slice(1)
 const article = (word: string) => (/^[aeiou]/i.test(word) ? 'an' : 'a')
 
-/** Axios error → readable message for every ProcErrorBody variant, then the server message / code, then the axios message. */
+/** The zod issues of a 400 `invalid` body as one sentence ('policy.hardRules.timeTriggerBizDays: …'); null when the body carries none. */
+function issuesMessage(body: unknown): string | null {
+  const issues = (body as { issues?: unknown } | null)?.issues
+  if (!Array.isArray(issues) || issues.length === 0) return null
+  const lines = issues.map((i: { path?: unknown; message?: unknown }) => {
+    const message = typeof i?.message === 'string' ? i.message : 'invalid'
+    return typeof i?.path === 'string' && i.path ? `${i.path}: ${message}` : message
+  })
+  return lines.join('; ')
+}
+
+/** Axios error → readable message for every ProcErrorBody variant, then the zod issues, the server message / code, then the axios message. */
 export function procErrorMessage(err: unknown): string {
   const body: unknown = (err as { response?: { data?: unknown } } | null)?.response?.data
   if (isModuleDisabled(body)) return body.message || 'Commodity Procurement is switched off in Settings → Modules'
@@ -273,6 +328,8 @@ export function procErrorMessage(err: unknown): string {
     }
   }
   const b = body as { error?: unknown; message?: unknown } | null | undefined
+  const issues = issuesMessage(body)
+  if (issues) return issues
   if (typeof b?.message === 'string' && b.message) return b.message
   if (b?.error === 'admin_required') return 'Admin PIN required'
   if (typeof b?.error === 'string' && b.error) return b.error

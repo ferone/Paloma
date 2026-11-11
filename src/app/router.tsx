@@ -9,6 +9,7 @@ import { routes as macroRoutes } from '../features/macro/routes'
 import { routes as intelligenceRoutes } from '../features/intelligence/routes'
 import { routes as dataRoutes } from '../features/data/routes'
 import { routes as investorRoutes } from '../features/investor/routes'
+import { routes as procurementRoutes } from '../features/procurement/routes'
 import { routes as settingsRoutes } from '../features/settings/routes'
 
 // Each feature owns its `routes.tsx` (paths relative to the root). Adding a
@@ -22,6 +23,7 @@ const children: RouteObject[] = [
   ...intelligenceRoutes,
   ...dataRoutes,
   ...investorRoutes,
+  ...procurementRoutes,
   ...settingsRoutes,
   {
     path: '*',

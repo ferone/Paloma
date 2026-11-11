@@ -13,6 +13,7 @@ import { SchedulerPanel } from './SchedulerPanel'
 import { TickerSettingsPanel } from './TickerSettingsPanel'
 import { MlDevicePanel } from './MlDevicePanel'
 import { ModulesPanel } from './ModulesPanel'
+import { ProcurementPolicyPanel } from './ProcurementPolicyPanel'
 import { useAdminStatus, useGeneralSettings, useLock, useSaveGeneral, useSecrets } from './api'
 
 export default function SettingsPage() {
@@ -30,6 +31,8 @@ export default function SettingsPage() {
         <Panel title="AI model" eyebrow="OpenRouter">
           <ModelPicker />
         </Panel>
+        {/* Spans both columns, so it sits after the first full row (sparse grid placement would leave a hole beside Modules). */}
+        <ProcurementPolicyPanel />
         <div className="grid gap-6">
           <BudgetPanel />
           <Panel title="Fund configuration" eyebrow="Portfolio">

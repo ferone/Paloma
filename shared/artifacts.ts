@@ -4,6 +4,7 @@
 // and stable — rich shapes live in shared/<domain>.ts.
 import type { ProcCommodityId } from './procurement.js'
 import type { ForecastMethodId, ValidationStatus } from './procurement/forecast.js'
+import type { Recommendation, RecommendationAction } from './procurement/strategy.js'
 import type { AssetId } from './universe.js'
 
 export const ARTIFACTS = {
@@ -17,6 +18,8 @@ export const ARTIFACTS = {
   macroDashboard: 'macro:dashboard',
   /** Written by procurement after every forecast backtest, live forecast and live scoring (server/procurement/forecast/service.ts). */
   procurementForecasts: 'procurement:forecasts',
+  /** Written by procurement after every strategy run (server/procurement/strategy/service.ts runStrategy); the Overview's next action reads it. */
+  procurementStrategy: 'procurement:strategy',
 } as const
 
 export type Sleeve = 'etf' | 'futures' | 'physical' | 'cash' | 'equity'
@@ -141,6 +144,46 @@ export interface ProcurementForecastsLite {
   asOf: string
   /** One entry per procurement asset (corn, wheat, soymeal, sugar, barley). */
   byAsset: Partial<Record<AssetId, ProcurementForecastLite>>
+}
+
+/**
+ * The headline of one procurement asset's latest strategy run (Stage 9 decision 16): what the
+ * Overview's next-action cell shows, read without importing the strategy domain. The headline
+ * recommendation is the one the run lists first for the asset across its lines (the first with
+ * tonnes > 0 or a binding clip, else the first month); its fields are always present. Recommend
+ * runs are per line, so each entry carries the as-of of the run it comes from: a run of one line
+ * may refresh its asset's entry alone.
+ */
+export interface ProcurementStrategyAssetLite {
+  /** The as-of of the recommend run the headline comes from (YYYY-MM-DD). */
+  asOf: string
+  /** The requirement line of the headline recommendation (wheat: milling_wheat or feed_wheat; sugar: sugar, molasses or ethanol; barley: malt). */
+  line: ProcCommodityId
+  /**
+   * The Overview's next action (ProcOverviewRow.nextAction): the sentence and the recommendation it
+   * links to (recommendationId null when the sentence names none); null when the run proposes
+   * nothing to submit for the asset (every month inside policy).
+   */
+  nextAction: { text: string; recommendationId: number | null } | null
+  /** Delivery month of the headline recommendation (YYYY-MM). */
+  deliveryMonth: string
+  /** Its tonnes after the policy clips (0 for a wait or a hold at the minimum). */
+  tonnes: number
+  action: RecommendationAction
+  confidence: Recommendation['confidence']
+  validation: ValidationStatus
+  /**
+   * CFaR 95 in PHP of the asset's lines from the run's simulation of the book as it stands (the
+   * 'before' side of the Strategy page's CFaR); null when it could not be simulated.
+   */
+  cfar95Php: number | null
+}
+
+export interface ProcurementStrategyLite {
+  /** The as-of of the latest strategy run that wrote the artifact (YYYY-MM-DD); each entry carries its own. */
+  asOf: string
+  /** One entry per procurement asset with a succeeded recommend run holding at least one recommendation; an asset without one is absent. */
+  byAsset: Partial<Record<AssetId, ProcurementStrategyAssetLite>>
 }
 
 // ── One-release compatibility shim for stored artifacts ─────────────────────

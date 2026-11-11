@@ -1699,8 +1699,18 @@ export function acknowledgeAlert(id: number, by: Actor): Alert | null {
 // Demo rows (tag 'DEMO')
 // ---------------------------------------------------------------------------
 
-/** Every proc_ table with a tag column, children before parents (the FK-safe delete order). */
+/**
+ * Every proc_ table with a tag column, children before parents (the FK-safe delete order). The 087
+ * strategy tables (written by strategy/repo.ts) lead: a window check before the recommendation it
+ * read, a run's recommendations, backtest and LP rows before the run, and a recommendation before
+ * the decision and the approval the seam linked it to (their foreign keys carry no ON DELETE action).
+ */
 const TAGGED_TABLES = [
+  'proc_window_checks',
+  'proc_recommendations',
+  'proc_strategy_backtests',
+  'proc_lp_runs',
+  'proc_strategy_runs',
   'proc_decisions',
   'proc_alerts',
   'proc_approvals',
@@ -1741,6 +1751,15 @@ const LIVE_CHILDREN_OF_DEMO: { label: string; sql: string }[] = [
   { label: 'proc_contracts of DEMO suppliers', sql: `SELECT c.id FROM proc_contracts c JOIN proc_suppliers s ON s.id = c.supplier_id WHERE c.tag = 'live' AND s.tag = 'DEMO'` },
   { label: 'proc_requirements on DEMO consumption models', sql: `SELECT r.id FROM proc_requirements r JOIN proc_consumption_models m ON m.id = r.model_id WHERE r.tag = 'live' AND m.tag = 'DEMO'` },
   { label: 'proc_decisions overriding DEMO decisions', sql: `SELECT d.id FROM proc_decisions d JOIN proc_decisions p ON p.id = d.override_of WHERE d.tag = 'live' AND p.tag = 'DEMO'` },
+  { label: 'proc_recommendations linked to DEMO approvals', sql: `SELECT CAST(r.id AS TEXT) AS id FROM proc_recommendations r JOIN proc_approvals a ON a.id = r.approval_id WHERE r.tag = 'live' AND a.tag = 'DEMO'` },
+  { label: 'proc_recommendations linked to DEMO decisions', sql: `SELECT CAST(r.id AS TEXT) AS id FROM proc_recommendations r JOIN proc_decisions d ON d.id = r.decision_id WHERE r.tag = 'live' AND d.tag = 'DEMO'` },
+  // The run's cascade would delete these live rows silently (strategy/repo.ts writes a run's rows with its tag, so none exist through it).
+  {
+    label: 'live rows of DEMO strategy runs',
+    sql: `SELECT 'recommendation ' || r.id AS id FROM proc_recommendations r JOIN proc_strategy_runs s ON s.id = r.run_id WHERE r.tag = 'live' AND s.tag = 'DEMO'
+          UNION ALL SELECT 'backtest ' || b.id FROM proc_strategy_backtests b JOIN proc_strategy_runs s ON s.id = b.run_id WHERE b.tag = 'live' AND s.tag = 'DEMO'
+          UNION ALL SELECT 'lp ' || l.id FROM proc_lp_runs l JOIN proc_strategy_runs s ON s.id = l.run_id WHERE l.tag = 'live' AND s.tag = 'DEMO'`,
+  },
 ]
 
 /**

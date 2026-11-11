@@ -44,6 +44,7 @@ beforeEach(() => {
   __resetAdminForTests()
   delete process.env.OPENROUTER_API_KEY
   delete process.env.DATABENTO_API_KEY
+  delete process.env.USDA_NASS_API_KEY
 })
 
 describe('secret encryption', () => {
@@ -162,6 +163,54 @@ describe('GET /api/settings/secrets', () => {
   it('testing a candidate key needs admin; unknown names 404', async () => {
     expect((await call('POST', '/api/settings/secrets/FRED_API_KEY/test', { value: 'candidate-key' })).status).toBe(401)
     expect((await call('POST', '/api/settings/secrets/NOPE/test', {})).status).toBe(404)
+  })
+})
+
+describe('USDA NASS key (procurement)', () => {
+  it('is listed as optional and unconfigured, needs the PIN to save, then shows ••••last4 and resolves live', async () => {
+    const listed = await call<SecretsResponse>('GET', '/api/settings/secrets')
+    expect(listed.body.secrets.map((s) => s.name)).toContain('USDA_NASS_API_KEY')
+    expect(listed.body.secrets.find((s) => s.name === 'USDA_NASS_API_KEY')).toMatchObject({ required: false, configured: false, source: 'none', masked: null })
+
+    expect((await call('PUT', '/api/settings/secrets/USDA_NASS_API_KEY', { value: 'nass-key-value-7F2A' })).status).toBe(401)
+    const { body } = await call<{ token: string }>('POST', '/api/admin/pin', { pin: '2468' })
+    const saved = await call('PUT', '/api/settings/secrets/USDA_NASS_API_KEY', { value: 'nass-key-value-7F2A' }, body.token)
+    expect(saved.status).toBe(200)
+    expect(saved.body).toMatchObject({ name: 'USDA_NASS_API_KEY', configured: true, source: 'settings', masked: '••••7F2A' })
+    expect(JSON.stringify(saved.body)).not.toContain('nass-key-value')
+    expect(env.usdaNassKey).toBe('nass-key-value-7F2A')
+  })
+
+  it('probes Quick Stats with one metadata call and never echoes the key', async () => {
+    const seen: string[] = []
+    const ok = (async (url: string | URL | Request) => {
+      seen.push(String(url))
+      return new Response(JSON.stringify({ source_desc: ['CENSUS', 'SURVEY'] }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }) as unknown as typeof fetch
+    const r = await testSecret('USDA_NASS_API_KEY', 'nass-secret-key-1234', ok)
+    expect(r).toMatchObject({ ok: true, detail: { sources: 2 } })
+    expect(r.message).toContain('2 data sources (CENSUS, SURVEY)')
+    expect(r.message).not.toContain('nass-secret-key')
+    expect(seen[0]).toContain('quickstats.nass.usda.gov/api/get_param_values/?key=nass-secret-key-1234&param=source_desc')
+
+    const rejected = (async () => new Response(JSON.stringify({ error: ['unauthorized'] }), { status: 401 })) as unknown as typeof fetch
+    expect(await testSecret('USDA_NASS_API_KEY', 'bad-key-00000000', rejected)).toMatchObject({ ok: false, message: 'This key was rejected by NASS.' })
+
+    const odd = (async () => new Response(JSON.stringify({ hello: 1 }), { status: 200 })) as unknown as typeof fetch
+    expect((await testSecret('USDA_NASS_API_KEY', 'some-key-00000000', odd)).ok).toBe(false)
+
+    // A fetch implementation whose error names the URL carries the key in the query string: masked, never echoed.
+    const unreachable = (async (url: string | URL | Request) => {
+      throw new Error(`request to ${String(url)} failed, reason: getaddrinfo ENOTFOUND quickstats.nass.usda.gov`)
+    }) as unknown as typeof fetch
+    const failed = await testSecret('USDA_NASS_API_KEY', 'nass-secret-key-1234', unreachable)
+    expect(failed.ok).toBe(false)
+    expect(failed.message).toMatch(/^Could not verify: request to https:\/\/quickstats\.nass\.usda\.gov\/api\/get_param_values\/\?key=••••&param=source_desc failed/)
+    expect(failed.message).not.toContain('nass-secret-key-1234')
+    // The same mask covers a key that URLSearchParams percent-encodes (FRED and NASS both send it in the query).
+    const encoded = await testSecret('USDA_NASS_API_KEY', 'odd/key+with=chars', unreachable)
+    expect(encoded.message).not.toMatch(/odd|with=chars|odd%2Fkey/)
+    expect(encoded.message).toContain('key=••••&param=source_desc')
   })
 })
 

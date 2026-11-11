@@ -40,6 +40,12 @@ const META: Record<SecretName, Omit<SecretView, 'name' | 'configured' | 'source'
     docsUrl: 'https://publicreporting.cftc.gov/profile/edit/developer_settings',
     required: false,
   },
+  USDA_NASS_API_KEY: {
+    label: 'USDA NASS Quick Stats',
+    purpose: 'US grain stocks and prices for the procurement fundamentals. Optional: a free key by email; without it the NASS source is skipped.',
+    docsUrl: 'https://quickstats.nass.usda.gov/api',
+    required: false,
+  },
 }
 
 function currentValue(name: SecretName): string {
@@ -52,6 +58,8 @@ function currentValue(name: SecretName): string {
       return env.fredKey
     case 'CFTC_APP_TOKEN':
       return env.cftcAppToken
+    case 'USDA_NASS_API_KEY':
+      return env.usdaNassKey
   }
 }
 

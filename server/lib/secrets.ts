@@ -8,7 +8,7 @@ import { sqliteToIso } from '../db/repo.js'
 // a machine-local key file, so the DB can be backed up or copied without
 // exposing them. Reads are cached in memory; every write clears the cache.
 
-export const SECRET_NAMES = ['DATABENTO_API_KEY', 'OPENROUTER_API_KEY', 'FRED_API_KEY', 'CFTC_APP_TOKEN'] as const
+export const SECRET_NAMES = ['DATABENTO_API_KEY', 'OPENROUTER_API_KEY', 'FRED_API_KEY', 'CFTC_APP_TOKEN', 'USDA_NASS_API_KEY'] as const
 export type SecretName = (typeof SECRET_NAMES)[number]
 
 export const isSecretName = (s: string): s is SecretName => (SECRET_NAMES as readonly string[]).includes(s)

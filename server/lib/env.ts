@@ -48,6 +48,10 @@ export const env = {
   get cftcAppToken() {
     return secret('CFTC_APP_TOKEN')
   },
+  /** Optional USDA NASS Quick Stats key (procurement fundamentals: US grain stocks, prices). Empty → the NASS source is skipped. */
+  get usdaNassKey() {
+    return secret('USDA_NASS_API_KEY')
+  },
   /** Max USD a single Databento pull may cost without an explicit override (Settings → databento.budget). */
   get databentoBudget() {
     return numberSetting('databento.budget', Number(process.env.DATABENTO_BUDGET || 1))

@@ -1,0 +1,33 @@
+{
+  "version": "2.0",
+  "class": "dataset",
+  "label": "Cereals: Farmgate Prices by Geolocation, Commodity, Year and Period",
+  "source": "Philippine Statistics Authority",
+  "updated": "2026-10-30T10:06:08Z",
+  "note": [
+    "TEST FIXTURE: the shape of a PSA OpenSTAT PxWeb v1 json-stat2 answer for DB/2M/NFG/0032M4AFN01.px (Commodity 3 = yellow corn, Geolocation 000000000 = Philippines, Year codes positional, Period codes 0..11 = months). The values are synthetic; the 2026 September cell is missing (null with status '..'), as a not-yet-published month is."
+  ],
+  "id": ["Commodity", "Geolocation", "Year", "Period"],
+  "size": [1, 1, 2, 2],
+  "dimension": {
+    "Commodity": {
+      "label": "Commodity",
+      "category": { "index": { "3": 0 }, "label": { "3": "Corngrain [Maize] Yellow, matured" } }
+    },
+    "Geolocation": {
+      "label": "Geolocation",
+      "category": { "index": { "000000000": 0 }, "label": { "000000000": "PHILIPPINES" } }
+    },
+    "Year": {
+      "label": "Year",
+      "category": { "index": { "15": 0, "16": 1 }, "label": { "15": "2025", "16": "2026" } }
+    },
+    "Period": {
+      "label": "Period",
+      "category": { "index": { "7": 0, "8": 1 }, "label": { "7": "August", "8": "September" } }
+    }
+  },
+  "role": { "time": ["Year"] },
+  "value": [14.52, 14.87, 16.31, null],
+  "status": { "3": ".." }
+}

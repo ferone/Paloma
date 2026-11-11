@@ -1,8 +1,14 @@
 // Jobs of the Commodity Procurement module. contract.md §3.4c names six — procurement.data.refresh,
 // procurement.mark, procurement.forecast, procurement.score, procurement.strategy and
-// procurement.backtest — and this first version registers the daily mark only; the data refresh,
-// forecast, score and strategy jobs arrive with Blueprint D's stages, the scheduler entry with
-// S10-4. Decisions a reader must know:
+// procurement.backtest — and this version registers two: the data refresh (Stage 7) and the daily
+// mark; the forecast, score and strategy jobs arrive with Blueprint D's later stages. The data
+// refresh is data/refresh.ts refreshAll: every source in order, cadence-gated, offline-safe, one
+// last-run record per source; it skips itself when the module is off, validates its params
+// (shared/procurement/dataApi.ts refreshBodySchema: only, force, backfill, since; the scheduler
+// passes none) inside the registered promise, returns the run summary and fails only when every
+// selected source failed. Its name is DRIVER_JOB of shared/procurement/drivers.ts, the job the
+// Drivers tab names, and the Data Center's freshness matches it with LIKE 'procurement.data.%'.
+// Decisions a reader must know about the mark:
 // - The mark is one pass over every line: the ladders (coverageFor, once), the exposure view on
 //   those ladders, one group simulation and then one proc_marks row per line carrying its risk
 //   slice, one proc_marks_group row, scoreDecisions and recomputeAlerts on the same ladders. It
@@ -44,8 +50,11 @@ import { z } from 'zod'
 import { registerJob, type JobContext } from '../jobs/registry.js'
 import { isModuleEnabled } from '../lib/modules.js'
 import { isFxHedge, isoDateSchema, tagSchema, type Contract, type CoverageCell, type CoverageResponse, type ExposureView, type FxQuote, type Hedge, type HedgeRoot, type ProcCommodityId, type ProcPolicy } from '../../shared/procurement.js'
+import { refreshBodySchema, type RefreshBody } from '../../shared/procurement/dataApi.js'
+import { DRIVER_JOB } from '../../shared/procurement/drivers.js'
 import { bookTag, formatPhp, recomputeAlerts } from './alerts.js'
 import { coverageFor, referenceUsdTFor } from './coverage.js'
+import { refreshAll } from './data/refresh.js'
 import { scoreDecisions } from './decisions.js'
 import { exposureView } from './exposure.js'
 import { FX_FIX, audPhp, fxRate } from './fx.js'
@@ -54,11 +63,18 @@ import { budgetFor, currentPolicy, ensureProcurement, listContracts, listHedges,
 import { MAX_PATHS, MIN_PATHS, estimateFactors, simulateCost, type CfarSimulation, type FactorEstimate, type RiskLine, type RiskMonth } from './risk.js'
 
 export const JOB_MARK = 'procurement.mark'
-/** The module's six job names (contract.md §3.4c); only JOB_MARK is registered by this version. */
+/** The data refresh job (header): the literal the Drivers tab names (DRIVER_JOB) and the freshness pattern 'procurement.data.%' matches. */
+export const JOB_DATA_REFRESH: typeof DRIVER_JOB = DRIVER_JOB
+/** The module's six job names (contract.md §3.4c); JOB_DATA_REFRESH and JOB_MARK are registered by this version. */
 export const PROCUREMENT_JOBS = ['procurement.data.refresh', 'procurement.mark', 'procurement.forecast', 'procurement.score', 'procurement.strategy', 'procurement.backtest'] as const
 export type ProcurementJob = (typeof PROCUREMENT_JOBS)[number]
 export const MARK_DESCRIPTION = 'Daily procurement mark: prices, coverage ladders, exposure/MTM, group CFaR/EaR, decision scoring, alerts'
+export const DATA_REFRESH_DESCRIPTION = 'Procurement data: IMF / FRED prices, agtransport freight, BSP and ECB FX, NOAA ENSO, PSA, SRA, WASDE / PSD / NASS releases, GAIN reports (cadence-gated, offline-safe)'
 export const SKIPPED_MODULE_OFF = 'skipped: Commodity Procurement is switched off in Settings → Modules'
+
+/** The data refresh job's params: the POST /api/procurement/data/refresh body (only, force, backfill, since; unknown keys refused). */
+export const dataRefreshParamsSchema = refreshBodySchema
+export type DataRefreshParams = RefreshBody
 /** Months ahead (inclusive, 13 cells) the group simulation and its budget cover: the policy's 12-month cost-at-risk. */
 export const RISK_HORIZON_MONTHS = 12
 
@@ -277,11 +293,26 @@ export async function runMark(ctx: JobContext = noop, params: MarkParams = {}): 
   return `marked ${coverage.ladders.length} lines · group CFaR95 ${cfar} · scored ${scored.scored} decisions · ${alerts.open.length} alerts open`
 }
 
+/**
+ * The data refresh (header): skips itself when the module is off; otherwise validates the params
+ * (a ZodError before anything runs), ensures the reference rows and runs data/refresh.ts
+ * refreshAll — every source in order unless `only` names some. Returns the run summary
+ * ('procurement data: A ok, B partial, C failed, D skipped — …'); rejects only when every selected
+ * source failed (or on bad params).
+ */
+export async function runDataRefresh(ctx: JobContext = noop, params: unknown = {}): Promise<string> {
+  if (!isModuleEnabled('procurement')) return SKIPPED_MODULE_OFF
+  const p = dataRefreshParamsSchema.parse(params ?? {})
+  ensureProcurement()
+  return (await refreshAll(ctx, p)).summary
+}
+
 let registered = false
 
-/** Register the module's jobs with the shared registry, once per process (this version: the mark only). runMark validates the body itself, inside the promise (header). */
+/** Register the module's jobs with the shared registry, once per process: the data refresh and the mark. Each validates its params inside the promise, so a bad body fails the run instead of wedging it (header). */
 export function registerProcurementJobs(): void {
   if (registered) return
   registered = true
+  registerJob(JOB_DATA_REFRESH, DATA_REFRESH_DESCRIPTION, async (ctx, params) => runDataRefresh(ctx, params))
   registerJob(JOB_MARK, MARK_DESCRIPTION, async (ctx, params) => runMark(ctx, (params ?? {}) as MarkParams))
 }

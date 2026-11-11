@@ -29,7 +29,7 @@ import { DRIVER_JOB, driverIdsFor, driverNotes, driverOf, driverPointsAt, type D
 import { procSeries, type ProcSeriesSpec } from '../../../shared/procurement/series.js'
 import { ProcDataError, readSeries, seriesStatus } from './repo.js'
 
-/** Settings key prefix of a refresh source's last run: `procurement.data.lastRun.<source>` holds { at, state, summary, lastOkAt }, written by the refresh layer after every run. */
+/** Settings key prefix of a refresh source's last run: `procurement.data.lastRun.<source>` holds { at, state, summary, lastOkAt }, written by the refresh layer after every attempt (a skip by the cadence gate or by OFFLINE leaves it as it stands). */
 export const DATA_LAST_RUN_KEY = 'procurement.data.lastRun.'
 /** States of a last-run record that mean the source actually ran; 'skipped' (offline, inside its cadence, a missing key) does not. */
 const RAN_STATES: readonly unknown[] = ['ok', 'partial', 'failed']

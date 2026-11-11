@@ -1,7 +1,7 @@
 // HTTP tests of the procurement router through mountRoutes — the real mounting order (module gate,
 // admin pre-registrations, domain router) on a throwaway express app — one fresh in-memory DB per
 // test, the persona asserted by the X-Persona header and the admin PIN flow of settings.test.ts.
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import express from 'express'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
@@ -523,9 +523,22 @@ describe('empty states', () => {
     expect(standIn.body).toMatchObject({ kind: 'budget', quote: { kind: 'spot', usdPhp: 62.9 }, provenance: { modeled: false } })
     expect(standIn.body.provenance.note).toMatch(/spot stands in for the budget rate/)
 
-    const calendar = await call<{ rows: unknown[]; next: unknown; provenance: { note?: string } }>('GET', `${P}/calendar`)
-    expect(calendar.body).toMatchObject({ rows: [], next: null })
-    expect(calendar.body.provenance.note).toMatch(/Stage 7/)
+    // The release calendar of the default window (7 days back, 60 ahead of now) from the seeded rows; the clock is pinned so the window is too.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-09T12:00:00Z'))
+    try {
+      type Row = { source: string; report: string; releaseAt: string; label: string; tentative: boolean }
+      const calendar = await call<{ rows: Row[]; next: Row | null; provenance: { source: string; asOf: string | null; note?: string } }>('GET', `${P}/calendar`)
+      expect(calendar.status).toBe(200)
+      expect(calendar.body.rows[0]).toMatchObject({ source: 'worldbank', report: 'Pink Sheet', releaseAt: '2026-11-04T00:00:00Z', tentative: true })
+      expect(calendar.body.rows.every((r) => r.releaseAt >= '2026-11-02T12:00:00Z' && r.releaseAt <= '2027-01-08T12:00:00Z')).toBe(true)
+      expect(calendar.body.rows.filter((r) => r.report === 'WASDE').map((r) => r.label)).toEqual(['WASDE-677', 'WASDE-678'])
+      expect(calendar.body.next).toMatchObject({ source: 'usda', releaseAt: '2026-11-10T17:00:00Z', tentative: false })
+      expect(calendar.body.provenance).toMatchObject({ source: 'proc_release_calendar', asOf: '2026-11-09', note: expect.stringMatching(/^Releases from 2026-11-02T12:00:00Z to 2027-01-08T12:00:00Z; a tentative row/) })
+      expect(calendar.body.provenance.note).not.toMatch(/Stage 7/)
+    } finally {
+      vi.useRealTimers()
+    }
     for (const path of ['/policy-events', '/tariffs', '/freight-routes', '/landed-params', '/coefficients']) {
       const r = await call<Rows<unknown>>('GET', `${P}${path}`)
       expect(r.status, path).toBe(200)

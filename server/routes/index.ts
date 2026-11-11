@@ -44,6 +44,9 @@ export function mountRoutes(app: Express): void {
   app.put('/api/procurement/tariffs', requireAdmin)
   app.put('/api/procurement/freight-routes', requireAdmin)
   app.put('/api/procurement/requirements/plan', requireAdmin)
+  // The data layer's release-calendar edits (data/router.ts): the verified schedule in, its placeholders out.
+  app.put('/api/procurement/data/calendar', requireAdmin)
+  app.delete('/api/procurement/data/calendar', requireAdmin)
 
   app.use('/api/settings', settingsRouter)
   app.use('/api/admin', adminRouter)

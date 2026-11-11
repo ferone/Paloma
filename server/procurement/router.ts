@@ -2,7 +2,8 @@
 // contract.md §3.4c over the Stage 5 services. server/routes/index.ts mounts it behind
 // requireModule('procurement') (403 module_disabled beats 401) and the admin-PIN pre-registrations
 // of the config writes (policy, budgets, budgets/from-strip, coefficients/:id, landed-params,
-// tariffs, freight-routes, requirements/plan); nothing here checks the PIN. The /views/* BFF is
+// tariffs, freight-routes, requirements/plan, and data/router.ts's calendar PUT / DELETE under
+// /api/procurement/data/calendar); nothing here checks the PIN. The /views/* BFF is
 // Stage 6's. Decisions a reader must know:
 // - Errors: one wrapper (`wrap`, exported for the module's later sub-routers) maps ZodError → 400
 //   invalid with the issues, GovernanceError → its status and body (invalid_persona 400,
@@ -51,7 +52,8 @@
 //   lowest-rate / default-route resolvers read the correction) and only a new key gets a derived id
 //   (<commodity>_<regime>_<bucket>_<validFrom>, <origin>_<label> slugged). Book creates, stock
 //   counts and the reference-row writes are audited here (entity = the table's noun, tag = the
-//   subject's) because the repo's upserts are not; the status setters, policy appends, coefficient
+//   subject's; the two release-calendar writes of data/router.ts are audited the same way) because
+//   the repo's upserts are not; the status setters, policy appends, coefficient
 //   patches, governance, overrides and budgetsFromStrip audit themselves.
 // - GET /overview is the domain summary: the coverage strip (coverageSummaryAll), cost vs budget
 //   from the latest mark of every line, the group totals from the latest group mark, the open alert
@@ -59,8 +61,13 @@
 //   shared/procurement-views.ts ProcOverview is the Stage 6 page view (GET /views/overview), so the
 //   shape is declared here. demo.seeded ignores the audit log, which a demo clear keeps by design.
 // - GET /risk reruns the mark job's group simulation (jobs.ts simulateGroup) on fresh ladders and
-//   writes nothing; GET /calendar is the Stage 7 placeholder; POST /approvals/from-recommendation
-//   validates its body and answers 501 until Stage 9's strategy recommendations exist.
+//   writes nothing; GET /calendar serves the release calendar's default window (data/calendar.ts
+//   calendarView: 7 days back to 60 ahead of now, `next` the first row after now), while the data
+//   layer's own surface — /data/* (series, releases, any calendar window and its PIN-gated edits,
+//   status, documents, POST /data/refresh) — is data/router.ts, mounted after the
+//   ensureProcurement middleware with this file's `wrap` handed in; POST
+//   /approvals/from-recommendation validates its body and answers 501 until Stage 9's strategy
+//   recommendations exist.
 import { Router, type Request, type Response } from 'express'
 import { basename } from 'node:path'
 import { z } from 'zod'
@@ -120,6 +127,8 @@ import { dbPath } from '../db/client.js'
 import { JobBusyError } from '../jobs/registry.js'
 import { recomputeAlerts } from './alerts.js'
 import { coverageFor, coverageSummaryAll, type CoverageSummaryRow } from './coverage.js'
+import { calendarView } from './data/calendar.js'
+import { createDataRouter } from './data/router.js'
 import { DecisionInputError, decisionBacktest, recordDecision, scoreDecisions } from './decisions.js'
 import { exposureView } from './exposure.js'
 import { FX_FIX, audPhp, budgetRate, fxQuoteFor, governanceFx } from './fx.js'
@@ -229,6 +238,9 @@ router.use((_req, res, next) => {
     res.status(500).json({ error: 'internal', message: err instanceof Error ? err.message : 'Internal error' })
   }
 })
+
+// The data layer's surface (Stage 7, data/router.ts): behind the same module gate and middleware.
+router.use('/data', createDataRouter(wrap))
 
 // ---------------------------------------------------------------------------
 // Meta, persona
@@ -943,9 +955,19 @@ router.get(
   }),
 )
 
-router.get('/calendar', (_req, res) => {
-  res.json({ rows: [], next: null, provenance: provenance('proc_release_calendar', null, { note: 'release calendar arrives with Stage 7' }) })
-})
+router.get(
+  '/calendar',
+  wrap((_req, res) => {
+    const view = calendarView(new Date())
+    res.json({
+      rows: view.rows,
+      next: view.next,
+      provenance: provenance('proc_release_calendar', view.now.slice(0, 10), {
+        note: `Releases from ${view.from} to ${view.to}; a tentative row is a placeholder from the publisher's pattern and never gates a decision (any window: /data/calendar)`,
+      }),
+    })
+  }),
+)
 
 /** GET /overview: the domain summary (header) the overview page and the AI blocks read before the Stage 6 views exist. */
 export interface ProcOverviewResponse {

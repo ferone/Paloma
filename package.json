@@ -35,6 +35,7 @@
     "ai:report": "tsx server/ai/cli.ts",
     "portfolio:seed-demo": "tsx server/portfolio/seed-demo.ts",
     "portfolio:clear-demo": "tsx server/portfolio/seed-demo.ts --clear",
+    "proc:data": "tsx server/procurement/cli.ts data",
     "proc:fixture": "tsx scripts/procurement/gen-fixture.ts",
     "proc:test": "vitest run server/procurement shared/procurement src/features/procurement src/charts src/features/assistant/summaries-procurement.test.ts",
     "proc:seed-demo": "tsx server/procurement/seed-demo.ts",

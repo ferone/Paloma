@@ -5,7 +5,23 @@ import { upsertContractBars, upsertMacro } from '../db/shared-repo.js'
 import { jobStatus, listJobs, runJob, type JobContext } from '../jobs/registry.js'
 import { setEnabledModules } from '../lib/modules.js'
 import { PROC_COMMODITY_IDS, monthRange, type BudgetRow, type Hedge, type RequirementLine } from '../../shared/procurement.js'
-import { JOB_MARK, MARK_DESCRIPTION, PROCUREMENT_JOBS, RISK_HORIZON_MONTHS, SKIPPED_MODULE_OFF, registerProcurementJobs, runMark, type GroupTotals } from './jobs.js'
+import { DATA_SOURCE_IDS } from '../../shared/procurement/dataApi.js'
+import { DRIVER_JOB } from '../../shared/procurement/drivers.js'
+import { readLastRun } from './data/refresh.js'
+import {
+  DATA_REFRESH_DESCRIPTION,
+  JOB_DATA_REFRESH,
+  JOB_MARK,
+  MARK_DESCRIPTION,
+  PROCUREMENT_JOBS,
+  RISK_HORIZON_MONTHS,
+  SKIPPED_MODULE_OFF,
+  dataRefreshParamsSchema,
+  registerProcurementJobs,
+  runDataRefresh,
+  runMark,
+  type GroupTotals,
+} from './jobs.js'
 import { demoCounts, ensureProcurement, latestGroupMark, listGroupMarks, listMarks, openAlerts, upsertBudgets, upsertHedge, upsertRequirements } from './repo.js'
 
 const AS_OF = '2026-11-08'
@@ -61,25 +77,37 @@ function seedBook(o: { fx?: boolean; budgets?: boolean } = {}): void {
   upsertMacro([{ seriesId: 'FRT_GULF_JAPAN', date: '2026-10-01', value: 76, source: 'agtransport' }])
 }
 
+/** No test of this file may reach the network: the data job's adapters fall back to the global fetch. */
+const noNetwork = (async (input: string | URL | Request) => {
+  throw new Error(`jobs.test: no network (${String(input)})`)
+}) as unknown as typeof fetch
+
 beforeEach(() => {
   useTestDb()
   ensureProcurement()
   delete process.env.MODULES
+  vi.stubGlobal('fetch', noNetwork)
 })
 
 afterEach(() => {
   delete process.env.MODULES
+  vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
 })
 
 describe('registerProcurementJobs', () => {
-  it('registers procurement.mark once, with the contract description; the six job names are documented', () => {
+  it('registers the data refresh and the mark once each, with their contract descriptions; the six job names are documented', () => {
     registerProcurementJobs()
     registerProcurementJobs()
-    const marks = listJobs().filter((j) => j.name === JOB_MARK)
-    expect(marks).toHaveLength(1)
-    expect(marks[0].description).toBe(MARK_DESCRIPTION)
+    const jobs = listJobs().filter((j) => (PROCUREMENT_JOBS as readonly string[]).includes(j.name))
+    expect(jobs.map((j) => j.name)).toEqual([JOB_DATA_REFRESH, JOB_MARK])
+    expect(jobs.find((j) => j.name === JOB_MARK)?.description).toBe(MARK_DESCRIPTION)
+    expect(jobs.find((j) => j.name === JOB_DATA_REFRESH)?.description).toBe(DATA_REFRESH_DESCRIPTION)
     expect(PROCUREMENT_JOBS).toEqual(['procurement.data.refresh', 'procurement.mark', 'procurement.forecast', 'procurement.score', 'procurement.strategy', 'procurement.backtest'])
-    expect(listJobs().filter((j) => (PROCUREMENT_JOBS as readonly string[]).includes(j.name)).map((j) => j.name)).toEqual([JOB_MARK])
+    // One literal for the job: the Drivers tab names it (DRIVER_JOB) and the Data Center's freshness matches LIKE 'procurement.data.%'.
+    expect(JOB_DATA_REFRESH).toBe('procurement.data.refresh')
+    expect(JOB_DATA_REFRESH).toBe(DRIVER_JOB)
+    expect(PROCUREMENT_JOBS[0]).toBe(JOB_DATA_REFRESH)
   })
 
   it('skips itself when the module is off (direct call and through the registry, recorded as succeeded) and runs again once it is back on', async () => {
@@ -116,6 +144,58 @@ describe('registerProcurementJobs', () => {
       expect(listMarks()).toHaveLength(8)
       const { id } = getDb().prepare(`SELECT id FROM job_runs WHERE name = ? ORDER BY id DESC LIMIT 1`).get(JOB_MARK) as { id: number }
       expect(listMarks().every((m) => m.jobRunId === id)).toBe(true) // a registry run stamps its job_runs id on the marks
+    } finally {
+      quiet.mockRestore()
+    }
+  })
+})
+
+describe('procurement.data.refresh', () => {
+  const lastRun = (name: string) => getDb().prepare(`SELECT state, message, finished_at AS finishedAt FROM job_runs WHERE name = ? ORDER BY id DESC LIMIT 1`).get(name) as { state: string; message: string; finishedAt: string | null }
+  const settled = async (): Promise<void> => vi.waitFor(() => expect(jobStatus(JOB_DATA_REFRESH)?.state).not.toBe('running'))
+
+  it('skips itself when the module is off (direct call and through the registry, recorded as succeeded) and touches no source', async () => {
+    setEnabledModules(['fund'])
+    expect(await runDataRefresh(ctx, {})).toBe(SKIPPED_MODULE_OFF)
+    registerProcurementJobs()
+    expect(runJob(JOB_DATA_REFRESH).state).toBe('running')
+    await settled()
+    expect(jobStatus(JOB_DATA_REFRESH)).toMatchObject({ state: 'succeeded', message: SKIPPED_MODULE_OFF })
+    expect(lastRun(JOB_DATA_REFRESH)).toMatchObject({ state: 'succeeded', message: SKIPPED_MODULE_OFF })
+    for (const id of DATA_SOURCE_IDS) expect(readLastRun(id), id).toBeNull()
+  })
+
+  it('OFFLINE=1: the run SUCCEEDS through the registry without params (as the scheduler starts it); every network source reads skipped (offline) and derived ran', async () => {
+    vi.stubEnv('OFFLINE', '1')
+    registerProcurementJobs()
+    expect(runJob(JOB_DATA_REFRESH).state).toBe('running')
+    await settled()
+    const status = jobStatus(JOB_DATA_REFRESH)
+    expect(status?.state).toBe('succeeded')
+    expect(status?.message).toMatch(/^procurement data: 1 ok, 0 partial, 0 failed, 11 skipped — fred: skipped \(offline\) \| agtransport: skipped \(offline\) \|/)
+    expect(lastRun(JOB_DATA_REFRESH)).toMatchObject({ state: 'succeeded', message: status?.message })
+    for (const id of DATA_SOURCE_IDS) {
+      if (id === 'derived') expect(readLastRun(id)).toMatchObject({ state: 'ok', summary: expect.stringMatching(/^derived: 2 series · 0 points/) })
+      else expect(readLastRun(id), id).toMatchObject({ state: 'skipped', summary: 'skipped (offline)', lastOkAt: null })
+    }
+  })
+
+  it('a bad params body fails the run (closed job_runs row) — an unknown source, an unknown key, a date that does not exist, a since after today — and nothing runs', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {}) // the registry logs every failed run
+    try {
+      registerProcurementJobs()
+      expect(runJob(JOB_DATA_REFRESH, { only: ['fred', 'nope'] }).state).toBe('running')
+      await settled()
+      expect(jobStatus(JOB_DATA_REFRESH)?.state).toBe('failed')
+      expect(jobStatus(JOB_DATA_REFRESH)?.message).toMatch(/only/)
+      expect(lastRun(JOB_DATA_REFRESH)).toMatchObject({ state: 'failed', finishedAt: expect.any(String) })
+      await expect(runDataRefresh(ctx, { sources: ['fred'] })).rejects.toThrow(/sources/)
+      await expect(runDataRefresh(ctx, { only: ['fred'], since: '2026-02-30' })).rejects.toThrow(/calendar date/)
+      await expect(runDataRefresh(ctx, { only: ['fred'], since: '2099-01-01' })).rejects.toThrow(/since must not be after today/)
+      const today = new Date().toISOString().slice(0, 10) // the bound is today's UTC date, read when the body is parsed
+      expect(dataRefreshParamsSchema.parse({ since: today })).toEqual({ since: today })
+      await expect(runDataRefresh(ctx, { force: 'yes' })).rejects.toThrow()
+      for (const id of DATA_SOURCE_IDS) expect(readLastRun(id), id).toBeNull()
     } finally {
       quiet.mockRestore()
     }

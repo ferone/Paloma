@@ -1,7 +1,7 @@
 // PSA OpenSTAT (PxWeb) refresh for the procurement catalog (Stage 7): every PROC_SERIES entry whose
 // fetch kind is 'pxweb' — yellow corn farmgate, swine / broiler / layer inventories, hog and
 // broiler farmgate — POSTed through the adapter core's pxweb client (fetchPxTable, one request per
-// series because each pins its own Commodity / Classification / Animal Type), parsed from json-stat2
+// series because each pins its own Commodity / Classification / Animal Type), parsed from JSON-stat
 // with parseJsonStat2 and written to macro_series under source 'psa'. Decisions a reader must know:
 // - The time kind follows the catalog frequency ('quarterly' → first day of the quarter's first
 //   month, else the first of the month); a period label the parser cannot read THROWS on purpose

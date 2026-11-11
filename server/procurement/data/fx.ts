@@ -90,6 +90,32 @@ export function bspMonthLabel(cell: string): string | null {
   return iso && Number(iso[2]) >= 1 && Number(iso[2]) <= 12 ? `${iso[1]}-${iso[2]}` : null
 }
 
+const DAY_CELL = /^\d{1,2}$/
+const isDayCell = (cell: string | undefined): boolean => cell !== undefined && DAY_CELL.test(cell) && Number(cell) >= 1 && Number(cell) <= 31
+
+/**
+ * The column of the day numbers: the non-month header cell labelled 'Date' or 'Day' when the page
+ * names it, else the non-month column whose body cells hold day numbers (1..31) most often (the
+ * first on a tie); −1 when no non-month column holds any. The live page is an Excel export whose
+ * rows open with an empty spacer cell — the header reads ['', 'Date', '', 'Nov-25', …] — so the
+ * first non-month cell is NOT the day column (observed 2026-11-11: that reading parsed 0 rates).
+ */
+function bspDayColumn(header: (string | null)[], labels: string[], body: string[][]): number {
+  const candidates = header.flatMap((l, c) => (l === null ? [c] : []))
+  const named = candidates.find((c) => /^(date|day)$/i.test((labels[c] ?? '').trim()))
+  if (named !== undefined) return named
+  let best = -1
+  let bestCount = 0
+  for (const c of candidates) {
+    const count = body.reduce((n, row) => n + (isDayCell(row[c]) ? 1 : 0), 0)
+    if (count > bestCount) {
+      best = c
+      bestCount = count
+    }
+  }
+  return best
+}
+
 /**
  * The daily rates of the BSP day99 page, ascending by date: the first table whose header row holds
  * ≥ 2 month labels, its rows whose day cell is 1..31, one point per (month, day) cell that holds a
@@ -99,17 +125,19 @@ export function bspMonthLabel(cell: string): string | null {
  */
 export function parseBspDay99(html: string): SeriesPoint[] {
   let header: (string | null)[] | null = null
+  let headerLabels: string[] = []
   let body: string[][] = []
   for (const rows of htmlTables(html)) {
     const at = rows.findIndex((r) => r.filter((c) => bspMonthLabel(c) !== null).length >= 2)
     if (at >= 0) {
-      header = rows[at].map(bspMonthLabel)
+      headerLabels = rows[at]
+      header = headerLabels.map(bspMonthLabel)
       body = rows.slice(at + 1)
       break
     }
   }
   if (!header) throw new Error('BSP day99: no table with a month-label header row (Mon-YY) found — the page layout changed')
-  const dayCol = header.findIndex((l) => l === null)
+  const dayCol = bspDayColumn(header, headerLabels, body)
   if (dayCol < 0) throw new Error('BSP day99: the header row has no day column beside the months — the page layout changed')
   const byDate = new Map<string, number>()
   for (const row of body) {

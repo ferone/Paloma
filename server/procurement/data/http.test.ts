@@ -5,6 +5,7 @@ import {
   HttpError,
   NotReleasedError,
   OfflineError,
+  PLAIN_UA,
   __resetRateLimitForTests,
   __setClockForTests,
   hostOf,
@@ -16,6 +17,7 @@ import {
   procFetch,
   redactUrl,
   textOf,
+  userAgentFor,
 } from './http.js'
 
 interface Call {
@@ -145,6 +147,23 @@ describe('procFetch requests and redirects', () => {
     expect(init.redirect).toBe('manual')
     expect(init.signal).toBeInstanceOf(AbortSignal)
     expect(init.body).toBeUndefined()
+  })
+
+  it('sends the plain client name to the hosts whose bot filter refuses a claimed browser (FRED, BSP), per hop, and a caller header still wins', async () => {
+    for (const host of ['fred.stlouisfed.org', 'api.stlouisfed.org', 'stlouisfed.org', 'www.bsp.gov.ph', 'WWW.BSP.GOV.PH']) expect(userAgentFor(host), host).toBe(PLAIN_UA)
+    for (const host of ['www.usda.gov', 'apps.fas.usda.gov', 'agtransport.usda.gov', 'openstat.psa.gov.ph', 'api.frankfurter.dev', 'notstlouisfed.org', 'bsp.gov.ph.example.org', '']) expect(userAgentFor(host), host).toBe(BROWSER_UA)
+    expect(PLAIN_UA).not.toMatch(/mozilla|chrome|@/i) // never a claimed browser, never a contact address
+
+    const { f, calls } = fake((url) => (url === U ? redirect('https://fred.stlouisfed.org/graph/fredgraph.csv?id=X') : csv('observation_date,X\n2026-01-01,1\n')))
+    await procFetch(U, { fetchImpl: f, expect: 'csv' })
+    await procFetch('https://www.bsp.gov.ph/statistics/external/day99_data.aspx', { fetchImpl: f, expect: 'html' })
+    await procFetch('https://api.stlouisfed.org/fred/series/observations?series_id=X', { fetchImpl: f, headers: { 'user-agent': 'custom/1' } })
+    expect(calls.map((c) => [hostOf(c.url), c.init.headers['User-Agent'] ?? c.init.headers['user-agent']])).toEqual([
+      ['files.example.org', BROWSER_UA], // the first hop
+      ['fred.stlouisfed.org', PLAIN_UA], // the redirect target is judged on its own host
+      ['www.bsp.gov.ph', PLAIN_UA],
+      ['api.stlouisfed.org', 'custom/1'],
+    ])
   })
 
   it('follows a normal redirect (relative Location resolved) and reports the final URL and content type', async () => {

@@ -2,9 +2,13 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { __resetRateLimitForTests, __setClockForTests, OfflineError } from './http.js'
-import { PXWEB_BASE, buildQuery, fetchPxTable, isJsonStat2, parseJsonStat2, tableUrl, type JsonStat2 } from './pxweb.js'
+import { PXWEB_BASE, PXWEB_FORMAT, buildQuery, fetchPxTable, fromJsonStat1, isJsonStat2, parseJsonStat2, tableUrl, type JsonStat2 } from './pxweb.js'
 
-const FIXTURE = JSON.parse(readFileSync(fileURLToPath(new URL('./__fixtures__/pxweb/0032M4AFN01.json', import.meta.url)), 'utf8')) as JsonStat2
+const fixture = (name: string): unknown => JSON.parse(readFileSync(fileURLToPath(new URL(`./__fixtures__/pxweb/${name}`, import.meta.url)), 'utf8'))
+const FIXTURE = fixture('0032M4AFN01.json') as JsonStat2
+/** Live captures of 2026-11-11 (yellow corn farmgate, Philippines, 2025–2026): the same query answered as JSON-stat 1.x and as json-stat2. */
+const LIVE_V1 = fixture('0032M4AFN01.2025-2026.json-stat1.json')
+const LIVE_V2_DEGENERATE = fixture('0032M4AFN01.2025-2026.json-stat2-degenerate.json') as JsonStat2
 
 /** A dataset with pinned Commodity/Geolocation and the PSA split Year × Period dimensions (the period dimension's name is a parameter: AFN01 says 'Period', AFN12 'Month'). */
 function dataset(years: string[], periods: string[], value: (number | string | null)[], extra: Partial<JsonStat2> = {}, periodName = 'Period'): JsonStat2 {
@@ -35,14 +39,17 @@ afterEach(() => {
 })
 
 describe('buildQuery', () => {
-  it('produces the json-stat2 POST body of research 21 §4 (item filters, values in order)', () => {
-    expect(buildQuery({ table: 'DB/2E/LP/INV/NEW/0032E4FINS0.px', selection: { Classification: ['0'], Geolocation: ['608'] } })).toEqual({
+  it('produces the POST body of research 21 §4 (item filters, values in order) asking for JSON-stat 1.x, the format whose values PSA actually serves', () => {
+    const q = { table: 'DB/2E/LP/INV/NEW/0032E4FINS0.px', selection: { Classification: ['0'], Geolocation: ['608'] } }
+    expect(PXWEB_FORMAT).toBe('json-stat')
+    expect(buildQuery(q)).toEqual({
       query: [
         { code: 'Classification', selection: { filter: 'item', values: ['0'] } },
         { code: 'Geolocation', selection: { filter: 'item', values: ['608'] } },
       ],
-      response: { format: 'json-stat2' },
+      response: { format: 'json-stat' },
     })
+    expect(buildQuery(q, 'json-stat2').response).toEqual({ format: 'json-stat2' })
   })
 
   it('applies per-code filter overrides and copies the value arrays', () => {
@@ -168,10 +175,59 @@ describe('parseJsonStat2', () => {
   })
 })
 
+describe('fromJsonStat1 (the live PSA answer)', () => {
+  it('lifts the 1.x bundle into the 2.0 shape: id, size and role leave `dimension`, the values keep their precision', () => {
+    const ds = fromJsonStat1(LIVE_V1)
+    expect(ds).not.toBeNull()
+    expect(ds).toMatchObject({ class: 'dataset', id: ['Geolocation', 'Commodity', 'Year', 'Period'], size: [1, 1, 2, 13], role: { time: ['Year'] }, source: 'Philippine Statistics Authority (PSA)' })
+    expect(Object.keys(ds!.dimension)).toEqual(['Geolocation', 'Commodity', 'Year', 'Period'])
+    expect(ds!.value).toHaveLength(26)
+    expect(ds!.status).toEqual({ '22': '..', '23': '..', '24': '..', '25': '..' })
+
+    // 2025 January–December, the 2025 annual total skipped, 2026 January–September; October onward not published yet.
+    const points = parseJsonStat2(ds!, { timeKind: 'month' })
+    expect(points).toHaveLength(21)
+    expect(points[0]).toEqual({ date: '2025-01-01', value: 13.2642493221255 })
+    expect(points[11]).toEqual({ date: '2025-12-01', value: 15.4458655186211 })
+    expect(points[12]).toEqual({ date: '2026-01-01', value: 17.2498902627809 })
+    expect(points[20]).toEqual({ date: '2026-09-01', value: 19.8408980657528 })
+  })
+
+  it("refuses PSA's json-stat2 answer of the same query: a full cube declared, one value served", () => {
+    expect(isJsonStat2(LIVE_V2_DEGENERATE)).toBe(true)
+    expect(LIVE_V2_DEGENERATE.size).toEqual([1, 1, 2, 13])
+    expect(LIVE_V2_DEGENERATE.value).toEqual([1])
+    expect(() => parseJsonStat2(LIVE_V2_DEGENERATE, { timeKind: 'month' })).toThrow(/1 values for 26 cells/)
+  })
+
+  it('answers null for anything that is not a 1.x bundle', () => {
+    expect(fromJsonStat1(FIXTURE)).toBeNull() // already a 2.0 dataset
+    expect(fromJsonStat1(null)).toBeNull()
+    expect(fromJsonStat1('dataset')).toBeNull()
+    expect(fromJsonStat1({ dataset: null })).toBeNull()
+    expect(fromJsonStat1({ dataset: { value: [1], dimension: { Year: { category: {} } } } })).toBeNull() // no id / size
+    expect(fromJsonStat1({ dataset: { dimension: { id: ['Year'], size: [1], Year: { category: {} } } } })).toBeNull() // no value array
+    expect(fromJsonStat1({ dataset: { value: [1, 2], dimension: { id: ['Year'], size: [2, 1], Year: { category: {} } } } })).toBeNull() // id and size disagree
+  })
+})
+
 describe('fetchPxTable', () => {
   const query = { table: 'DB/2M/NFG/0032M4AFN01.px', selection: { Commodity: ['3'], Geolocation: ['000000000'] } }
 
-  it('POSTs the built query as JSON to the table URL through procFetch and returns the dataset', async () => {
+  it('lifts the JSON-stat 1.x bundle PSA serves and hands the parser a dataset it can read', async () => {
+    const bodies: unknown[] = []
+    const f = (async (_input: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)))
+      return new Response(JSON.stringify(LIVE_V1), { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' } })
+    }) as unknown as typeof fetch
+    const js = await fetchPxTable(query, f)
+    expect(bodies).toEqual([buildQuery(query)])
+    expect((bodies[0] as { response: unknown }).response).toEqual({ format: 'json-stat' })
+    expect(js.id).toEqual(['Geolocation', 'Commodity', 'Year', 'Period'])
+    expect(parseJsonStat2(js, { timeKind: 'month' })).toHaveLength(21)
+  })
+
+  it('POSTs the built query as JSON to the table URL through procFetch and passes a json-stat2 dataset through', async () => {
     const calls: { url: string; init: RequestInit & { headers: Record<string, string> } }[] = []
     const f = (async (input: string | URL | Request, init?: RequestInit) => {
       calls.push({ url: String(input), init: (init ?? {}) as (typeof calls)[number]['init'] })
@@ -187,9 +243,9 @@ describe('fetchPxTable', () => {
     expect(parseJsonStat2(js, { timeKind: 'month' })).toHaveLength(3)
   })
 
-  it('rejects an answer that is not a json-stat2 dataset, and an HTML page', async () => {
+  it('rejects an answer that is not a JSON-stat dataset in either version, and an HTML page', async () => {
     const notDataset = (async () => new Response(JSON.stringify({ title: 'metadata only', variables: [] }), { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch
-    await expect(fetchPxTable(query, notDataset)).rejects.toThrow(/not a json-stat2 dataset/)
+    await expect(fetchPxTable(query, notDataset)).rejects.toThrow(/PxWeb DB\/2M\/NFG\/0032M4AFN01\.px: the response is not a JSON-stat dataset/)
     const page = (async () => new Response('<html>403</html>', { status: 200, headers: { 'content-type': 'text/html' } })) as unknown as typeof fetch
     await expect(fetchPxTable(query, page)).rejects.toThrow(/not released/)
   })

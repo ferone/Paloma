@@ -1,6 +1,12 @@
-// PSA OpenSTAT PxWeb v1 client and json-stat2 parser (research 21 §4). Data retrieval is a
-// POST of { query: [...], response: { format: 'json-stat2' } } to the table URL; the answer is
-// a json-stat2 dataset whose `value` array is row-major over `id`/`size`. PSA splits time
+// PSA OpenSTAT PxWeb v1 client and JSON-stat parser (research 21 §4). Data retrieval is a
+// POST of { query: [...], response: { format } } to the table URL. The format requested is
+// JSON-stat 1.x ('json-stat'), NOT 'json-stat2': observed live on 2026-11-11, PSA's json-stat2
+// answer declares the full cube in `id`/`size` and carries `"value": [1]` for every table
+// (221 cells, one value), while the 1.x answer of the same query holds every cell at full
+// precision with a `status` entry per missing one. fromJsonStat1() lifts the 1.x bundle into
+// the 2.0 dataset shape, so one parser reads both and its value-count check refuses the
+// degenerate 2.0 answer should a server send it. In that shape the `value` array is
+// row-major over `id`/`size`. PSA splits time
 // into a 'Year' dimension (positional codes, labels '2010'…) and a period dimension named
 // 'Period' (the AFN01 cereals table), 'Month' (the AFN12 livestock farmgate tables) or
 // 'Quarter' (months 'January'…, quarterly as-of dates '01 Jan'/'01 Apr'/…, and an 'Annual'
@@ -22,9 +28,14 @@ export interface PxQuery {
   filter?: Record<string, PxFilter>
 }
 
+export type PxFormat = 'json-stat' | 'json-stat2'
+
+/** The format asked of PSA: JSON-stat 1.x (its json-stat2 output is degenerate — header). */
+export const PXWEB_FORMAT: PxFormat = 'json-stat'
+
 export interface PxQueryBody {
   query: { code: string; selection: { filter: PxFilter; values: string[] } }[]
-  response: { format: 'json-stat2' }
+  response: { format: PxFormat }
 }
 
 export interface JsonStat2Dimension {
@@ -52,14 +63,14 @@ export interface JsonStat2 {
   note?: string[]
 }
 
-/** The POST body for a table query. PURE. */
-export function buildQuery(q: PxQuery): PxQueryBody {
+/** The POST body for a table query (JSON-stat 1.x unless another format is asked). PURE. */
+export function buildQuery(q: PxQuery, format: PxFormat = PXWEB_FORMAT): PxQueryBody {
   return {
     query: Object.entries(q.selection).map(([code, values]) => ({
       code,
       selection: { filter: q.filter?.[code] ?? 'item', values: [...values] },
     })),
-    response: { format: 'json-stat2' },
+    response: { format },
   }
 }
 
@@ -82,13 +93,47 @@ export function isJsonStat2(x: unknown): x is JsonStat2 {
   )
 }
 
-/** POST the query and return the dataset. Throws when the answer is not a json-stat2 dataset. */
+/**
+ * A JSON-stat 1.x bundle ({ dataset: { dimension: { id, size, role, <dims> }, value, status, … } })
+ * as the 2.0 dataset shape the parser reads; null when `x` is not such a bundle. In 1.x the
+ * `id`, `size` and `role` live INSIDE `dimension` beside the dimensions themselves. PURE.
+ */
+export function fromJsonStat1(x: unknown): JsonStat2 | null {
+  if (typeof x !== 'object' || x === null) return null
+  const ds = (x as { dataset?: unknown }).dataset
+  if (typeof ds !== 'object' || ds === null) return null
+  const d = ds as Record<string, unknown>
+  const dim = d.dimension
+  if (typeof dim !== 'object' || dim === null) return null
+  const { id, size, role, ...dimensions } = dim as Record<string, unknown>
+  const lifted = {
+    version: '2.0',
+    class: 'dataset',
+    ...(typeof d.label === 'string' ? { label: d.label } : {}),
+    ...(typeof d.source === 'string' ? { source: d.source } : {}),
+    ...(typeof d.updated === 'string' ? { updated: d.updated } : {}),
+    id,
+    size,
+    dimension: dimensions,
+    value: d.value,
+    ...(d.status !== undefined ? { status: d.status } : {}),
+    ...(typeof role === 'object' && role !== null ? { role } : {}),
+  }
+  return isJsonStat2(lifted) ? lifted : null
+}
+
+/**
+ * POST the query and return the dataset in the 2.0 shape: the JSON-stat 1.x bundle PSA is asked
+ * for is lifted with fromJsonStat1; a 2.0 dataset is passed through (its value count is checked
+ * by the parser). Throws when the answer is neither.
+ */
 export async function fetchPxTable(q: PxQuery, fetchImpl?: typeof fetch): Promise<JsonStat2> {
   const url = tableUrl(q.table)
   const res = await procFetch(url, { method: 'POST', body: JSON.stringify(buildQuery(q)), expect: 'json', fetchImpl })
   const js = jsonOf(res)
-  if (!isJsonStat2(js)) throw new Error(`PxWeb ${q.table}: the response is not a json-stat2 dataset`)
-  return js
+  const dataset = isJsonStat2(js) ? js : fromJsonStat1(js)
+  if (!dataset) throw new Error(`PxWeb ${q.table}: the response is not a JSON-stat dataset (neither a 1.x bundle nor a json-stat2 dataset)`)
+  return dataset
 }
 
 export interface ParseJsonStatOpts {

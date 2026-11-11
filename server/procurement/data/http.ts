@@ -3,7 +3,10 @@
 //   • throws OfflineError when process.env.OFFLINE === '1' — checked at CALL time, never at
 //     import time, so the e2e API (OFFLINE=1) can load every adapter and still never reach
 //     the network (the Yahoo service precedent: 'disabled (OFFLINE=1)');
-//   • sends a browser User-Agent (usda.gov answers 403 to anything else);
+//   • sends the User-Agent each host accepts: a browser one by default (usda.gov answers 403 to
+//     anything else) and the plain client name to the hosts whose bot filter refuses a claimed
+//     browser that is not one (PLAIN_UA_HOSTS: FRED holds such a request until it times out,
+//     BSP answers 403 — both observed live from Node on 2026-11-11);
 //   • follows redirects by hand, so a 302 to USDA's please_wait/apology.htm page is
 //     reported as NotReleasedError instead of being parsed as data;
 //   • recognises the other "not released" shapes research 21 found: a 200 whose body is the
@@ -17,6 +20,23 @@
 // A fetchImpl can be injected (tests use a fake; nothing here touches the network in a test).
 
 export const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
+
+/** The honest client name, for hosts that refuse a claimed browser (PLAIN_UA_HOSTS). No contact detail on purpose. */
+export const PLAIN_UA = 'Paloma/1.0 (procurement data refresh)'
+
+/**
+ * Hosts (by domain suffix) that are sent PLAIN_UA instead of the browser User-Agent. Observed
+ * live from Node on 2026-11-11: fred.stlouisfed.org answers a plain client in ~1 s and never
+ * answers the Chrome string (every FRED series timed out); www.bsp.gov.ph (Akamai) answers the
+ * plain client 200 and both the Chrome string and Node's default 'node' agent 403.
+ */
+export const PLAIN_UA_HOSTS: readonly string[] = ['stlouisfed.org', 'bsp.gov.ph']
+
+/** The User-Agent procFetch sends to a host unless the caller passes its own. PURE. */
+export function userAgentFor(host: string): string {
+  const h = host.toLowerCase()
+  return PLAIN_UA_HOSTS.some((suffix) => h === suffix || h.endsWith(`.${suffix}`)) ? PLAIN_UA : BROWSER_UA
+}
 
 export type ExpectKind = 'csv' | 'json' | 'xml' | 'pdf' | 'html' | 'zip' | 'text'
 
@@ -238,7 +258,7 @@ export async function procFetch(url: string, opts: FetchOpts = {}): Promise<Proc
     const extra = opts.headers ?? {}
     const overridden = new Set(Object.keys(extra).map((k) => k.toLowerCase()))
     const defaults: [string, string][] = [
-      ['User-Agent', BROWSER_UA],
+      ['User-Agent', userAgentFor(hostOf(current))],
       ['Accept', opts.accept ?? ACCEPT[expect ?? 'text']],
     ]
     const headers: Record<string, string> = {

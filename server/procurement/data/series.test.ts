@@ -20,7 +20,7 @@ import { NOAA_INDEX_URL, ensoPhaseOf, ensoState, parseOniAscii, refreshEnso } fr
 import { FRED_HISTORY_FROM, fredProcSpecs, fredStartDate, refreshFredProcSeries, viaProcFetch } from './fredSeries.js'
 import { SOCRATA_BASE, fetchSocrata, parseSocrataSeries, refreshFreight, socrataDateKind, socrataProcSpecs, socrataSince, socrataUrl } from './freight.js'
 import { BSP_DAY99_URL, BSP_MIN_CELLS, FRANKFURTER_START, bspMonthLabel, frankfurterChunks, frankfurterStart, frankfurterUrl, htmlTables, parseBspDay99, parseFrankfurter, plusDays, refreshBsp, refreshFrankfurter } from './fx.js'
-import { BROWSER_UA, OfflineError, __resetRateLimitForTests, __setClockForTests } from './http.js'
+import { BROWSER_UA, OfflineError, PLAIN_UA, __resetRateLimitForTests, __setClockForTests } from './http.js'
 import { sha256 } from './pdf.js'
 import { pxTimeKind, pxwebProcSpecs, refreshPsa } from './psa.js'
 import type { JsonStat2 } from './pxweb.js'
@@ -31,6 +31,8 @@ import { LKG_PER_TONNE, SRA_HOME_URL, SRA_SERIES_ID, parseSraMillsiteText, refre
 
 const fixture = (name: string): string => readFileSync(fileURLToPath(new URL(`./__fixtures__/${name}`, import.meta.url)), 'utf8')
 const BSP_HTML = fixture('bsp-day99.html')
+/** The rate table of the live page, captured 2026-11-11 (tag attributes dropped; structure and cell texts untouched). */
+const BSP_LIVE_HTML = fixture('bsp-day99.live-2026-11-11.html')
 const ONI_TEXT = fixture('oni.sample.txt')
 const RONI_TEXT = fixture('roni.sample.txt')
 const SRA_TEXT = fixture('sra-millsite.sample.txt')
@@ -320,6 +322,34 @@ describe('parseBspDay99', () => {
     expect(dates.every((d) => /^2026-(09|10|11)-\d{2}$/.test(d))).toBe(true)
   })
 
+  it('reads the LIVE page (captured 2026-11-11): an Excel export whose rows open with a spacer cell, so the day column is the one labelled Date, not the first non-month cell', () => {
+    const table = htmlTables(BSP_LIVE_HTML)[0]
+    expect(table.find((r) => r.includes('Date'))).toEqual(['', 'Date', '', 'Nov-25', 'Dec-25', 'Jan-26', 'Feb-26', 'Mar-26', 'Apr-26', 'May-26', 'Jun-26', 'Jul-26', 'Aug-26', 'Sep-26', 'Oct-26', 'Nov-26', ''])
+    const pts = parseBspDay99(BSP_LIVE_HTML)
+    expect(pts).toHaveLength(251)
+    expect(pts[0]).toEqual({ date: '2025-11-03', value: 58.771 })
+    expect(pts[pts.length - 1]).toEqual({ date: '2026-11-11', value: 63.04 })
+    expect(pts).toContainEqual({ date: '2026-11-06', value: 63.143 }) // the booking rate the demo snapshot carries
+    expect(pts).toContainEqual({ date: '2026-10-29', value: 64.061 }) // the year's weakest peso
+    expect(pts).toContainEqual({ date: '2026-07-31', value: 61.432 }) // the only month with a 31st trading day
+    const perMonth = new Map<string, number>()
+    for (const p of pts) perMonth.set(p.date.slice(0, 7), (perMonth.get(p.date.slice(0, 7)) ?? 0) + 1)
+    expect([...perMonth.values()]).toEqual([20, 18, 21, 19, 21, 19, 19, 21, 23, 19, 22, 22, 7])
+    // The AVERAGE footer row (… 63.100 for Oct-26, 63.307 for Nov-26) is not a day row and never becomes a rate.
+    expect(pts.some((p) => p.value === 63.307 || p.value === 63.1)).toBe(false)
+  })
+
+  it('finds the day column without a Date label: the non-month column holding the day numbers, wherever the spacer cells sit', () => {
+    const rows = bspRows(10, 2).map((r) => ['', '', ...r.map(String), ''])
+    const page = `<html><table><tr><td></td><td></td><td></td><td>Nov-25</td><td>Dec-25</td><td></td></tr>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</table></html>`
+    const pts = parseBspDay99(page)
+    expect(pts).toHaveLength(20)
+    expect(pts[0]).toEqual({ date: '2025-11-01', value: 58 })
+    // No non-month column holds a day number: the layout alarm, never a guess.
+    const noDays = `<html><table><tr><td></td><td>Nov-25</td><td>Dec-25</td></tr>${Array.from({ length: 12 }, () => '<tr><td>x</td><td>58.1</td><td>58.2</td></tr>').join('')}</table></html>`
+    expect(() => parseBspDay99(noDays)).toThrow(/no day column beside the months/)
+  })
+
   it('refuses a page without a month header, a table too small to be the 13-month table, a rate on an impossible day, a stray word and a zero rate', () => {
     expect(() => parseBspDay99('<html><table><tr><td>Day</td><td>Rate</td></tr><tr><td>1</td><td>63.1</td></tr></table></html>')).toThrow(/no table with a month-label header row/)
     expect(() => parseBspDay99(bspPage(['Nov-25', 'Dec-25'], bspRows(5, 2)))).toThrow(new RegExp(`only 10 rate cells parsed, expected at least ${BSP_MIN_CELLS}`))
@@ -331,12 +361,12 @@ describe('parseBspDay99', () => {
 })
 
 describe('refreshBsp', () => {
-  it('writes USDPHP_BSP from the day99 page under source bsp with the browser UA', async () => {
+  it('writes USDPHP_BSP from the day99 page under source bsp with the plain client name (BSP answers a claimed browser 403)', async () => {
     const { f, calls } = fake((url) => (url === BSP_DAY99_URL ? html(BSP_HTML) : new Response('nope', { status: 404 })))
     const summary = await refreshBsp(ctx(), { fetchImpl: f })
     expect(summary).toBe('bsp: USDPHP_BSP 48 points 2026-09-01 → 2026-11-06 (the page\'s trailing window)')
     expect(calls).toHaveLength(1)
-    expect(headerOf(calls[0].init, 'user-agent')).toBe(BROWSER_UA)
+    expect(headerOf(calls[0].init, 'user-agent')).toBe(PLAIN_UA)
     const rows = readSeries('USDPHP_BSP')
     expect(rows).toHaveLength(48)
     expect(rows.every((r) => r.source === 'bsp')).toBe(true)
@@ -706,7 +736,7 @@ describe('refreshPsa', () => {
     expect(pxTimeKind({ frequency: 'monthly' })).toBe('month')
   })
 
-  it('POSTs one json-stat2 query per series (its pinned selection in the body) and writes every series under source psa', async () => {
+  it('POSTs one JSON-stat query per series (its pinned selection in the body) and writes every series under source psa', async () => {
     const { f, calls } = psaFake()
     const summary = await refreshPsa(ctx(), { fetchImpl: f })
     // 3 (corn, monthly fixture) + 4 quarterly series × 6 + 2 monthly AFN12 series × 2 = 31 points
@@ -719,7 +749,7 @@ describe('refreshPsa', () => {
         { code: 'Commodity', selection: { filter: 'item', values: ['3'] } },
         { code: 'Geolocation', selection: { filter: 'item', values: ['000000000'] } },
       ],
-      response: { format: 'json-stat2' },
+      response: { format: 'json-stat' },
     })
     expect(readSeries('PH_CORN_FARMGATE_YELLOW').map((p) => [p.date, p.value, p.source])).toEqual([
       ['2025-08-01', 14.52, 'psa'],
@@ -852,13 +882,13 @@ describe('refreshFredProcSeries', () => {
     expect(() => fredStartDate('PMAIZMTUSDM', { since: '2020' })).toThrow(/since must be a calendar date/)
   })
 
-  it('viaProcFetch hands fetchFredSeries a fetch that goes through procFetch (UA, Accept passthrough, OFFLINE at call time)', async () => {
+  it('viaProcFetch hands fetchFredSeries a fetch that goes through procFetch (the plain client name FRED answers — it never answers a claimed browser — Accept passthrough, OFFLINE at call time)', async () => {
     const { f, calls } = fake(() => csv('observation_date,X\n2026-01-01,1\n'))
     const res = await viaProcFetch(f)('https://fred.stlouisfed.org/graph/fredgraph.csv?id=X', { headers: { Accept: 'text/csv' } })
     expect(res.status).toBe(200)
     expect(res.headers.get('content-type')).toBe('text/csv')
     expect(await res.text()).toBe('observation_date,X\n2026-01-01,1\n')
-    expect(headerOf(calls[0].init, 'user-agent')).toBe(BROWSER_UA)
+    expect(headerOf(calls[0].init, 'user-agent')).toBe(PLAIN_UA)
     expect(headerOf(calls[0].init, 'accept')).toBe('text/csv')
     vi.stubEnv('OFFLINE', '1')
     await expect(viaProcFetch(f)('https://fred.stlouisfed.org/graph/fredgraph.csv?id=X')).rejects.toBeInstanceOf(OfflineError)
@@ -874,7 +904,7 @@ describe('refreshFredProcSeries', () => {
     expect(calls.every((c) => new URL(c.url).searchParams.get('cosd') === FRED_HISTORY_FROM)).toBe(true)
     expect(calls.some((c) => c.url.includes('PBARLUSDM'))).toBe(false)
     expect(headerOf(calls[0].init, 'accept')).toBe('text/csv')
-    expect(headerOf(calls[0].init, 'user-agent')).toBe(BROWSER_UA)
+    expect(headerOf(calls[0].init, 'user-agent')).toBe(PLAIN_UA)
     expect(readSeries('PMAIZMTUSDM').map((p) => [p.date, p.value, p.source])).toEqual([
       ['2026-09-01', 210.5, 'fred'],
       ['2026-10-01', 205.1, 'fred'],

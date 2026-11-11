@@ -6,7 +6,8 @@
 // Decisions a reader must know:
 // - The network call still goes through procFetch: fetchFredSeries takes a fetch implementation,
 //   and viaProcFetch() hands it one that calls procFetch (OfflineError under OFFLINE=1 at CALL
-//   time, browser UA, credential-masked error messages — the FRED api_key travels in the query).
+//   time, the plain client name FRED answers — http.ts PLAIN_UA_HOSTS: it never answers a claimed
+//   browser — and credential-masked error messages: the FRED api_key travels in the query).
 // - Incremental by default: a stored series is re-requested from its latest stored date (that
 //   last point is upserted again, harmlessly); `force` restarts from FRED_HISTORY_FROM; `since`
 //   names the start explicitly and wins over both.
@@ -59,7 +60,8 @@ function acceptOf(h: RequestInit['headers']): string | undefined {
 
 /**
  * A fetch implementation for fetchFredSeries that routes through procFetch: the OFFLINE check at
- * call time, the browser UA and the masked api_key in error messages come for free; a non-2xx
+ * call time, the User-Agent the host accepts (the plain client name for stlouisfed.org) and the
+ * masked api_key in error messages come for free; a non-2xx
  * surfaces as procFetch's HttpError (fetchFredSeries never sees an `ok: false` response).
  */
 export function viaProcFetch(fetchImpl?: typeof fetch): typeof fetch {

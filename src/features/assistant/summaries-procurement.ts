@@ -1,15 +1,47 @@
 import { ANALYST_LIMITS } from '@shared/analyst'
 import { BUSINESS_UNITS, FIGURE_STATE_LABEL, PERSONA_LABEL, PROC_COMMODITIES, isPersona, type Actor, type BusinessUnitId, type CoverageBreach, type CoverageStatus, type FigureState, type Persona, type ProcCommodityId } from '@shared/procurement'
-import type { ApprovalRow, AssetId, BookView, DoaLimitView, HedgeRow, LadderView, PolicyView, ProcOverview, ProcOverviewLine, ProcOverviewRow, RequirementCell, RequirementsView } from '@shared/procurement-views'
+import { FVA_STEPS, OUTLOOK_HEADLINE_BUCKET, type LeaderboardRow } from '@shared/procurement/forecast'
+import type { ApprovalRow, AssetId, BookView, DoaLimitView, HedgeRow, LadderView, OutlookView, PolicyView, ProcOverview, ProcOverviewLine, ProcOverviewRow, RequirementCell, RequirementsView } from '@shared/procurement-views'
 import { UNIVERSE } from '@shared/universe'
-import { fmtKt, fmtNum, fmtPct, fmtPctPoints, fmtPctSigned, fmtPerTonne, fmtPhpCompact, fmtPhpCompactSigned, fmtQuote, fmtTonnes, fmtUsdCompact } from '../../design/format'
+import { fmtKt, fmtNum, fmtPct, fmtPctPoints, fmtPctSigned, fmtPerTonne, fmtPhpCompact, fmtPhpCompactSigned, fmtQuote, fmtSigned, fmtTonnes, fmtUsdCompact } from '../../design/format'
 import { fmtByUnit } from '../procurement/components/units'
+import {
+  BUCKET_LABEL,
+  FAN_UNIT_LABEL,
+  GATE_LABEL,
+  HEDGEHOG_SCOPE,
+  LANDED_NOTE,
+  TERCILE_LABEL,
+  byRrmse,
+  contractName,
+  coverageSentence,
+  fanAt,
+  fanFormat,
+  fvaBuckets,
+  gateRead,
+  hasListedFuture,
+  isThin,
+  lastObserved,
+  lineLabel,
+  lineState,
+  noForecastText,
+  noLandedText,
+  originMonth,
+  plainSentence,
+  regimeLabel,
+  reliabilityRead,
+  sharedRunLines,
+  skillGridOf,
+  strayReason,
+  worldReferenceNote,
+  type FanUnit,
+} from '../procurement/pages/outlook-helpers'
 import { driverNotesOf } from '../procurement/pages/requirements-helpers'
-import { BOOK_TABS } from '../procurement/tabs'
+import { BOOK_TABS, OUTLOOK_TABS } from '../procurement/tabs'
 import type { PageContextValue } from './context'
 
 // Page summaries of the Commodity Procurement pages for the assistant (Ctrl+J) and the AI
-// Analyst: Overview, Requirements and Book (Stage 6). PURE like summaries-pages.ts: built only
+// Analyst: Overview, Requirements and Book (Stage 6), Price outlook (Stage 8). PURE like summaries-pages.ts: built only
 // from the view a page rendered, no wall-clock text, every figure through the same
 // src/design/format.ts call the page makes (fmtPct over the fraction at 0 dp for a coverage level,
 // fmtKt at its 1-dp default for tonnage the page shows in kt) so a reading's figure chips match
@@ -507,5 +539,223 @@ export function bookSummary(d: BookView, tab: string): PageContextValue {
       `Book as of ${d.asOf}; tab on screen: ${tabLabel}.`,
       ...body,
     ),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Price outlook
+// ---------------------------------------------------------------------------
+
+/** The fan horizons a reading quotes (the chart on screen carries all twelve). */
+const FAN_HORIZONS = [1, 3, 6, 12] as const
+/** Budget (characters) of the Scorecard tab's leaderboard: whole rows by rRMSE, then '+N more methods'. */
+const LEADER_CHARS = 560
+/** Bytes the outlook summary keeps free under its budget once its notes fill the room left (the other pages keep 64 under their worst case). */
+const OUTLOOK_HEADROOM = 64
+/** How the fan is chosen, in the gate line (the page prints the longer FAN_RULE under the fan). */
+const FAN_CHOICE = 'The fan is chosen horizon by horizon, so a pooled pass alone puts no model on it; the run notes say what each horizon shows.'
+const usdT = (v: number | null | undefined) => na(v, (x) => fmtPerTonne(x, 'USD'))
+
+/** Server sentences as plain text, each closed with a full stop. */
+const sentences = (xs: readonly string[]) => xs.map((s) => `${plainSentence(s).trim().replace(/[.;:,\s]+$/, '')}.`).join(' ')
+
+/** 'ensemble 0.93 [0.88, 0.98], DM p 0.07, cover80 80%, n 94'; a row scored over fewer origins than required is its method and n only, as on the page. */
+function leaderText(r: LeaderboardRow, required: number): string {
+  if (isThin(r.n, required)) return `${r.method} n ${r.n} (under ${required} origins: withheld)`
+  return `${r.method} ${num(r.rrmseVsFutures)}${r.ci ? ` [${num(r.ci[0])}, ${num(r.ci[1])}]` : ''}, DM p ${num(r.dmP)}, cover80 ${frac0(r.coverage80)}, n ${r.n}`
+}
+
+/** A note cut to `maxBytes` of UTF-8 on a character boundary, closed with an ellipsis. */
+function cutBytes(s: string, maxBytes: number): string {
+  if (utf8(s) <= maxBytes) return s
+  let used = 0
+  let end = 0
+  for (const ch of s) {
+    const b = utf8(ch)
+    if (used + b > maxBytes - 3) break
+    used += b
+    end += ch.length
+  }
+  return `${s.slice(0, end)}…`
+}
+
+/**
+ * The outlook's notes line in the bytes the other lines leave under the budget: whole notes in the
+ * server's order (each once, as the page's strip prints them), then '+N more caveats'. Unlike the
+ * fixed 300 characters of the other pages, the outlook's notes carry state the page shows in its
+ * strip — what each horizon of the fan shows, why a fan is missing — so they take the room there is.
+ */
+function outlookNotesLine(note: string | undefined, maxBytes: number): string {
+  const parts = [...new Set((note ?? '').split(NOTE_SEPARATOR).map((s) => s.trim()).filter(Boolean))]
+  if (parts.length === 0 || maxBytes <= 0) return ''
+  const line = (k: number): string => {
+    const more = parts.length - k
+    const tail = more > 0 ? `${k > 0 ? NOTE_SEPARATOR : ''}+${more} more ${more === 1 ? 'caveat' : 'caveats'}` : ''
+    return `Notes: ${parts.slice(0, k).join(NOTE_SEPARATOR)}${tail}`
+  }
+  for (let k = parts.length; k >= 1; k--) if (utf8(line(k)) <= maxBytes) return line(k)
+  // Not even the first note fits whole: cut it and count the rest.
+  const more = parts.length - 1
+  const tail = more > 0 ? `${NOTE_SEPARATOR}+${more} more ${more === 1 ? 'caveat' : 'caveats'}` : ''
+  const room = maxBytes - utf8('Notes: ') - utf8(tail)
+  return room >= 24 ? `Notes: ${cutBytes(parts[0], room)}${tail}` : ''
+}
+
+/** The state of the line when it is not ready: the page's title and the server's sentences (no run, fewer than 96 months, malt, no live vintage); a server reason beside a drawn fan, as the page's note. */
+function outlookStateText(d: OutlookView): string {
+  const s = lineState(d)
+  const stray = strayReason(d)
+  if (s.kind === 'ready') return stray ? `Server note: ${sentences([stray])}` : ''
+  return `State: ${s.title}. ${sentences(s.body)}`
+}
+
+/**
+ * The gate as the contract defines it (each bucket's lowest-rRMSE model, pooled) with the page's
+ * finding, and how the fan is chosen where the fan is on screen (the Outlook tab, a fan drawn); a
+ * line without a listed future has neither gate nor track record.
+ */
+function outlookGateText(d: OutlookView, scorecard: boolean): string {
+  if (!hasListedFuture(d.asset)) return `Promotion gate and track record: none. ${noForecastText(d)}`
+  const g = gateRead(d)
+  const buckets = g.buckets.map((b) => `${BUCKET_LABEL[b.bucket]} ${GATE_LABEL[b.status]}`).join(', ')
+  const fan = !scorecard && lineState(d).kind === 'ready' ? ` ${FAN_CHOICE}` : ''
+  return `Promotion gate of each bucket's lowest-rRMSE model, pooled over its horizons (headline ${BUCKET_LABEL[OUTLOOK_HEADLINE_BUCKET]}): ${GATE_LABEL[d.validation]}${buckets ? `; by bucket: ${buckets}` : ''}. ${g.finding}${fan}`
+}
+
+/** The budget beside a fan, as a clause ('budget ₱21,400 /t'): budgets are landed costs, so the USD/t contract-price fan carries none (never back-solved). */
+const budgetText = (unit: FanUnit, budget: number | null, fmt: (v: number) => string): string =>
+  budget != null ? `budget ${fmt(budget)}` : unit === 'usdT' ? 'no budget line (budgets are landed costs, not contract prices)' : 'budget not stored'
+
+/**
+ * The fan in the unit picked, formatted by the page's own call: on the Outlook tab (on screen) at
+ * h = 1, 3, 6 and 12 with the budget and the realised coverage; on the Scorecard tab one headline
+ * line (the chart is on the other tab).
+ */
+function outlookFanText(d: OutlookView, unit: FanUnit, onScreen: boolean): string {
+  if (lineState(d).kind !== 'ready') return ''
+  const fan = d.fans[unit]
+  if (!fan) return unit === 'landedPhpT' ? `Fan, landed PHP/t: not served. ${noLandedText(d)}` : 'Fan, USD/t: not served.'
+  const fmt = fanFormat(unit)
+  const f = (v: number | null) => na(v, fmt)
+  if (!onScreen) {
+    const [first, last] = [fanAt(fan, d.origin, 1), fanAt(fan, d.origin, 12)]
+    return `Fan (Outlook tab), ${fan.unit}: P50 h1 ${f(first?.p50 ?? null)} → h12 ${f(last?.p50 ?? null)}${fan.futuresStrip ? `; futures ${f(first?.strip ?? null)} → ${f(last?.strip ?? null)}` : ''}; ${budgetText(unit, fan.budget, fmt)}.`
+  }
+  const lastSeen = lastObserved(fan)
+  const at = FAN_HORIZONS.flatMap((h) => {
+    const p = fanAt(fan, d.origin, h)
+    return p ? [`h${h} ${p.month} P10 ${f(p.p10)} · P50 ${f(p.p50)} · P90 ${f(p.p90)}${fan.futuresStrip ? `, futures ${f(p.strip)}` : ''}`] : []
+  })
+  const budget = budgetText(unit, fan.budget, fmt)
+  return `Fan, ${fan.unit}: last observed ${lastSeen ? `${lastSeen.month} ${fmt(lastSeen.value)}` : 'n/a'}; ${at.join('; ') || 'no forecast month'}. ${budget.charAt(0).toUpperCase()}${budget.slice(1)}. ${coverageSentence(fan)}`
+}
+
+/** The opening line: the modeled landed fan when it is on screen (or, on the Scorecard tab, quoted from the Outlook tab), the out-of-sample frame otherwise, or that no fan is served. */
+function outlookLead(d: OutlookView, unit: FanUnit, scorecard: boolean): string {
+  if (lineState(d).kind !== 'ready') return `No price fan for ${assetLabel(d.asset)}: the State line says why.`
+  if (unit === 'landedPhpT' && d.fans.landedPhpT)
+    return scorecard
+      ? 'MODELED landed PHP/t quoted from the Outlook tab (price uncertainty only; FX risk is measured in CFaR); the scores on screen are out of sample on contract settles in USD/t.'
+      : `MODELED landed cost on screen: ${LANDED_NOTE} The USD/t forecasts and every score are out of sample on contract settles.`
+  if (scorecard) return 'Out-of-sample scores of the covering contract in USD/t: rolling-origin backtest and immutable live vintages.'
+  return `Out-of-sample forecasts of the covering contract in USD/t: rolling-origin backtest scores and immutable live vintages${d.fans.landedPhpT ? '; the landed PHP/t fan (MODELED legs) is on the unit switch' : ''}.`
+}
+
+/**
+ * The reliability read; withheld below the floor at its horizon — and only that is said: a skill
+ * figure is quoted wherever its own count reaches the floor. A line without a listed future has
+ * none (the gate line says why). The Scorecard tab, where the panel is not on screen, quotes the
+ * figures without the server's sentence that words them, so the run notes keep their room there.
+ */
+function outlookReliabilityText(d: OutlookView, scorecard: boolean): string {
+  const r = reliabilityRead(d)
+  const rel = d.reliability
+  if (r.kind === 'none') return ''
+  if (r.kind === 'building') return `${r.title} at h = ${rel.h}: no reliability figure yet; a skill figure is quoted only where its own count reaches ${d.requiredOrigins}.`
+  if (r.kind === 'missing') return `${r.title}.`
+  const said = !scorecard && r.sentence ? `${sentences([r.sentence])} ` : ''
+  return `Reliability at h = ${rel.h} (USD/t backtest${scorecard ? ', Outlook tab' : ''}): ${said}RMSE ${usdT(rel.rmse)}; 90% band ${rel.band90 != null ? `±${usdT(rel.band90)}` : 'n/a'}; years above · below the band ${rel.yearsAbove ?? 'n/a'} · ${rel.yearsBelow ?? 'n/a'}.`
+}
+
+/** The regime at the origin (at the as-of for a line without a listed future: no forecast, no origin); the release flags are the Outlook tab's (the Scorecard tab, where the panel is not on screen, leaves them to it). */
+function outlookRegimeText(d: OutlookView, scorecard: boolean): string {
+  const g = d.regime
+  const mae = g.errorByRegime.map((r) => `${regimeLabel(r.regime)} ${usdT(r.mae)} (n ${r.n})`).join(', ')
+  const flags = scorecard ? '' : ` flags: ${g.flags.length ? within(g.flags, FLAG_CHARS, '; ', 'flag') : 'none'};`
+  return `Regime at the ${hasListedFuture(d.asset) ? 'origin' : 'as-of'}: ENSO ${g.enso || 'n/a'}; US stocks-to-use ${g.stocksToUseTercile ? TERCILE_LABEL[g.stocksToUseTercile].toLowerCase() : 'tercile not served (no WASDE table, or under three visible vintages)'};${flags} MAE by ENSO regime: ${mae || 'not scored'}.`
+}
+
+/** The ensemble's rRMSE vs futures per horizon for the line in focus, from the grid the heatmap opens on; a cell scored over fewer origins than required is its n only, as the heatmap shows it. */
+function outlookSkillText(d: OutlookView): string {
+  const grid = skillGridOf(d, 'futures', 'rrmse')
+  if (!grid) return 'Skill vs futures: no grid served.'
+  const required = d.requiredOrigins
+  const own = grid.cells.filter((c) => c.line === d.line).sort((a, b) => a.h - b.h)
+  const others = [...new Set(grid.cells.filter((c) => c.line !== d.line).map((c) => lineShort(c.line)))]
+  const thin = own.some((c) => isThin(c.n, required))
+  const cells = own.length ? own.map((c) => (isThin(c.n, required) ? `h${c.h} n ${c.n}` : `h${c.h} ${num(c.value)} (${num(c.dmP)}, ${c.n})`)).join(', ') : `no cell for ${lineShort(d.line)}`
+  return `Skill of the ensemble vs futures (rRMSE, DM p, n${thin ? `; under ${required} origins, n only` : ''}): ${cells}${others.length ? `; the grid also covers ${others.join(', ')}` : ''}.`
+}
+
+function outlookFvaText(d: OutlookView): string {
+  const buckets = fvaBuckets(d.fva)
+  if (!buckets.length) return 'Forecast value added: not scored.'
+  const per = buckets.map((b) => {
+    const steps = d.fva.filter((s) => s.bucket === b && s.value != null).sort((x, y) => FVA_STEPS.indexOf(x.step) - FVA_STEPS.indexOf(y.step))
+    return `${BUCKET_LABEL[b]} ${steps.map((s) => `${s.step} ${num(s.value, 1)}${s.deltaVsPrev != null ? ` (${fmtSigned(s.deltaVsPrev, 1)})` : ''}`).join(' → ') || 'not scored'}`
+  })
+  return `Forecast value added (MAE USD/t; delta vs the previous step): ${per.join('; ')}.`
+}
+
+function outlookHedgehogText(d: OutlookView): string {
+  const hh = d.hedgehog
+  if (!hh.dates.length || !hh.vintages.length) return 'Hedgehog: no forecast vintage yet.'
+  let last: string | null = null
+  for (let i = 0; i < hh.realised.length; i++) if (hh.realised[i] != null && hh.dates[i]) last = hh.dates[i]
+  return `Hedgehog: ${plural(hh.vintages.length, 'vintage')} as P50 paths (${HEDGEHOG_SCOPE}), ${hh.dates[0]} → ${hh.dates[hh.dates.length - 1]}; realised through ${last ?? 'n/a'}.`
+}
+
+/** The leaderboard in the page's order (outlook-helpers byRrmse): the Scorecard tab's whole board, or the Outlook tab's three best rows scored over enough origins. */
+function outlookLeaderText(d: OutlookView, all: boolean): string {
+  if (!d.leaderboard.length) return 'Leaderboard: no method scored.'
+  const required = d.requiredOrigins
+  const ordered = byRrmse(d.leaderboard, required)
+  const head = `${BUCKET_LABEL[OUTLOOK_HEADLINE_BUCKET]}, by rRMSE vs futures; overlapping origins, read with the intervals`
+  if (all) {
+    const chronos = d.leaderboard.some((r) => r.method === 'chronos') ? '' : ' No Chronos-2 row (not run).'
+    return `Leaderboard (${head}): ${within(ordered.map((r) => leaderText(r, required)), LEADER_CHARS, '; ', 'method')}.${chronos}`
+  }
+  const top = ordered.filter((r) => !isThin(r.n, required)).slice(0, 3)
+  return `Top methods (${head}): ${top.length ? top.map((r) => leaderText(r, required)).join('; ') : `none scored over ${required} origins yet`}.`
+}
+
+/**
+ * /procurement/outlook[/scorecard]: the line's state, the promotion gate with its finding, the fan
+ * in the unit on screen, the reliability read and the regime (every tab), then the tab's detail —
+ * the three best methods on the Outlook tab; the skill row, the whole leaderboard, the value added
+ * and the hedgehog on the Scorecard tab. The run notes take the bytes the other lines leave
+ * (outlookNotesLine), so the summary fits its budget less OUTLOOK_HEADROOM without a cut.
+ */
+export function outlookSummary(d: OutlookView, unit: FanUnit, tab: string): PageContextValue {
+  const spec = OUTLOOK_TABS.find((x) => x.tab === tab)
+  const tabLabel = spec?.label ?? tab
+  const shared = sharedRunLines(d)
+  const world = worldReferenceNote(d)
+  // The per-line scorecard exists once a backtest is stored: a run without a live vintage still has one.
+  const scored = lineState(d).kind !== 'blocked'
+  const scorecard = spec?.tab === 'scorecard'
+  const run = `${d.runId != null ? `run #${d.runId}` : 'no run'}${d.ensembleVersion ? `, ensemble ${d.ensembleVersion}` : ''}`
+  // A line whose asset lists no future (malt) has no forecast origin: none is quoted.
+  const header = hasListedFuture(d.asset)
+    ? `Price outlook for ${assetLabel(d.asset)}: run line ${lineLabel(d.line)}${shared.length ? ` (also read by ${shared.map(lineShort).join(', ')})` : ''}, ${contractName(d.asset) ?? 'no listed future'}; origin ${originMonth(d.origin) ?? 'n/a'}, data through ${d.dataThrough ?? 'n/a'}, as of ${d.asOf}; ${run}; tab ${tabLabel}, unit ${FAN_UNIT_LABEL[unit]}.`
+    : `Price outlook for ${assetLabel(d.asset)}: line ${lineLabel(d.line)}, no listed future (a cost build-up prices it); data through ${d.dataThrough ?? 'n/a'}, as of ${d.asOf}; ${run}; tab ${tabLabel}, unit ${FAN_UNIT_LABEL[unit]}.`
+  const detail = scorecard ? [outlookSkillText(d), scored ? outlookLeaderText(d, true) : '', scored ? outlookFvaText(d) : '', scored ? outlookHedgehogText(d) : ''] : [scored ? outlookLeaderText(d, false) : '']
+  const head = [outlookLead(d, unit, scorecard), personaLine(d.persona), header]
+  const rest = [world ? `World reference only: ${world}.` : '', outlookStateText(d), outlookGateText(d, scorecard), outlookFanText(d, unit, !scorecard), outlookReliabilityText(d, scorecard), outlookRegimeText(d, scorecard), ...detail]
+  const others = [...head, ...rest].filter(Boolean).join('\n')
+  const room = PAGE_SUMMARY_MAX_BYTES.asset - OUTLOOK_HEADROOM - utf8(others) - 1
+  return {
+    label: `Price outlook — ${assetLabel(d.asset)} · ${tabLabel}`,
+    summary: lines('asset', ...head, outlookNotesLine(d.provenance.note, room), ...rest),
   }
 }

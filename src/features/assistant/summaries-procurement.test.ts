@@ -2,13 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { ANALYST_LIMITS, summaryDigest } from '@shared/analyst'
 import { DRIVER_POINTS_MAX, driverIdsFor, driverNotes, driverOf } from '@shared/procurement/drivers'
 import { procSeries } from '@shared/procurement/series'
-import type { BookView, ProcOverview, RequirementsView } from '@shared/procurement-views'
-import { fmtKt, fmtNum, fmtPct } from '../../design/format'
+import type { ProcCommodityId } from '@shared/procurement'
+import type { BookView, FanView, LeaderboardRow, OutlookView, ProcOverview, RequirementsView, SkillGrid } from '@shared/procurement-views'
+import { fmtKt, fmtNum, fmtPct, fmtPerTonne } from '../../design/format'
 import fixture from '../procurement/__fixtures__/smc-demo.json'
-import { BOOK_TABS } from '../procurement/tabs'
+import { BOOK_TABS, OUTLOOK_TABS } from '../procurement/tabs'
 import { resolveContext, type RegistryEntry } from './context'
 import { SUMMARY_MAX_CHARS } from './summaries'
-import { LAYOUT_RESERVE_BYTES, PAGE_SUMMARY_MAX_BYTES, bookSummary, procurementOverviewSummary, requirementsSummary, type SummaryScope } from './summaries-procurement'
+import { LAYOUT_RESERVE_BYTES, PAGE_SUMMARY_MAX_BYTES, bookSummary, outlookSummary, procurementOverviewSummary, requirementsSummary, type SummaryScope } from './summaries-procurement'
 
 // The three builders over the generated page fixture (what a page receives from the BFF): the
 // contract's prefixes, the figures as the page formats them, digest stability, 'n/a' on a
@@ -123,7 +124,7 @@ describe('procurement page summaries (pure)', () => {
 
   describe('requirements: the driver sentences of a BFF-shaped view', () => {
     const FIX = 'run npm run proc:data (Data Center → Jobs → procurement.data.refresh)'
-    const SCORE = 'Track record building: no forecast origin scored yet'
+    const SCORE = 'Track record building (demand): no demand forecast is stored yet to score against actual offtake'
     const ANNUALISED = 'Yellow corn: Annualised from 9 of 12 months (798,300 t × 12/9; seasonality not corrected): extend the requirement horizon to 2027-07 for an exact share'
     const MILLING = 'Milling wheat: no driver series — flour demand has no free monthly series'
     const ETHANOL = 'Ethanol (bought-in, Ginebra): no driver series — bought-in alcohol has no public volume or price series'
@@ -496,5 +497,566 @@ describe('procurement page summaries (pure)', () => {
     expect(big.summary.endsWith('…[truncated]')).toBe(true)
     expect(big.summary).not.toContain('�')
     expect(big.summary.split('\n')[1]).toBe('DEMO PERSONA: Desk (buyer), not authenticated.')
+  })
+})
+
+// The Price outlook builder over the two fixture views (corn with a run, barley malt without a
+// fan) and hand-made variants as layout checks — no run, fewer than 96 months (sugar, with its
+// world-reference line), a run without a live fan, a missing landed fan, a null-heavy view and a
+// live-sized one — then over server-shaped views (the describe below).
+describe('price outlook summary (pure)', () => {
+  const corn = fixture['/views/outlook?asset=corn'] as unknown as OutlookView
+  const barley = fixture['/views/outlook?asset=barley'] as unknown as OutlookView
+  const fan = corn.fans.landedPhpT!
+  const usd = corn.fans.usdT!
+  const php = (v: number | null) => fmtPerTonne(v, 'PHP')
+  const dollars = (v: number | null) => fmtPerTonne(v, 'USD')
+  /** The server's sentence (views.ts notComputed): no backticks, the run line as line=. */
+  const NOT_COMPUTED = 'not computed — run the backtest from Data Center → Jobs or npm run proc:backtest -- line=corn'
+  const UNTESTED = { h1: 'untested', 'h1-3': 'untested', 'h4-6': 'untested', 'h7-12': 'untested', all: 'untested' } as const
+  /** A line the server answers without a run: no fan, no scorecard rows, the server's sentence. */
+  const noRun = (over: Partial<OutlookView> = {}): OutlookView => ({
+    ...corn,
+    runId: null,
+    ensembleVersion: null,
+    dataThrough: null,
+    validation: 'untested',
+    validationByBucket: UNTESTED,
+    fans: { usdT: null, landedPhpT: null },
+    skill: [],
+    leaderboard: [],
+    fva: [],
+    hedgehog: { dates: [], realised: [], vintages: [] },
+    reliability: { sentence: null, rmse: null, band90: null, h: 6, yearsAbove: null, yearsBelow: null },
+    regime: { ...corn.regime, errorByRegime: [] },
+    scoredOrigins: 0,
+    trackRecordBuilding: true,
+    emptyReason: NOT_COMPUTED,
+    provenance: { source: 'proc_forecast_runs: no backtest for corn', asOf: corn.asOf },
+    ...over,
+  })
+
+  it('Outlook tab, landed unit: the MODELED lead, persona, run header, gate with its finding, the fan at h1/h3/h6/h12 in the page format, reliability, regime and the three best methods', () => {
+    const s = outlookSummary(corn, 'landedPhpT', 'outlook')
+    const rows = s.summary.split('\n')
+    expect(s.label).toBe('Price outlook — Corn · Outlook')
+    expect(rows[0]).toMatch(/^MODELED landed cost on screen: Landed PHP\/t pushes the USD\/t quantiles through the landed-cost formula/)
+    expect(rows[1]).toBe('DEMO PERSONA: Desk (buyer), not authenticated.')
+    expect(rows[2]).toBe('Price outlook for Corn: run line Yellow corn, CBOT Corn (ZC); origin 2026-11, data through 2026-11-06, as of 2026-11-06; run #12, ensemble ens-2026.11-r12; tab Outlook, unit landed PHP/t.')
+    // the gate as the contract defines it (each bucket's lowest-rRMSE model, pooled), the board's pooled pass named, and how the fan is chosen
+    expect(s.summary).toContain(
+      "Promotion gate of each bucket's lowest-rRMSE model, pooled over its horizons (headline h1–3): Validated; by bucket: h1–3 Validated, h4–6 Not validated, h7–12 Not validated. Pooled over h1–3, Ensemble at rRMSE 0.93 vs futures (DM/HLN p 0.07, n 94) passed the gate. Pooled over h4–6 and h7–12, each bucket's lowest-rRMSE model did not pass the gate. The fan is chosen horizon by horizon, so a pooled pass alone puts no model on it; the run notes say what each horizon shows.",
+    )
+    expect(s.summary).not.toMatch(/futures wins|no model beat/i)
+    // index 6 is h1 (six observed months first), 11 is h6, 17 is h12: every figure through the page's fmtPerTonne
+    expect(s.summary).toContain(`Fan, ${fan.unit}: last observed 2026-11 ${php(fan.history[5])}; h1 2026-12 P10 ${php(fan.forecast.p10[6])} · P50 ${php(fan.forecast.p50[6])} · P90 ${php(fan.forecast.p90[6])}, futures ${php(fan.futuresStrip![6])};`)
+    expect(s.summary).toContain(`h6 2027-05 P10 ${php(fan.forecast.p10[11])} · P50 ${php(fan.forecast.p50[11])} · P90 ${php(fan.forecast.p90[11])}`)
+    expect(s.summary).toContain(`h12 2027-11 P10 ${php(fan.forecast.p10[17])} · P50 ${php(fan.forecast.p50[17])} · P90 ${php(fan.forecast.p90[17])}, futures ${php(fan.futuresStrip![17])}. Budget ₱21,400 /t.`)
+    expect(s.summary).toContain('The 80% band held 77 of 96 backtest outcomes (80%; a calibrated band holds 80%).')
+    expect(s.summary).toContain('Reliability at h = 6 (USD/t backtest): At h = 6 the 90 % band is ±$21/t (RMSE $12.7/t); 2 of 8 years fell above it and 1 below. RMSE $12.7 /t; 90% band ±$21.0 /t; years above · below the band 2 · 1.')
+    expect(s.summary).toContain('Regime at the origin: ENSO El Niño · very strong (ONI +2.46, RONI +1.97, ASO 2026); US stocks-to-use high tercile; flags: WASDE-676 current until 01:00 PHT Wed 11-Nov; WASDE-677 pre-registered; COT delayed to Mon 16-Nov (CFTC backlog); MAE by ENSO regime: El Niño $8.9 /t (n 22), La Niña $7.4 /t (n 31), Neutral $7.1 /t (n 43).')
+    // the three best rows scored over enough origins: chronos (n 12) is withheld on the page, so it is not quoted
+    expect(rows.at(-1)).toBe('Top methods (h1–3, by rRMSE vs futures; overlapping origins, read with the intervals): ensemble 0.93 [0.88, 0.98], DM p 0.07, cover80 80%, n 94; lgbm 0.95 [0.90, 1.00], DM p 0.11, cover80 78%, n 94; arimax 0.97 [0.92, 1.02], DM p 0.18, cover80 79%, n 94.')
+    expect(s.summary).not.toContain('chronos')
+    expect(s.summary).not.toContain('Leaderboard (')
+    noClock(s.summary)
+    noHoles(s.summary)
+  })
+
+  it('Scorecard tab, USD/t: the out-of-sample lead, a one-line fan headline, the skill row of the line in focus, the whole leaderboard by rRMSE, the value added and the hedgehog', () => {
+    const s = outlookSummary(corn, 'usdT', 'scorecard')
+    expect(s.label).toBe('Price outlook — Corn · Scorecard')
+    // the Scorecard tab scores USD/t; the unit switch is the Outlook tab's
+    expect(s.summary.split('\n')[0]).toBe('Out-of-sample scores of the covering contract in USD/t: rolling-origin backtest and immutable live vintages.')
+    // the Outlook tab's panels are quoted compactly: the reliability figures without the sentence wording them, the regime without the release flags
+    expect(s.summary).toContain('Reliability at h = 6 (USD/t backtest, Outlook tab): RMSE $12.7 /t; 90% band ±$21.0 /t; years above · below the band 2 · 1.')
+    expect(s.summary).not.toContain(corn.reliability.sentence!)
+    expect(lineStarting(s.summary, 'Regime at the origin: ')).not.toContain('flags:')
+    expect(s.summary).toContain(`Fan (Outlook tab), ${usd.unit}: P50 h1 ${dollars(usd.forecast.p50[6])} → h12 ${dollars(usd.forecast.p50[17])}; futures ${dollars(usd.futuresStrip![6])} → ${dollars(usd.futuresStrip![17])}; budget $178.0 /t.`)
+    expect(s.summary).not.toContain('P10 ')
+    expect(s.summary).toContain('Skill of the ensemble vs futures (rRMSE, DM p, n): h1 0.90 (0.03, 96), h2 0.92 (0.05, 95)')
+    expect(s.summary).toContain('h12 1.04 (0.41, 85).')
+    const board = lineStarting(s.summary, 'Leaderboard (')!
+    expect(board.indexOf('ensemble 0.93')).toBeLessThan(board.indexOf('lgbm 0.95'))
+    expect(board.indexOf('futures 1.00 [0.95, 1.05], DM p n/a')).toBeLessThan(board.indexOf('naive 1.08'))
+    // the page's order: a row scored over fewer than 24 origins is its n only, after the scored rows
+    expect(board).toMatch(/; naive 1\.08 [^;]*; chronos n 12 \(under 24 origins: withheld\)\.$/)
+    expect(board).not.toContain('chronos 0.96')
+    expect(s.summary).toContain('Forecast value added (MAE USD/t; delta vs the previous step): h1–3 naive 9.8 → futures 8.1 (−1.7) → stat 7.9 (−0.2) → ml 7.6 (−0.3) → ensemble 7.4 (−0.2).')
+    // the hedgehog says what it holds, never "every vintage"
+    expect(s.summary).toContain('Hedgehog: 3 vintages as P50 paths (the latest backtest vintages, at most 60, and every live vintage), 2026-01 → 2027-05; realised through 2026-11.')
+    expect(s.summary).not.toContain('Top methods')
+    noHoles(s.summary)
+  })
+
+  it('barley malt: no fan, the State line with the server sentence alone, no origin, no gate and no track record (a cost build-up prices it), no leaderboard', () => {
+    const s = outlookSummary(barley, 'landedPhpT', 'outlook')
+    const rows = s.summary.split('\n')
+    expect(rows[0]).toBe('No price fan for Barley: the State line says why.')
+    // no forecast origin is quoted for a line without a listed future (the fixture's run id is the payload's)
+    expect(rows[2]).toBe('Price outlook for Barley: line Barley malt, no listed future (a cost build-up prices it); data through 2026-10-31, as of 2026-11-06; run #13; tab Outlook, unit landed PHP/t.')
+    // the server's sentence stands alone: the line's own note is added only to the page's fallback
+    expect(s.summary).toContain(`State: No price fan for Barley malt. ${barley.emptyReason}.`)
+    expect(s.summary).not.toContain('No listed futures; the barley series')
+    expect(s.summary).toContain('Promotion gate and track record: none. No forecast is run for Barley malt: Barley lists no future, so there is no promotion gate and no track record to score (a cost build-up prices the line).')
+    expect(s.summary).not.toMatch(/Track record building|Untested|origin 20/)
+    expect(s.summary).toContain('US stocks-to-use tercile not served (no WASDE table, or under three visible vintages)')
+    expect(s.summary).not.toMatch(/Fan,|Top methods|Leaderboard/)
+    const card = outlookSummary(barley, 'usdT', 'scorecard').summary
+    expect(card).toContain('Skill vs futures: no grid served.')
+    expect(card).not.toMatch(/Leaderboard|Forecast value added|Hedgehog/)
+    noHoles(s.summary)
+    noHoles(card)
+  })
+
+  it('a line without a run quotes the server sentence; fewer than 96 months on sugar adds the world-reference line (pointing to Requirements › Drivers); no emptyReason falls back to the page sentence naming the run line', () => {
+    const s = outlookSummary(noRun(), 'landedPhpT', 'outlook').summary
+    expect(s.split('\n')[0]).toBe('No price fan for Corn: the State line says why.')
+    expect(s).toContain('; no run; tab Outlook')
+    expect(s).toContain('data through n/a')
+    expect(s).toContain(`State: No price forecast for Corn yet. ${NOT_COMPUTED}.`)
+    expect(s).not.toContain('`')
+    expect(s).toContain('Track record building: 0 of 24 origins scored at h = 6: no reliability figure yet; a skill figure is quoted only where its own count reaches 24.')
+    expect(s).toContain('MAE by ENSO regime: not scored.')
+    const sugar = outlookSummary(noRun({ asset: 'sugar', line: 'sugar', emptyReason: 'needs 96 months of contract history; 95 available' }), 'usdT', 'outlook').summary
+    expect(sugar).toContain('run line Sugar (domestic, SRA-regulated), ICE Sugar No. 11 (SB)')
+    expect(sugar).toContain('World reference only: ICE Sugar No. 11 — world reference; the domestic SRA millsite price is charted on Requirements › Drivers.')
+    expect(sugar).not.toContain('Book ›')
+    expect(sugar).toContain('State: No price forecast for Sugar yet. needs 96 months of contract history; 95 available.')
+    const silent = outlookSummary(noRun({ emptyReason: null }), 'usdT', 'outlook').summary
+    expect(silent).toContain('State: No price forecast for Corn yet. No backtest is stored for this line: run it from Data Center → Jobs (procurement.backtest). From the command line: npm run proc:backtest -- line=corn.')
+    // a view without a run may carry no origin month: n/a, never an empty slot
+    const bare = outlookSummary(noRun({ origin: '' }), 'usdT', 'outlook').summary
+    expect(bare).toContain('; origin n/a, data through n/a, as of 2026-11-06; no run;')
+    for (const x of [s, sugar, silent, bare]) noHoles(x)
+  })
+
+  it('words the pipeline regime ids (el_nino, la_nina, neutral) the way the page does, and passes worded labels through', () => {
+    const ids = { ...corn, regime: { ...corn.regime, errorByRegime: corn.regime.errorByRegime.map((r, i) => ({ ...r, regime: ['el_nino', 'la_nina', 'neutral'][i] })) } }
+    expect(outlookSummary(ids, 'usdT', 'outlook').summary).toContain('MAE by ENSO regime: El Niño $8.9 /t (n 22), La Niña $7.4 /t (n 31), Neutral $7.1 /t (n 43).')
+    expect(outlookSummary(corn, 'usdT', 'outlook').summary).toContain('MAE by ENSO regime: El Niño $8.9 /t (n 22), La Niña $7.4 /t (n 31), Neutral $7.1 /t (n 43).')
+  })
+
+  it('a run without a fan names both readings and keeps its scorecard; a reason in emptyReason beside a run keeps it too; a missing landed fan is named without a guessed cause; wheat names the line that shares its run', () => {
+    const noLive = { ...corn, emptyReason: null, fans: { usdT: null, landedPhpT: null } }
+    const s = outlookSummary(noLive, 'landedPhpT', 'outlook').summary
+    expect(s).toContain(
+      'State: No live fan yet. The backtest is stored (run #12), but no fan is served: no live vintage is stored yet, or the stored one holds none of the methods the fan shows (the run notes say which). The monthly forecast job writes one: Data Center → Jobs → procurement.forecast, or npm run proc:forecast -- line=corn.',
+    )
+    expect(s).toContain('Top methods (h1–3')
+    expect(outlookSummary(noLive, 'usdT', 'scorecard').summary).toContain('Leaderboard (h1–3')
+    // robustness: a reason sent in emptyReason beside a stored run is printed under the same title and keeps the run's scorecard; a reason beside a drawn fan is a note
+    const reasonNoLive = { ...noLive, emptyReason: 'no live forecast yet — run npm run proc:forecast -- line=corn' }
+    expect(outlookSummary(reasonNoLive, 'usdT', 'outlook').summary).toContain('State: No live fan yet. no live forecast yet — run npm run proc:forecast -- line=corn.')
+    expect(outlookSummary(reasonNoLive, 'usdT', 'scorecard').summary).toContain('Leaderboard (h1–3')
+    expect(outlookSummary({ ...corn, emptyReason: 'the strip is stale' }, 'usdT', 'outlook').summary).toContain('Server note: the strip is stale.')
+    const usdOnly = outlookSummary({ ...corn, fans: { usdT: usd, landedPhpT: null } }, 'landedPhpT', 'outlook').summary
+    expect(usdOnly.split('\n')[0]).toBe('Out-of-sample forecasts of the covering contract in USD/t: rolling-origin backtest scores and immutable live vintages.')
+    expect(usdOnly).toContain(
+      'Fan, landed PHP/t: not served. No landed PHP/t fan is served for this line: it needs a budget route the contract prices, the policy basis, the landed-cost legs and a budget USD/PHP rate, and the run notes say which is missing.',
+    )
+    const wheat = outlookSummary({ ...corn, asset: 'wheat', line: 'milling_wheat' }, 'usdT', 'outlook').summary
+    expect(wheat).toContain('run line Milling wheat (also read by Feed wheat), CBOT SRW Wheat (ZW);')
+  })
+
+  it('digests are stable for equal input and change with the unit and the tab on screen', () => {
+    const d = (v: OutlookView, unit: 'usdT' | 'landedPhpT', tab: string) => summaryDigest(outlookSummary(v, unit, tab).summary)
+    expect(d(structuredClone(corn), 'landedPhpT', 'outlook')).toBe(d(corn, 'landedPhpT', 'outlook'))
+    expect(d(corn, 'usdT', 'outlook')).not.toBe(d(corn, 'landedPhpT', 'outlook'))
+    expect(d(corn, 'usdT', 'scorecard')).not.toBe(d(corn, 'usdT', 'outlook'))
+    for (const t of OUTLOOK_TABS) noClock(outlookSummary(corn, 'usdT', t.tab).summary)
+  })
+
+  it('a null-heavy view reads n/a, never NaN, undefined or null', () => {
+    const q = usd.forecast
+    const holes = (xs: (number | null)[]) => xs.map(() => null)
+    const bare: OutlookView = {
+      ...corn,
+      dataThrough: null,
+      fans: { usdT: { ...usd, history: holes(usd.history), forecast: { ...q, p10: holes(q.p10), p90: holes(q.p90) }, futuresStrip: null, budget: null, realisedCoverage80: null }, landedPhpT: null },
+      leaderboard: [{ ...corn.leaderboard[0], rrmseVsFutures: null, ci: null, dmP: null, coverage80: null }],
+      fva: [{ bucket: 'h1-3', step: 'naive', metric: 'mae', value: null, deltaVsPrev: null, n: 0 }],
+      reliability: { ...corn.reliability, sentence: null, rmse: null, yearsAbove: null },
+      regime: { enso: '', stocksToUseTercile: null, flags: [], errorByRegime: [{ regime: 'El Niño', mae: null, n: 0 }] },
+      skill: [{ benchmark: 'futures', metric: 'rrmse', cells: [{ line: 'corn', target: 'price_usd', h: 1, value: null, ciLow: null, ciHigh: null, dmP: null, n: 0 }] }],
+      hedgehog: { dates: ['2026-01'], realised: [null], vintages: [{ origin: '2025-12', values: [null] }] },
+    }
+    for (const t of OUTLOOK_TABS) {
+      const s = outlookSummary(bare, 'usdT', t.tab).summary
+      noHoles(s)
+      expect(s).toContain('data through n/a')
+    }
+    const outlook = outlookSummary(bare, 'usdT', 'outlook').summary
+    // no history at all: h1 is still the month after the origin month, never the first served month
+    expect(outlook).toContain('last observed n/a; h1 2026-12 P10 n/a · P50 $173.0 /t · P90 n/a; h3 2027-02 ')
+    // budgets are landed costs: the USD/t fan carries none, said without claiming nothing is stored
+    expect(outlook).toContain('No budget line (budgets are landed costs, not contract prices). Realised coverage of the 80% band: not scored yet.')
+    expect(outlook).toContain('RMSE n/a; 90% band ±$21.0 /t; years above · below the band n/a · 1.')
+    expect(outlook).toContain('ENSO n/a; US stocks-to-use tercile not served (no WASDE table, or under three visible vintages); flags: none; MAE by ENSO regime: El Niño n/a (n 0).')
+    expect(outlook).toContain('ensemble n/a, DM p n/a, cover80 n/a, n 94.')
+    const card = outlookSummary(bare, 'usdT', 'scorecard').summary
+    // a cell scored over no origin is its n only, as the heatmap shows it
+    expect(card).toContain('Skill of the ensemble vs futures (rRMSE, DM p, n; under 24 origins, n only): h1 n 0.')
+    expect(card).toContain('Forecast value added (MAE USD/t; delta vs the previous step): h1–3 not scored.')
+    expect(card).toContain('Hedgehog: 1 vintage as P50 paths (the latest backtest vintages, at most 60, and every live vintage), 2026-01 → 2026-01; realised through n/a.')
+    expect(card).toContain('; no budget line (budgets are landed costs, not contract prices).')
+  })
+
+  // 64 bytes of headroom, as the other pages keep under their worst case.
+  const HEADROOM = 64
+  it('a live-sized view (nine methods, fifteen value-added rows, four lines in the skill grid, a 3 KB note, six long flags, 61 vintages) stays whole within the asset budget, composed with the layout reserve, its notes taking the room the other lines leave', () => {
+    const methods = ['naive', 'snaive', 'futures', 'wasde', 'ets', 'theta', 'arimax', 'lgbm', 'ensemble'] as const
+    const family = { naive: 'naive', snaive: 'naive', futures: 'futures', wasde: 'naive', ets: 'stat', theta: 'stat', arimax: 'stat', lgbm: 'ml', ensemble: 'ensemble' } as const
+    const leaderboard = methods.map((m, i) => ({ ...corn.leaderboard[0], method: m, family: family[m], rrmseVsFutures: 1.31 - i * 0.031, ci: [1.2 - i * 0.03, 1.4 - i * 0.03] as [number, number], dmP: 0.412 + i / 100 }))
+    const fva = (['h1-3', 'h4-6', 'h7-12'] as const).flatMap((bucket) => (['naive', 'futures', 'stat', 'ml', 'ensemble'] as const).map((step, i) => ({ bucket, step, metric: 'mae' as const, value: 12.34 - i * 0.71, deltaVsPrev: i ? -0.71 : null, n: 101 })))
+    const lines4 = ['corn', 'milling_wheat', 'soymeal', 'sugar'] as const
+    const cells = lines4.flatMap((line) => Array.from({ length: 12 }, (_, i) => ({ line, target: 'price_usd' as const, h: i + 1, value: 1.123 + i / 100, ciLow: 1.01, ciHigh: 1.3, dmP: 0.456, n: 101 - i })))
+    const flags = Array.from({ length: 6 }, (_, i) => `Flag ${i}: a long release-calendar sentence about the next WASDE and the COT schedule at the origin`)
+    const vintages = Array.from({ length: 61 }, (_, i) => ({ origin: `2021-${String((i % 12) + 1).padStart(2, '0')}`, values: corn.hedgehog.realised.map(() => 180.5) }))
+    const live: OutlookView = { ...corn, leaderboard, fva, skill: [{ benchmark: 'futures', metric: 'rrmse', cells }], regime: { ...corn.regime, flags }, hedgehog: { ...corn.hedgehog, vintages }, provenance: { ...corn.provenance, note: LONG_NOTE } }
+    for (const unit of ['usdT', 'landedPhpT'] as const) {
+      for (const t of OUTLOOK_TABS) {
+        const s = outlookSummary(live, unit, t.tab)
+        expect(s.summary).not.toContain('[truncated]')
+        expect(utf8(s.summary)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset - HEADROOM)
+        expect(utf8(resolvedWith('asset', s))).toBeLessThanOrEqual(ANALYST_LIMITS.maxSummaryBytes)
+        // whole caveats while they fit, then the count of the rest: at least two kept on every tab and unit
+        const notes = lineStarting(s.summary, 'Notes: ')!
+        const kept = notes.split(' · ').length - 1
+        expect(notes).toMatch(new RegExp(` · \\+${30 - kept} more caveats$`))
+        expect(kept).toBeGreaterThanOrEqual(2)
+        // the release flags are the Outlook tab's: budgeted there, left to it on the Scorecard
+        if (t.tab === 'outlook') expect(lineStarting(s.summary, 'Regime at the origin: ')).toMatch(/\+\d more flags; MAE by ENSO regime: /)
+        else expect(lineStarting(s.summary, 'Regime at the origin: ')).not.toContain('flags:')
+      }
+    }
+    const card = outlookSummary(live, 'usdT', 'scorecard').summary
+    // a whole lite-mode leaderboard (nine methods) fits its budget: every row, best first, and the Chronos-2 sentence
+    const board = lineStarting(card, 'Leaderboard (')!
+    expect(board).toMatch(/^Leaderboard \(h1–3, .*\): ensemble 1\.06 .*; naive 1\.31 .*\. No Chronos-2 row \(not run\)\.$/)
+    for (const m of methods) expect(board).toContain(`${m} `)
+    expect(board).not.toContain('more methods')
+    expect(card).toContain('h7–12 naive 12.3 → futures 11.6 (−0.7) → stat 10.9 (−0.7) → ml 10.2 (−0.7) → ensemble 9.5 (−0.7).')
+    expect(card).toContain('; the grid also covers Milling wheat, SBM, Sugar.')
+    expect(card).toContain('Hedgehog: 61 vintages as P50 paths')
+  })
+})
+
+// The builder over views shaped as the server answers them, transcribed from
+// server/procurement/views.test.ts (outlookView, Stage 8): the server's own sentences (views.ts
+// OUTLOOK_* and its gate notes) and its shapes — 31 − h origins at h, the h1–3 board of ets,
+// ensemble, futures and naive at n 28, the malt view without a run. A src test cannot import the
+// server module (it opens the database client), so the sentences are copied verbatim.
+describe('price outlook summary on server-shaped views', () => {
+  const SRV = {
+    lite: 'lite mode: statsmodels ETS / Theta / SARIMAX and xgboost quantile; Chronos-2 and LightGBM not run',
+    shownEts: 'The fan shows a model where it passed the promotion gate — ets at h1, ets at h2, ets at h3 — and the futures-implied benchmark at every other horizon',
+    h1Ensemble: 'h1: ensemble has the lowest rRMSE vs futures (0.85) but fails the gate (DM/HLN p 0.2, n 30); ets, which passed, is shown',
+    h3Ensemble: 'h3: ensemble has the lowest rRMSE vs futures (0.85) but fails the gate (DM/HLN p 0.3, n 28); ets, which passed, is shown',
+    futuresWins: 'No model beats the futures strip at any horizon (promotion gate: rRMSE vs futures < 1, DM/HLN p < 0.10, at least 24 scored origins): the fan is the futures-implied benchmark with its own bands',
+    untested: 'The promotion gate is untested at every horizon (fewer than 24 scored origins or no evidence): the fan is the futures-implied benchmark with its own bands',
+    failedThenUntested: 'No model passes the promotion gate at any horizon: futures wins at h1–h7; h8–h12 are untested (fewer than 24 scored origins or no evidence) — the fan is the futures-implied benchmark with its own bands',
+    pooledEts: 'ets passes the promotion gate over h1–3 pooled (rRMSE vs futures 0.9, DM/HLN p 0.04, n 28) but at no single horizon, so the fan shows the futures benchmark at every horizon',
+    usdBudget: 'USD/t fan: no budget line — the budget rows store a landed DDP-mill USD/t, not the contract price the fan is quoted in (the budget is on the landed PHP/t fan)',
+    landed: 'landed PHP/t fan: the US route, FOB = the contract price + the policy basis 50 USD/t (US Gulf), the other legs as stored and FX at the budget rate 63.6507 PHP/USD (12M forward-strip average as of 2026-11-06); every leg is Modeled and the FX uncertainty lives in cost-at-risk, not in this fan',
+    hedgehog: 'hedgehog: 29 backtest vintages (expanding window, origins 2024-04 → 2026-08) and 2 live vintages, origins 2026-09 → 2026-10, each the P50 path of the method the fan shows at each horizon; a live vintage replaces the backtest one of its origin',
+    stu: 'stocks-to-use: US 0.18 in the vintage of 2026-08-12, the high tercile of 5 visible vintages',
+    stuNone: 'stocks-to-use tercile: 0 visible vintages of WASDE:Corn:United States:StocksToUse at the start of 2026-11-11 (three are needed)',
+    regime: "error by regime: the ensemble's MAE over every horizon by the ENSO phase at the origin (expanding window)",
+    noLive: 'no live forecast yet — run npm run proc:forecast -- line=corn',
+    noFan: 'the live vintage of origin 2026-10 holds neither the methods the fan shows (ets, futures) nor the futures benchmark: no fan',
+    notComputed: 'not computed — run the backtest from Data Center → Jobs or npm run proc:backtest -- line=corn',
+    attempt: 'the latest backtest attempt #3 (2026-11-10) failed: run.py backtest exited with 1: python crashed',
+    short: 'needs 96 months of contract history; 95 available',
+    malt: 'Malt has no fan: a cost build-up and the crop-year contracting rule apply (no listed future; the barley series is US feed barley, IMF via FRED, never a malt price)',
+    sugar: 'Sugar: ICE No. 11 is a world reference only; the domestic price is set by SRA allocation',
+    sugarLanded: 'landed PHP/t fan not built: the sugar budget origin is the domestic route (PH), which the contract price does not price — ICE No. 11 is a world reference only; the domestic price is set by SRA allocation',
+    ensoNone: 'no ENSO series stored — run npm run proc:data (Data Center → Jobs → procurement.data.refresh)',
+  } as const
+  const H12 = Array.from({ length: 12 }, (_, i) => i + 1)
+  const ALL = (s: 'passed' | 'failed' | 'untested') => ({ h1: s, 'h1-3': s, 'h4-6': s, 'h7-12': s, all: s })
+  /** The six observed months to the 2026-10 origin, then its twelve target months. */
+  const MONTHS = Array.from({ length: 18 }, (_, i) => `${i < 8 ? '2026' : '2027'}-${String(((i + 4) % 12) + 1).padStart(2, '0')}`)
+  const fanOf = (k: number, unit: string, budget: number | null): FanView => {
+    const at = (off: number) => MONTHS.map((_, i) => (i < 6 ? null : (190 + i - 5 + off) * k))
+    return { dates: MONTHS, history: MONTHS.map((_, i) => (i < 6 ? (180 + i) * k : null)), forecast: { p10: at(-8), p25: at(-4), p50: at(0.5), p75: at(4), p90: at(8) }, futuresStrip: at(-2), budget, unit, realisedCoverage80: { hit: 225, n: 294 } }
+  }
+  const STAT = 'Apache-2.0 (statsforecast) / BSD-3 (statsmodels, lite)'
+  const lb = (method: LeaderboardRow['method'], family: LeaderboardRow['family'], rr: number, ci: [number, number] | null, dmP: number | null, n: number, licence = 'n/a'): LeaderboardRow => ({
+    method,
+    family,
+    rrmseVsFutures: rr,
+    ci,
+    crpsSkill: method === 'futures' ? 0 : 1 - rr,
+    coverage80: 0.78,
+    coverage90: 0.88,
+    winkler90: 41,
+    hitRate: 0.56,
+    ptP: 0.08,
+    dmP,
+    n,
+    cleanWindow: true,
+    licence,
+  })
+  /** The h1–3 board of views.test.ts: ets passes (0.9, p 0.04), the ensemble fails (0.92, p 0.25). */
+  const board = (n = 28) => [lb('ets', 'stat', 0.9, [0.84, 0.97], 0.04, n, STAT), lb('ensemble', 'ensemble', 0.92, [0.88, 0.97], 0.25, n), lb('futures', 'futures', 1, null, null, n), lb('naive', 'naive', 1.05, [1, 1.1], 0.3, n)]
+  const grids = (n?: number, line: ProcCommodityId = 'corn'): SkillGrid[] =>
+    (['futures', 'naive'] as const).flatMap((benchmark) =>
+      (['rrmse', 'crps_skill'] as const).map((metric) => ({ benchmark, metric, cells: H12.map((h) => ({ line, target: 'price_usd' as const, h, value: h <= 2 ? 0.95 : h === 3 ? 0.85 : 1.05, ciLow: null, ciHigh: null, dmP: h <= 2 ? 0.2 : h === 3 ? 0.3 : 0.5, n: n ?? 31 - h })) })),
+    )
+  const REGIME = { enso: 'El Niño · very strong (ONI +2.5, RONI +1.97, ASO 2026)', stocksToUseTercile: 'high' as const, flags: ['WASDE: WASDE-677 out 2026-11-10T17:00:00Z; next WASDE-678 2026-12-10T17:00:00Z', 'COT: no earlier release in the calendar; next COT (positions as of 10-Nov-2026) 2026-11-16T20:30:00Z'], errorByRegime: [{ regime: 'El Niño', mae: 9.1, n: 120 }, { regime: 'La Niña', mae: 7.2, n: 90 }, { regime: 'Neutral', mae: 6.5, n: 60 }] }
+  const note = (...xs: string[]) => xs.join(' · ')
+  /** views.test.ts 'a stored backtest and live vintage': ets promoted at h1–3, futures beyond; h1–3 passed, h4–6 failed, h7–12 untested; 25 origins at h6. */
+  const ready = (over: Partial<OutlookView> = {}): OutlookView => ({
+    persona: 'desk',
+    authenticated: false,
+    asset: 'corn',
+    line: 'corn',
+    asOf: '2026-11-11',
+    origin: '2026-10',
+    dataThrough: '2026-10-30',
+    ensembleVersion: 'ensemble@lite#p7',
+    runId: 7,
+    validation: 'passed',
+    validationByBucket: { h1: 'passed', 'h1-3': 'passed', 'h4-6': 'failed', 'h7-12': 'untested', all: 'untested' },
+    fans: { usdT: fanOf(1, 'USD/t (ZC contract covering the month)', null), landedPhpT: fanOf(110, 'PHP/t landed (budget origin, legs as stored, FX at the budget rate) — Modeled', 21_055) },
+    skill: grids(),
+    leaderboard: board(),
+    fva: [
+      { bucket: 'h1-3', step: 'naive', metric: 'mae', value: 9, deltaVsPrev: null, n: 87 },
+      { bucket: 'h1-3', step: 'futures', metric: 'mae', value: 8, deltaVsPrev: -1, n: 87 },
+    ],
+    hedgehog: { dates: MONTHS, realised: MONTHS.map((_, i) => (i < 6 ? 180 + i : null)), vintages: [{ origin: '2026-09', values: MONTHS.map(() => 185) }, { origin: '2026-10', values: MONTHS.map(() => 186) }] },
+    reliability: { sentence: 'At h = 6 (Futures-implied strip) the 90 % band is ±$16/t over the 25 scored targets (RMSE $8/t); 1 of 2 years ended above it and 1 below (December outcomes)', rmse: 8, band90: 16, h: 6, yearsAbove: 1, yearsBelow: 1 },
+    regime: REGIME,
+    scoredOrigins: 25,
+    requiredOrigins: 24,
+    trackRecordBuilding: false,
+    emptyReason: null,
+    provenance: { source: 'proc_forecast_runs #7 (backtest 2024-04 → 2026-09, expanding window) · live vintage 2026-10 (run #9)', asOf: '2026-10-30', modeled: true, note: note(SRV.lite, SRV.shownEts, SRV.h3Ensemble, SRV.usdBudget, SRV.landed, SRV.hedgehog, SRV.stu, SRV.regime) },
+    ...over,
+  })
+  /** The verifier's disagreement: the ensemble's h1 and h1–3 rRMSE at 0.85 (p 0.25) — the bucket's lowest-rRMSE model fails while ets passes there and is shown at h1–h3. */
+  const disagree = ready({
+    validation: 'failed',
+    validationByBucket: { h1: 'failed', 'h1-3': 'failed', 'h4-6': 'failed', 'h7-12': 'untested', all: 'untested' },
+    leaderboard: [lb('ensemble', 'ensemble', 0.85, [0.8, 0.9], 0.25, 28), ...board().filter((r) => r.method !== 'ensemble')],
+    provenance: { source: 'proc_forecast_runs #7', asOf: '2026-10-30', modeled: true, note: note(SRV.lite, SRV.shownEts, SRV.h1Ensemble, SRV.h3Ensemble, SRV.usdBudget, SRV.landed, SRV.hedgehog) },
+  })
+  /** views.test.ts 'a headline bucket that passes pooled while no single horizon does': ets passes h1–3 pooled, the fan is futures at every horizon. */
+  const mirror = ready({ provenance: { source: 'proc_forecast_runs #7', asOf: '2026-10-30', modeled: true, note: note(SRV.lite, SRV.failedThenUntested, SRV.pooledEts, SRV.usdBudget, SRV.landed, SRV.hedgehog, SRV.stu, SRV.regime) } })
+  /** views.test.ts 'track record building': every count 10. */
+  const building = ready({
+    validation: 'untested',
+    validationByBucket: ALL('untested'),
+    skill: grids(10),
+    leaderboard: board(10),
+    reliability: { sentence: null, rmse: null, band90: null, h: 6, yearsAbove: null, yearsBelow: null },
+    scoredOrigins: 10,
+    trackRecordBuilding: true,
+    provenance: { source: 'proc_forecast_runs #7', asOf: '2026-10-30', modeled: true, note: note(SRV.lite, SRV.untested, SRV.usdBudget, SRV.hedgehog) },
+  })
+  /** views.test.ts 'futures wins at every horizon': every horizon and bucket failed, no row of the board passes. */
+  const futuresWins = ready({
+    validation: 'failed',
+    validationByBucket: ALL('failed'),
+    leaderboard: [lb('ensemble', 'ensemble', 0.92, [0.88, 0.97], 0.25, 30), lb('futures', 'futures', 1, null, null, 30), lb('naive', 'naive', 1.05, [1, 1.1], 0.3, 30), lb('ets', 'stat', 1.1, [1.02, 1.18], 0.4, 30, STAT)],
+    provenance: { source: 'proc_forecast_runs #7', asOf: '2026-10-30', modeled: true, note: note(SRV.lite, SRV.futuresWins, SRV.usdBudget, SRV.landed, SRV.hedgehog) },
+  })
+  /** views.test.ts 'no live vintage yet': both fans null, the reason in the note, no ENSO and no stocks-to-use vintage stored. */
+  const noLive = ready({
+    fans: { usdT: null, landedPhpT: null },
+    ensembleVersion: null,
+    regime: { ...REGIME, enso: SRV.ensoNone, stocksToUseTercile: null },
+    provenance: { source: 'proc_forecast_runs #7', asOf: '2026-10-30', modeled: false, note: note(SRV.lite, SRV.shownEts, SRV.h3Ensemble, SRV.noLive, SRV.hedgehog, SRV.stuNone, SRV.regime) },
+  })
+  /** A live vintage that holds neither the methods the fan shows nor futures (views.ts outlookUsdFan): both fans null. */
+  const noFan = ready({ fans: { usdT: null, landedPhpT: null }, provenance: { source: 'proc_forecast_runs #7', asOf: '2026-10-30', modeled: false, note: note(SRV.lite, SRV.shownEts, SRV.h3Ensemble, SRV.noFan, SRV.hedgehog, SRV.stu, SRV.regime) } })
+  const empty = (over: Partial<OutlookView>): OutlookView =>
+    ready({
+      ensembleVersion: null,
+      runId: null,
+      validation: 'untested',
+      validationByBucket: ALL('untested'),
+      fans: { usdT: null, landedPhpT: null },
+      skill: [],
+      leaderboard: [],
+      fva: [],
+      hedgehog: { dates: [], realised: [], vintages: [] },
+      reliability: { sentence: null, rmse: null, band90: null, h: 6, yearsAbove: null, yearsBelow: null },
+      regime: { ...REGIME, errorByRegime: [] },
+      scoredOrigins: 0,
+      trackRecordBuilding: true,
+      ...over,
+    })
+  /** views.test.ts 'no run': not computed, with a failed attempt said. */
+  const notComputed = empty({ emptyReason: SRV.notComputed, provenance: { source: 'proc_forecast_runs (no scored backtest of corn)', asOf: '2026-10-30', modeled: false, note: SRV.attempt } })
+  /** views.test.ts 'malt': no run, no fan, the cross-asset grids of the lines that have one. */
+  const malt = empty({ asset: 'barley', line: 'malt', dataThrough: null, skill: grids(), regime: { ...REGIME, stocksToUseTercile: null, flags: [], errorByRegime: [] }, emptyReason: SRV.malt, provenance: { source: 'proc_forecast_runs (no malt run: no listed future) · macro_series ENSO_ONI · proc_release_calendar', asOf: '2026-11-11', modeled: false } })
+  /** views.test.ts 'sugar with a run': the ICE No. 11 USD/t fan, no landed fan by design. */
+  const sugarRun = ready({
+    asset: 'sugar',
+    line: 'sugar',
+    fans: { usdT: fanOf(1, 'USD/t (SB contract covering the month)', null), landedPhpT: null },
+    regime: { ...REGIME, stocksToUseTercile: null, flags: [REGIME.flags[1]] },
+    provenance: { source: 'proc_forecast_runs #8', asOf: '2026-10-30', modeled: false, note: note(SRV.lite, SRV.sugar, SRV.shownEts, SRV.h3Ensemble, SRV.usdBudget, SRV.sugarLanded, SRV.hedgehog) },
+  })
+  const gateLine = (s: string) => lineStarting(s, 'Promotion gate')!
+
+  it('a passed headline bucket: the board pass named, the other buckets on their lowest-rRMSE model, h7–12 untested, and the run notes whole — what each horizon of the fan shows among them', () => {
+    const s = outlookSummary(ready(), 'landedPhpT', 'outlook').summary
+    expect(gateLine(s)).toBe(
+      "Promotion gate of each bucket's lowest-rRMSE model, pooled over its horizons (headline h1–3): Validated; by bucket: h1–3 Validated, h4–6 Not validated, h7–12 Untested. Pooled over h1–3, Exponential smoothing (ETS) at rRMSE 0.90 vs futures (DM/HLN p 0.04, n 28) passed the gate. Pooled over h4–6, the bucket's lowest-rRMSE model did not pass the gate. h7–12 is untested (fewer than 24 scored origins or no test result). The fan is chosen horizon by horizon, so a pooled pass alone puts no model on it; the run notes say what each horizon shows.",
+    )
+    // the notes take the room the other lines leave, in the server's order: the gate notes first after the lite-mode one
+    expect(lineStarting(s, 'Notes: ')).toMatch(new RegExp(`^Notes: ${[SRV.lite, SRV.shownEts, SRV.h3Ensemble].map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join(' · ')}`))
+    expect(s).toContain('Budget ₱21,055 /t.')
+    expect(s.split('\n')[0]).toMatch(/^MODELED landed cost on screen: /)
+    expect(utf8(s)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset - 64)
+    noHoles(s)
+  })
+
+  it('the disagreement — the bucket’s lowest-rRMSE model fails while a runner-up passes — never reads as futures winning or as no model passing', () => {
+    for (const tab of ['outlook', 'scorecard']) {
+      const s = outlookSummary(disagree, 'usdT', tab).summary
+      expect(gateLine(s)).toContain(
+        "(headline h1–3): Not validated; by bucket: h1–3 Not validated, h4–6 Not validated, h7–12 Untested. Pooled over h1–3, Exponential smoothing (ETS) at rRMSE 0.90 vs futures (DM/HLN p 0.04, n 28) passed the gate, while the bucket's lowest-rRMSE model did not.",
+      )
+      expect(s).not.toMatch(/futures wins|no model (beat|has passed|passed)/i)
+      expect(lineStarting(s, 'Notes: ')).toContain(SRV.h1Ensemble)
+    }
+    // the board in the page's order: the ensemble's lower rRMSE first, ets beside it with the pass
+    expect(lineStarting(outlookSummary(disagree, 'usdT', 'scorecard').summary, 'Leaderboard (')).toMatch(/: ensemble 0\.85 \[0\.80, 0\.90\], DM p 0\.25, cover80 78%, n 28; ets 0\.90 /)
+  })
+
+  it('the mirror — a pooled pass while the fan is futures at every horizon — names the pass, ties nothing to the fan, and carries the server’s pooled note', () => {
+    for (const tab of ['outlook', 'scorecard']) {
+      const s = outlookSummary(mirror, 'usdT', tab).summary
+      expect(gateLine(s)).toContain('Pooled over h1–3, Exponential smoothing (ETS) at rRMSE 0.90 vs futures (DM/HLN p 0.04, n 28) passed the gate.')
+      // how the fan is chosen is said where the fan is on screen
+      if (tab === 'outlook') expect(gateLine(s)).toContain('a pooled pass alone puts no model on it')
+      else expect(gateLine(s)).not.toContain('The fan is chosen')
+      expect(s).not.toMatch(/a model beat the futures curve|the fan shows (a model|ets)/i)
+      // the server's own sentences say the fan is futures everywhere: both kept in the notes
+      const notes = lineStarting(s, 'Notes: ')!
+      expect(notes).toContain(SRV.failedThenUntested)
+      expect(notes).toContain(SRV.pooledEts)
+    }
+  })
+
+  it('futures winning everywhere is the headline finding — only when no row of the board passes — and a finding, not a fault', () => {
+    const s = outlookSummary(futuresWins, 'usdT', 'outlook').summary
+    expect(gateLine(s)).toContain(
+      "Pooled over h1–3, futures wins: no model on the leaderboard beat the futures curve with rRMSE below 1 and DM/HLN p below 0.10 over at least 24 scored origins — a finding, not a fault. Pooled over h4–6 and h7–12, each bucket's lowest-rRMSE model did not pass the gate.",
+    )
+    expect(lineStarting(s, 'Notes: ')).toContain(SRV.futuresWins)
+  })
+
+  it('track record building: every cell and row scored over 10 origins is its n only — no skill figure quoted — and the reliability line says only what is withheld', () => {
+    const card = outlookSummary(building, 'usdT', 'scorecard').summary
+    expect(card).toContain(`Skill of the ensemble vs futures (rRMSE, DM p, n; under 24 origins, n only): ${H12.map((h) => `h${h} n 10`).join(', ')}.`)
+    expect(lineStarting(card, 'Leaderboard (')).toBe('Leaderboard (h1–3, by rRMSE vs futures; overlapping origins, read with the intervals): ets n 10 (under 24 origins: withheld); ensemble n 10 (under 24 origins: withheld); futures n 10 (under 24 origins: withheld); naive n 10 (under 24 origins: withheld). No Chronos-2 row (not run).')
+    expect(card).not.toMatch(/0\.9\d? \(|DM p 0\./)
+    expect(card).toContain('Track record building: 10 of 24 origins scored at h = 6: no reliability figure yet; a skill figure is quoted only where its own count reaches 24.')
+    expect(gateLine(card)).toContain('Untested in every horizon bucket: fewer than 24 scored origins or no test result yet.')
+    expect(outlookSummary(building, 'usdT', 'outlook').summary).toContain('Top methods (h1–3, by rRMSE vs futures; overlapping origins, read with the intervals): none scored over 24 origins yet.')
+  })
+
+  it('the ready view’s thin tail: h8–h12 (23 … 19 origins) are their n only, the scored horizons keep their figures', () => {
+    const card = outlookSummary(ready(), 'usdT', 'scorecard').summary
+    expect(card).toContain('Skill of the ensemble vs futures (rRMSE, DM p, n; under 24 origins, n only): h1 0.95 (0.20, 30), h2 0.95 (0.20, 29), h3 0.85 (0.30, 28), h4 1.05 (0.50, 27)')
+    expect(card).toContain('h7 1.05 (0.50, 24), h8 n 23, h9 n 22, h10 n 21, h11 n 20, h12 n 19.')
+  })
+
+  it('no live vintage and a vintage the fan cannot use read the same page-owned state, and the server note that tells them apart is quoted', () => {
+    for (const [v, said] of [
+      [noLive, SRV.noLive],
+      [noFan, SRV.noFan],
+    ] as const) {
+      const s = outlookSummary(v, 'usdT', 'outlook').summary
+      expect(s).toContain('State: No live fan yet. The backtest is stored (run #7), but no fan is served: no live vintage is stored yet, or the stored one holds none of the methods the fan shows (the run notes say which).')
+      expect(s).not.toContain('but no live vintage is')
+      expect(lineStarting(s, 'Notes: ')).toContain(said)
+      expect(s).toContain('Top methods (h1–3')
+    }
+    // no stocks-to-use vintage: both readings named, never "no WASDE table" alone
+    expect(outlookSummary(noLive, 'usdT', 'outlook').summary).toContain('US stocks-to-use tercile not served (no WASDE table, or under three visible vintages)')
+  })
+
+  it('no run, malt and sugar: the server sentence as given, malt without origin, gate or track record, and sugar’s landed fan absent by design', () => {
+    const none = outlookSummary(notComputed, 'usdT', 'outlook').summary
+    expect(none).toContain(`State: No price forecast for Corn yet. ${SRV.notComputed}.`)
+    expect(none).toContain(`Notes: ${SRV.attempt}`)
+    const m = outlookSummary(malt, 'landedPhpT', 'outlook').summary
+    expect(m).toContain(`State: No price fan for Barley malt. ${SRV.malt}.`)
+    // the server's sentence already carries the line's note: it is not repeated
+    expect(m.match(/US feed barley/g)).toHaveLength(1)
+    expect(m).toContain('line Barley malt, no listed future (a cost build-up prices it); data through n/a, as of 2026-11-11; no run;')
+    expect(m).not.toMatch(/origin 2026|Track record building|Untested|run line|Regime at the origin/)
+    expect(m).toContain('Promotion gate and track record: none. No forecast is run for Barley malt')
+    expect(m).toContain('Regime at the as-of: ENSO ')
+    const card = outlookSummary(malt, 'usdT', 'scorecard').summary
+    expect(card).toContain('Skill of the ensemble vs futures (rRMSE, DM p, n): no cell for Malt; the grid also covers Corn.')
+    // no fan is drawn: how the fan is chosen is not said
+    expect(none).not.toContain('The fan is chosen')
+    const sugar = outlookSummary(sugarRun, 'landedPhpT', 'outlook').summary
+    expect(sugar).toContain('Fan, landed PHP/t: not served. Sugar is bought at the domestic regulated price, which the world contract does not price, so no landed PHP/t fan is built. The USD/t fan is the world-reference forecast.')
+    expect(sugar).not.toContain('landed-cost legs and a budget USD/PHP rate')
+    expect(sugar).toContain('World reference only: ICE Sugar No. 11 — world reference; the domestic SRA millsite price is charted on Requirements › Drivers.')
+    expect(lineStarting(sugar, 'Notes: ')).toContain(SRV.sugarLanded)
+    for (const x of [none, m, card, sugar]) noHoles(x)
+  })
+
+  it('the Scorecard tab quotes the landed fan from the Outlook tab, never as on screen', () => {
+    const s = outlookSummary(ready(), 'landedPhpT', 'scorecard').summary
+    expect(s.split('\n')[0]).toBe('MODELED landed PHP/t quoted from the Outlook tab (price uncertainty only; FX risk is measured in CFaR); the scores on screen are out of sample on contract settles in USD/t.')
+    expect(s).not.toContain('landed cost on screen')
+    expect(outlookSummary(ready(), 'landedPhpT', 'outlook').summary.split('\n')[0]).toMatch(/^MODELED landed cost on screen: /)
+  })
+
+  it('a live-sized board keeps the server’s gate notes on every tab and unit, so "the run notes say what each horizon shows" never points at a cut line', () => {
+    const corn = fixture['/views/outlook?asset=corn'] as unknown as OutlookView
+    const methods = ['naive', 'snaive', 'futures', 'wasde', 'ets', 'theta', 'arimax', 'lgbm', 'ensemble'] as const
+    const family = { naive: 'naive', snaive: 'naive', futures: 'futures', wasde: 'judgment', ets: 'stat', theta: 'stat', arimax: 'stat', lgbm: 'ml', ensemble: 'ensemble' } as const
+    const boardOf = (etsPasses: boolean) => methods.map((m, i) => ({ ...corn.leaderboard[0], method: m, family: family[m], rrmseVsFutures: m === 'ets' && etsPasses ? 0.9 : 1.31 - i * 0.031, ci: [1.2 - i * 0.03, 1.4 - i * 0.03] as [number, number], dmP: m === 'ets' && etsPasses ? 0.04 : 0.412 + i / 100 }))
+    const fva = (['h1-3', 'h4-6', 'h7-12'] as const).flatMap((bucket) => (['naive', 'futures', 'stat', 'ml', 'ensemble'] as const).map((step, i) => ({ bucket, step, metric: 'mae' as const, value: 12.34 - i * 0.71, deltaVsPrev: i ? -0.71 : null, n: 101 })))
+    const lines4 = ['corn', 'milling_wheat', 'soymeal', 'sugar'] as const
+    const cells = lines4.flatMap((line) => Array.from({ length: 12 }, (_, i) => ({ line, target: 'price_usd' as const, h: i + 1, value: 1.123 + i / 100, ciLow: 1.01, ciHigh: 1.3, dmP: 0.456, n: 101 - i })))
+    const flags = Array.from({ length: 6 }, (_, i) => `Flag ${i}: a long release-calendar sentence about the next WASDE and the COT schedule at the origin`)
+    const vintages = Array.from({ length: 61 }, (_, i) => ({ origin: `2021-${String((i % 12) + 1).padStart(2, '0')}`, values: corn.hedgehog.realised.map(() => 180.5) }))
+    const live = (over: Partial<OutlookView>): OutlookView => ({ ...corn, fva, skill: [{ benchmark: 'futures', metric: 'rrmse', cells }], regime: { ...corn.regime, flags }, hedgehog: { ...corn.hedgehog, vintages }, ...over })
+    const cases: [OutlookView, string[]][] = [
+      // the mirror: ets passes h1–3 pooled, the fan is futures everywhere — both server sentences must reach the reading
+      [live({ leaderboard: boardOf(true), validation: 'passed', validationByBucket: { h1: 'passed', 'h1-3': 'passed', 'h4-6': 'failed', 'h7-12': 'untested', all: 'untested' }, provenance: { ...corn.provenance, note: note(SRV.lite, SRV.failedThenUntested, SRV.pooledEts, SRV.usdBudget, SRV.landed, SRV.hedgehog, SRV.stu, SRV.regime) } }), [SRV.failedThenUntested, SRV.pooledEts]],
+      // futures wins everywhere: the longest gate line beside the server's futures-wins sentence
+      [live({ leaderboard: boardOf(false), validation: 'failed', validationByBucket: ALL('failed'), provenance: { ...corn.provenance, note: note(SRV.lite, SRV.futuresWins, SRV.usdBudget, SRV.landed, SRV.hedgehog, SRV.stu, SRV.regime) } }), [SRV.futuresWins]],
+      // ets shown at h1–h3 with the runner-up sentence
+      [live({ leaderboard: boardOf(true), provenance: { ...corn.provenance, note: note(SRV.lite, SRV.shownEts, SRV.h1Ensemble, SRV.h3Ensemble, SRV.usdBudget, SRV.landed, SRV.hedgehog) } }), [SRV.shownEts, SRV.h1Ensemble]],
+    ]
+    for (const [v, keep] of cases) {
+      for (const unit of ['usdT', 'landedPhpT'] as const) {
+        for (const t of OUTLOOK_TABS) {
+          const s = outlookSummary(v, unit, t.tab).summary
+          expect(s).not.toContain('[truncated]')
+          expect(utf8(s)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset - 64)
+          const notes = lineStarting(s, 'Notes: ')!
+          for (const k of keep) expect(notes, `${unit} ${t.tab}: ${k.slice(0, 40)}`).toContain(k)
+        }
+      }
+    }
+  })
+
+  it('every server-shaped view fits the asset budget less the headroom, uncut, on both tabs and units', () => {
+    for (const v of [ready(), disagree, mirror, building, futuresWins, noLive, noFan, notComputed, malt, sugarRun]) {
+      for (const unit of ['usdT', 'landedPhpT'] as const) {
+        for (const t of OUTLOOK_TABS) {
+          const s = outlookSummary(v, unit, t.tab).summary
+          expect(s).not.toContain('[truncated]')
+          expect(utf8(s)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset - 64)
+          noHoles(s)
+          noClock(s)
+        }
+      }
+    }
   })
 })

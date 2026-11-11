@@ -10,13 +10,14 @@ import { __resetAdminForTests } from '../lib/admin.js'
 import { setEnabledModules } from '../lib/modules.js'
 import { mountRoutes } from '../routes/index.js'
 import { DEFAULT_HORIZON_BAND, DEFAULT_POLICY, PERSONAS, PROC_COMMODITY_IDS, type Alert, type Approval, type Contract, type Derivation, type FreightRoute, type ProcMeta, type RequirementLine, type TariffRate } from '../../shared/procurement.js'
-import type { ApprovalRow, PolicyView } from '../../shared/procurement-views.js'
+import type { ApprovalRow, OutlookView, PolicyView } from '../../shared/procurement-views.js'
 import { tariffFor } from '../../shared/procurement/landedCost.js'
 import { createRun, storeResult } from './forecast/repo.js'
 import { budgetRate } from './fx.js'
 import { demoCounts, ensureProcurement, landedParamsFor, listCoefficients, listTariffs, upsertConsumptionModel, upsertContract, upsertPriceSnapshots, upsertRequirements, type ConsumptionModelSpec } from './repo.js'
 import { modeledRowsFor } from './requirements.js'
 import type { ProcOverviewResponse } from './router.js'
+import { OUTLOOK_MALT_REASON } from './views.js'
 
 const P = '/api/procurement'
 const AS_OF = '2026-11-10'
@@ -504,6 +505,20 @@ describe('empty states', () => {
     expect((await call<{ status: string; scoredOrigins: number }>('GET', `${P}/forecast/corn/scorecard`)).body).toMatchObject({ status: 'ok', scoredOrigins: 95 })
     setEnabledModules(['fund'])
     expect((await call('GET', `${P}/forecast/runs`)).status).toBe(403)
+  })
+
+  it('GET /views/outlook: a procurement asset answers its line with the empty reason; malt has no fan; an unknown or fund asset is a 400', async () => {
+    const corn = await call<OutlookView>('GET', `${P}/views/outlook?asset=corn&asOf=${AS_OF}`, undefined, { persona: 'cfo' })
+    expect(corn.status).toBe(200)
+    expect(corn.body).toMatchObject({ asset: 'corn', line: 'corn', asOf: AS_OF, runId: null, scoredOrigins: 0, fans: { usdT: null, landedPhpT: null }, persona: 'cfo', authenticated: false })
+    expect(corn.body.emptyReason).toMatch(/96 months/)
+    const malt = await call<OutlookView>('GET', `${P}/views/outlook?asset=barley&asOf=${AS_OF}`)
+    expect(malt.status).toBe(200)
+    expect(malt.body).toMatchObject({ asset: 'barley', line: 'malt', emptyReason: OUTLOOK_MALT_REASON, fans: { usdT: null, landedPhpT: null } })
+    for (const bad of ['asset=gold', 'asset=nonsense', '', 'asset=corn&asOf=2026-13-01']) {
+      const r = await call<ErrorBody>('GET', `${P}/views/outlook?${bad}`)
+      expect(r.status, bad).toBe(400)
+    }
   })
 
   it('POST /alerts/recompute raises the data_stale rows of an empty store; ack stamps the persona', async () => {

@@ -60,6 +60,8 @@ import { basename } from 'node:path'
 import type { Provenance } from '../../shared/api.js'
 import {
   BUSINESS_UNITS,
+  FORECAST_METHODS,
+  FORECAST_METHOD_IDS,
   HEDGE_ROOT_SPECS,
   ORIGINS,
   PERSONAS,
@@ -75,6 +77,7 @@ import {
   lotTonnes,
   monthOf,
   monthRange,
+  monthsAhead,
   usdEquivalent,
   type AlertKind,
   type Approval,
@@ -91,9 +94,14 @@ import {
   type DerivationInput,
   type FigureState,
   type Fixation,
+  type ForecastFamily,
+  type ForecastMethodId,
   type FxQuote,
   type Hedge,
+  type HedgeRoot,
+  type LandedCostInput,
   type LandedCostResult,
+  type MetricId,
   type Origin,
   type Persona,
   type ProcAction,
@@ -111,12 +119,14 @@ import type {
   CoefficientView,
   ContractRow,
   DoaLimitView,
+  FanView,
   FxTile,
   HedgeRow,
   LadderView,
   LandedSnapshot,
   MtmRow,
   NationalShareRow,
+  OutlookView,
   OverrideLogRow,
   PolicyView,
   ProcAlert,
@@ -128,21 +138,52 @@ import type {
   RequirementCell,
   RequirementsView,
   SeasonalityPrior,
+  SkillCell,
+  SkillGrid,
   SupplierRow,
 } from '../../shared/procurement-views.js'
+import { DRIVER_FIX } from '../../shared/procurement/drivers.js'
+import {
+  FORECAST_LINE_BY_ASSET,
+  HEDGEHOG_BACKTEST_VINTAGES,
+  HORIZON_BUCKET_IDS,
+  HORIZONS,
+  MIN_SCORED_ORIGINS,
+  MIN_TARGET_BARS,
+  MIN_TRAIN_MONTHS,
+  OUTLOOK_HEADLINE_BUCKET,
+  RELIABILITY_HORIZON,
+  priceRunLine,
+  type ForecastPoint,
+  type ForecastScore,
+  type HorizonBucket,
+  type LeaderboardRow,
+  type LiveForecast,
+  type MethodFamilyLabel,
+  type QuantileKey,
+  type ValidationStatus,
+} from '../../shared/procurement/forecast.js'
 import { landedCost } from '../../shared/procurement/landedCost.js'
 import { procSeries } from '../../shared/procurement/series.js'
-import { MONTH_CODES, usdPerTonne, type AssetId } from '../../shared/universe.js'
+import { MONTH_CODES, UNIVERSE, usdPerTonne, type AssetId } from '../../shared/universe.js'
 import { dbPath } from '../db/client.js'
 import { readDailyBars } from '../db/repo.js'
 import { readMacro } from '../db/shared-repo.js'
 import { coverageFor } from './coverage.js'
+import { releaseLine, trackedReleaseState, type ReleaseState } from './data/calendar.js'
 import { driversView } from './data/drivers.js'
+import { SEASON_CENTRE_MONTH, ensoState } from './data/enso.js'
+import { readReleases, readSeries } from './data/repo.js'
+import { STOCKS_TO_USE, wasdeSeriesKey } from './data/wasde.js'
 import { commodityHedgeMtm, expiredWorthless, exposureView, fiscalYearOf, fxLegMtmPhp, ppvAttribution, realisedPnlUsd, type PpvComponents } from './exposure.js'
+import { wasdeStocksToUseCovariate } from './forecast/covariates.js'
+import { gateByBucket, gateByHorizon, getRun, latestLiveOrigin, latestRun, readFva, readLive, readPoints, readScores, type BucketGate, type ForecastRunRecord, type HorizonGate } from './forecast/repo.js'
+import { WASDE_COMMODITY_BY_ASSET, futuresStrip } from './forecast/strip.js'
+import { buildTargetSeries, priceTargetSeries, readRootContractBars, targetRootOf } from './forecast/targets.js'
 import { FX_FIX, budgetRate, dateOf, fxForward, fxQuoteFor, fxRate, governanceFx } from './fx.js'
 import { actionsFor, type GovernanceFx } from './governance.js'
 import { BUDGET_ORIGINS, complete, resolveLandedInput } from './landedCost.js'
-import { macroLatest, settleFor } from './prices.js'
+import { macroLatest, rootOf, settleFor } from './prices.js'
 import type { PolicyEvent } from './reference-data.js'
 import * as repo from './repo.js'
 import { EMPTY_REQUIREMENTS_NOTE, coefficientDerivation, derivationDetail, nationalShare, overrideAllowed, resolveByEntity, resolveRequirements } from './requirements.js'
@@ -158,8 +199,13 @@ export const SUMMARY_MONTHS = 12
 export const REGIME_LOOKAHEAD_DAYS = 120
 /** What the pages read until the strategy engine lands (Stage 9). */
 export const NEXT_ACTION_NOTE = 'Strategy arrives in Stage 9: no next action is served yet'
-export const SCORECARD_NOTE = 'Track record building: no forecast origin scored yet (Stage 7)'
-const ENSO_MISSING = 'no ENSO series stored — run npm run proc:data (Stage 7)'
+/**
+ * The Requirements page's demand scorecard. A quarter is scored only against recorded actual offtake, from a demand
+ * forecast stored before it; the forecast store holds price targets only (no demand target is built), so the sentence
+ * holds in every state and scoredQuarters stays 0 — nothing is backdated.
+ */
+export const SCORECARD_NOTE = 'Track record building (demand): no demand forecast is stored yet to score against actual offtake'
+const ENSO_MISSING = `no ENSO series stored — ${DRIVER_FIX}`
 const SEED_FIX = 'run DB_PATH=data/demo.db npm run proc:seed-demo'
 const FX_BUDGET_ID = 'fx_budget_rate'
 const ALERTS_NOTE = 'Alerts are the live open set the latest procurement.mark raised, not filtered to the as-of'
@@ -1219,5 +1265,754 @@ export function bookView(opts: ViewOptions): BookViewResponse {
       modeled: true,
       note: [...(seeded ? ['Demo book: a fictional book, never a statement about the client positions'] : []), ...new Set(notes)].join(' · '),
     }),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Outlook (Stage 8): the price fan, the backtest scorecard and the regime read
+// ---------------------------------------------------------------------------
+//
+// GET /views/outlook?asset (Stage 8 facts §5b and decisions 2, 3, 7, 8). A READ: the latest
+// SUCCEEDED backtest of the asset's run line (priceRunLine(FORECAST_LINE_BY_ASSET[asset]); window
+// 'expanding' throughout) and the live vintages of the latest live origin, read by ORIGIN — a forced
+// re-run of an origin stores nothing new, so its first vintage and that vintage's run are the ones
+// shown. Nothing spawns Python and nothing is written (ensureProcurement's idempotent seed aside).
+// Decisions a reader must know:
+// - Every state is text. Malt (no listed future): emptyReason, no fan, no run, no scored origin. No
+//   backtest with scores: emptyReason from the UNCUT target series — its gap months (named: no run is
+//   possible), fewer than 96 months with a value (the export's manifest note, word for word), else
+//   'not computed — run the backtest …' with the run line. One exception: a SUCCEEDED backtest that
+//   stored no score although it saw this very history (its echoed manifest's lastMonth is not before
+//   the series' last month, and its origins list, when it carries one, is not empty — at exactly 96
+//   months the one candidate origin is scored only once the month after it is observed, so running it
+//   again changes nothing) is track record building, served like any run: its id, the gate untested,
+//   scoredOrigins 0, the futures fan of the live vintage and the run's no-origin warning in the note.
+//   A zero-score run that predates the series (an earlier lastMonth, none named, or an empty origins
+//   list: a gap since filled) keeps 'not computed'. No live vintage: both fans null and the reason in
+//   provenance.note, with the run line (npm run proc:forecast alone forecasts the default lines only),
+//   so the scorecard stays on the page. Track record building: scoredOrigins (the n of the ensemble's rmse row at
+//   RELIABILITY_HORIZON) below MIN_SCORED_ORIGINS, reliability withheld. Sugar: ICE No. 11 is a world
+//   reference (provenance.note) and its budget origin is the domestic SRA route, so it has no landed
+//   fan. A newer failed or running backtest attempt is said in the note. A quoted run text (a
+//   warning, an error) has the note separator ' · ' replaced, so no sentence carries it.
+// - The gate sentences read the horizon gates the fan follows: "futures wins at every horizon" only
+//   when every horizon FAILED, a failed / untested mix names both sets of horizons, and a headline
+//   bucket (OUTLOOK_HEADLINE_BUCKET, the view's `validation`) that passes on its pooled row while no
+//   single horizon promotes a model is said, so the page's bucket finding and the fan never read as
+//   a contradiction.
+// - The fan is anchored at the live origin: the OUTLOOK_HISTORY_MONTHS observed months up to its
+//   month, then the 12 target months after it. At each h it shows the live vintage of the method
+//   gateByHorizon promotes (promotedByHorizon's rule: the lowest-rRMSE PASSED method, else the futures
+//   benchmark with its bands); a promoted method without a live row at h falls back to the futures
+//   vintage, and the note says where. Values are placed by target month, never by index; P50 is
+//   tau 0.5 (the point only when a row has no 0.5). The strip is the futures-implied value AT THE
+//   LIVE ORIGIN (strip.ts, the benchmark's own information set), by target month. The USD/t fan has
+//   no budget line: budget rows store a landed DDP-mill USD/t (budgetsFromStrip), not the contract
+//   price the fan is quoted in, and a contract price is never back-solved from them. realisedCoverage80
+//   = Σ_h round(cov80 × n) over Σ_h n for the method shown at each h.
+// - The landed fan (decision 3) pushes every value of the USD/t fan (history, quantiles, strip)
+//   through the landed-cost formula at the line's budget origin: FOB = the value + the policy's
+//   default basis, the legs as stored (resolveLandedInput, resolved once per delivery month), the
+//   budget USD/PHP rate (kind 'budget' only: a spot stand-in is not the budget rate), served as the
+//   COGS figure (effectiveCostPhpT, what budgetPhpT is). It is null with the reason when the budget
+//   origin is the domestic route or absent, or the basis, the params, the budget rate or a complete
+//   price chain is missing. It is the view's only Modeled figure (provenance.modeled).
+// - Scorecard: the leaderboard of the OUTLOOK_HEADLINE_BUCKET rows (n = the dm_p_futures row's n, the
+//   origins scored at every horizon of the bucket, never the pooled pairs; the futures row's rRMSE is
+//   1 by definition, with no interval); four cross-asset skill grids of the ensemble, one row of
+//   cells per line with a run (rrmse vs naive = 1 − skill_naive with its interval flipped; crps_skill
+//   = 1 − the CRPS ratio, no stored interval); the FVA rows as stored; the hedgehog = the last
+//   OUTLOOK_HEDGEHOG_VINTAGES backtest vintages plus every live vintage (a live vintage replaces the
+//   backtest one of its origin), each the P50 path of the method the fan shows at each h; reliability
+//   at RELIABILITY_HORIZON for the method promoted there — the stored rmse, the mean half-width of the
+//   5–95 % band and the December outcomes above / below it, over the SCORED targets only: the h = 6
+//   points whose target month the run observed (through the run manifest's lastMonth) and the store
+//   holds, the population the stored RMSE beside it is computed over. Facts §5b's "averaged over the
+//   backtest" is read as that population (an unscored point has no outcome to pair with), and the
+//   sentence says how many targets it averages.
+// - Regime: the ENSO season usable at the as-of (ensoState) in the cockpit's wording (ensoPhase; with
+//   no ENSO series stored, the cockpit's ENSO_MISSING, which names the data job — DRIVER_FIX); the
+//   WASDE / COT release states at the current instant, or at the
+//   START of a pinned as-of day (calendar.ts's reading of a bare date: a release later that day is
+//   still next, with its blackout); the tercile of the latest US stocks-to-use vintage stamped at or
+//   before THAT SAME instant, among every such vintage (mid-rank, at least three) — so a vintage the
+//   flags still call next never feeds it; the ensemble's MAE by the ENSO phase of the origin.
+// - The target series is read from the earliest month the view shows (readRootContractBars `from`:
+//   identical values for the months it holds) when a run exists, and uncut only in the no-run state,
+//   where the 96-month count needs the whole history. `origin` is the live origin's month, else the
+//   last complete target month (where the next live forecast starts); `dataThrough` is the run of the
+//   live vintage shown, else the backtest's, else the target series'. The as-of pins the target read,
+//   the budgets, the FX rate, ENSO, the WASDE vintages and the calendar; the runs read are the latest
+//   stored (a run carries its own dataThrough, and §5b reads the latest succeeded backtest), so when
+//   one is newer than a pinned as-of day — the backtest finished after it, the live vintage shown has
+//   its origin or its creation after it — the note names it.
+
+/** Months of observed history the fan shows before its 12 forecast months. */
+export const OUTLOOK_HISTORY_MONTHS = 6
+/** Backtest vintages the hedgehog shows: the latest ones (expanding window); the shared cap the page words too. */
+export const OUTLOOK_HEDGEHOG_VINTAGES = HEDGEHOG_BACKTEST_VINTAGES
+/** The lite-mode sentence of provenance.note (Stage 8 decision 1). */
+export const OUTLOOK_LITE_NOTE = 'lite mode: statsmodels ETS / Theta / SARIMAX and xgboost quantile; Chronos-2 and LightGBM not run'
+/** Why both fans are null while a backtest exists: how that provenance.note sentence opens (it goes on with ' -- line=<run line>'). */
+export const OUTLOOK_NO_LIVE_NOTE = 'no live forecast yet — run npm run proc:forecast'
+/** The malt state (emptyReason). */
+export const OUTLOOK_MALT_REASON = 'Malt has no fan: a cost build-up and the crop-year contracting rule apply (no listed future; the barley series is US feed barley, IMF via FRED, never a malt price)'
+const OUTLOOK_USD_BUDGET_NOTE = 'USD/t fan: no budget line — the budget rows store a landed DDP-mill USD/t, not the contract price the fan is quoted in (the budget is on the landed PHP/t fan)'
+const OUTLOOK_LANDED_UNIT = 'PHP/t landed (budget origin, legs as stored, FX at the budget rate) — Modeled'
+const OUTLOOK_FUTURES_WINS = 'No model beats the futures strip at any horizon (promotion gate: rRMSE vs futures < 1, DM/HLN p < 0.10, at least 24 scored origins): the fan is the futures-implied benchmark with its own bands'
+const OUTLOOK_UNTESTED = 'The promotion gate is untested at every horizon (fewer than 24 scored origins or no evidence): the fan is the futures-implied benchmark with its own bands'
+const OUTLOOK_REGIME_NOTE = "error by regime: the ensemble's MAE over every horizon by the ENSO phase at the origin (expanding window)"
+const OUTLOOK_HS: readonly number[] = Array.from({ length: HORIZONS }, (_, i) => i + 1)
+const REGIME_LABELS = [
+  ['el_nino', 'El Niño'],
+  ['la_nina', 'La Niña'],
+  ['neutral', 'Neutral'],
+] as const
+const SEASON_OF_MONTH: Readonly<Record<number, string>> = Object.fromEntries(Object.entries(SEASON_CENTRE_MONTH).map(([code, month]) => [month, code]))
+const LEADERBOARD_METRICS: MetricId[] = ['rrmse_futures', 'dm_p_futures', 'crps', 'cov80', 'cov90', 'winkler90', 'dir_acc', 'pt_p']
+const SKILL_METRICS: MetricId[] = ['rrmse_futures', 'skill_naive', 'crps', 'dm_p_futures', 'dm_p_naive']
+const SKILL_GRIDS: readonly Pick<SkillGrid, 'benchmark' | 'metric'>[] = [
+  { benchmark: 'futures', metric: 'rrmse' },
+  { benchmark: 'futures', metric: 'crps_skill' },
+  { benchmark: 'naive', metric: 'rrmse' },
+  { benchmark: 'naive', metric: 'crps_skill' },
+]
+/** MethodFamilyLabel has no benchmark slot: the registry family of every non-benchmark method. */
+const FAMILY_OF: Record<ForecastFamily, MethodFamilyLabel> = { benchmark: 'naive', statistical: 'stat', ml: 'ml', foundation: 'tsfm', ensemble: 'ensemble', judgment: 'judgment' }
+
+/** How backtest.py's warning opens when the series reaches 96 months but no candidate origin can be scored yet (ml/procurement/backtest.py). */
+const OUTLOOK_NO_ORIGIN_HEAD = 'no backtest origin yet'
+/** Opens the note that names a run newer than a pinned as-of day (header). */
+const OUTLOOK_UNPINNED_HEAD = 'the forecast runs are the latest stored, not pinned to the as-of'
+
+const notComputed = (line: ProcCommodityId): string => `not computed — run the backtest from Data Center → Jobs or npm run proc:backtest -- line=${line}`
+const countOf = (n: number, one: string): string => `${n} ${n === 1 ? one : `${one}s`}`
+/** A run's own text (a warning, an error) quoted in a note: the note separator ' · ' never appears inside a sentence. */
+const quoted = (s: string): string => s.split(' · ').join('; ')
+/** A bucket in a sentence: 'h1–3', 'all horizons'. */
+const bucketLabel = (b: HorizonBucket): string => (b === 'all' ? 'all horizons' : b.replace('-', '–'))
+
+/** Horizons as runs of consecutive ones: [1, 2, 3, 5, 8, 9] → 'h1–h3, h5, h8–h9'. PURE. */
+function horizonSpans(hs: readonly number[]): string {
+  const sorted = [...hs].sort((a, b) => a - b)
+  const out: string[] = []
+  for (let i = 0; i < sorted.length; ) {
+    let j = i
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++
+    out.push(j === i ? `h${sorted[i]}` : `h${sorted[i]}–h${sorted[j]}`)
+    i = j + 1
+  }
+  return out.join(', ')
+}
+/** A signed figure for the ENSO line ('+2.46', '−0.7'). */
+const signed = (x: number): string => `${x > 0 ? '+' : x < 0 ? '−' : ''}${num(Math.abs(x), 2)}`
+const meanOf = (xs: readonly number[]): number | null => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null)
+const untestedBuckets = (): Record<HorizonBucket, ValidationStatus> => Object.fromEntries(HORIZON_BUCKET_IDS.map((b) => [b, 'untested'])) as Record<HorizonBucket, ValidationStatus>
+const nullReliability = (): OutlookView['reliability'] => ({ sentence: null, rmse: null, band90: null, h: RELIABILITY_HORIZON, yearsAbove: null, yearsBelow: null })
+
+/** The leaderboard family of a method: the futures strip 'futures', the WASDE season-average price 'judgment' (a USDA committee projection), naive and seasonal naive 'naive', every other method by its registry family. */
+function methodFamily(m: ForecastMethodId): MethodFamilyLabel {
+  if (m === 'futures') return 'futures'
+  if (m === 'wasde') return 'judgment'
+  return FAMILY_OF[FORECAST_METHODS[m].family]
+}
+
+type ScoreAt = (method: ForecastMethodId, metric: MetricId, at: number | HorizonBucket) => ForecastScore | undefined
+
+/** An index of score rows without a regime: a horizon row by its horizon, a bucket row by its bucket (the caller reads one window). */
+function scoreIndex(rows: readonly ForecastScore[]): ScoreAt {
+  const map = new Map<string, ForecastScore>()
+  for (const r of rows) if (r.regime == null) map.set(`${r.method}|${r.metric}|${r.horizon ?? r.bucket}`, r)
+  return (method, metric, at) => map.get(`${method}|${metric}|${at}`)
+}
+
+type Quantiled = Pick<ForecastPoint, 'point' | 'quantiles'>
+const tauOf = (r: Quantiled, key: QuantileKey): number | null => {
+  const v = r.quantiles[key]
+  return typeof v === 'number' && Number.isFinite(v) ? v : null
+}
+/** The P50 of a row: tau 0.5, else its point. */
+const p50Of = (r: Quantiled): number | null => tauOf(r, '0.5') ?? (r.point != null && Number.isFinite(r.point) ? r.point : null)
+
+/** The run lines of the procurement assets with a listed future, in asset order (feed wheat reads milling wheat's run; malt has none). */
+function outlookRunLines(): ProcCommodityId[] {
+  const out: ProcCommodityId[] = []
+  for (const asset of PROC_ASSETS) {
+    const line = FORECAST_LINE_BY_ASSET[asset]
+    if (line == null) continue
+    const run = priceRunLine(line)
+    if (rootOf(run) != null && !out.includes(run)) out.push(run)
+  }
+  return out
+}
+
+/** One heatmap cell of the ensemble at h against a benchmark (header). */
+function skillCell(line: ProcCommodityId, h: number, grid: Pick<SkillGrid, 'benchmark' | 'metric'>, at: ScoreAt): SkillCell {
+  const ens = (metric: MetricId) => at('ensemble', metric, h)
+  const base = { line, target: 'price_usd' as const, h, dmP: ens(grid.benchmark === 'futures' ? 'dm_p_futures' : 'dm_p_naive')?.value ?? null }
+  if (grid.metric === 'rrmse') {
+    if (grid.benchmark === 'futures') {
+      const r = ens('rrmse_futures')
+      return { ...base, value: r?.value ?? null, ciLow: r?.ciLo ?? null, ciHigh: r?.ciHi ?? null, n: r?.n ?? 0 }
+    }
+    const s = ens('skill_naive')
+    return { ...base, value: s?.value == null ? null : 1 - s.value, ciLow: s?.ciHi == null ? null : 1 - s.ciHi, ciHigh: s?.ciLo == null ? null : 1 - s.ciLo, n: s?.n ?? 0 }
+  }
+  const mine = ens('crps')
+  const theirs = at(grid.benchmark, 'crps', h)
+  const value = mine?.value != null && theirs?.value != null && theirs.value > 0 ? 1 - mine.value / theirs.value : null
+  return { ...base, value, ciLow: null, ciHigh: null, n: Math.min(mine?.n ?? 0, theirs?.n ?? 0) }
+}
+
+/** The four skill grids of the ensemble over every line with a scored backtest (the heatmap rows are the assets); [] when no line has one. */
+function outlookSkill(runs: readonly { line: ProcCommodityId; run: ForecastRunRecord }[]): SkillGrid[] {
+  const lines = runs.flatMap(({ line, run }) => {
+    const rows = readScores(run.id, { window: 'expanding', regime: null, method: ['ensemble', 'futures', 'naive'], metric: SKILL_METRICS })
+    return rows.length > 0 ? [{ line, at: scoreIndex(rows) }] : []
+  })
+  if (lines.length === 0) return []
+  return SKILL_GRIDS.map((grid) => ({ ...grid, cells: lines.flatMap(({ line, at }) => OUTLOOK_HS.map((h) => skillCell(line, h, grid, at))) }))
+}
+
+/** One row per method of the run from the headline bucket's rows (header), lowest rRMSE vs futures first. */
+function outlookLeaderboard(at: ScoreAt, methods: readonly ForecastMethodId[]): LeaderboardRow[] {
+  const bucket = OUTLOOK_HEADLINE_BUCKET
+  const crpsFutures = at('futures', 'crps', bucket)?.value ?? null
+  const rows = methods.map((method): LeaderboardRow => {
+    const get = (metric: MetricId) => at(method, metric, bucket)
+    const rr = get('rrmse_futures')
+    const dm = get('dm_p_futures')
+    const crps = get('crps')?.value ?? null
+    const futures = method === 'futures'
+    return {
+      method,
+      family: methodFamily(method),
+      rrmseVsFutures: futures ? 1 : (rr?.value ?? null),
+      ci: futures || rr?.ciLo == null || rr.ciHi == null ? null : [rr.ciLo, rr.ciHi],
+      crpsSkill: crps != null && crpsFutures != null && crpsFutures > 0 ? 1 - crps / crpsFutures : null,
+      coverage80: get('cov80')?.value ?? null,
+      coverage90: get('cov90')?.value ?? null,
+      winkler90: get('winkler90')?.value ?? null,
+      hitRate: get('dir_acc')?.value ?? null,
+      ptP: get('pt_p')?.value ?? null,
+      dmP: futures ? null : (dm?.value ?? null),
+      n: dm?.n ?? rr?.n ?? 0,
+      cleanWindow: true,
+      licence: FORECAST_METHODS[method].licence,
+    }
+  })
+  const order = (m: ForecastMethodId): number => FORECAST_METHOD_IDS.indexOf(m)
+  return rows.sort((a, b) => (a.rrmseVsFutures ?? Infinity) - (b.rrmseVsFutures ?? Infinity) || order(a.method) - order(b.method))
+}
+
+/** The target values of a line from `from` (a month) through the last complete month at the as-of: y by 'YYYY-MM' (null for a gap). */
+function outlookTargets(line: ProcCommodityId, asOf: string, from: string): { y: Map<string, number | null>; lastMonth: string | null; dataThrough: string | null } {
+  const { root, asset } = targetRootOf(line)
+  const series = buildTargetSeries({ root, asset, bars: readRootContractBars(root, asOf, { from }), asOf })
+  return { y: new Map(series.months.map((t) => [t.month, t.y])), lastMonth: series.months.at(-1)?.month ?? null, dataThrough: series.dataThrough }
+}
+
+/**
+ * Why a line with a listed future has no backtest to show (header), from the uncut series: its gap
+ * months or fewer than 96 months with a value (`blocked`: no run can score while they hold), else not
+ * computed.
+ */
+function outlookNoRun(line: ProcCommodityId, asOf: string): { reason: string; blocked: boolean; lastMonth: string | null; dataThrough: string | null } {
+  const series = priceTargetSeries(line, { asOf })
+  const valued = series.months.filter((t) => t.y != null).length
+  const parts: string[] = []
+  if (valued < MIN_TRAIN_MONTHS) parts.push(`needs ${MIN_TRAIN_MONTHS} months of contract history; ${valued} available${series.gaps.length > 0 ? ` (${countOf(series.months.length, 'month')} in the series, ${series.gaps.length} of them gaps)` : ''}`)
+  if (series.gaps.length > 0) parts.push(`${countOf(series.gaps.length, 'gap month')} inside the ${series.root} series below ${MIN_TARGET_BARS} closes of the covering contract: ${series.gaps.join(', ')} — no run is possible until they are filled (the pipeline never interpolates)`)
+  return { reason: parts.length > 0 ? parts.join('; ') : notComputed(line), blocked: parts.length > 0, lastMonth: series.months.at(-1)?.month ?? null, dataThrough: series.dataThrough }
+}
+
+/**
+ * What a run's echoed hand-off manifest (facts §3) says: its last target month ('YYYY-MM'; null when
+ * it names none) and how many candidate origins it listed (null when it carries no list: unknown, not
+ * none — only an explicit empty list says the hand-off had no origin).
+ */
+function echoedManifest(run: ForecastRunRecord): { lastMonth: string | null; origins: number | null } {
+  const m = run.manifest as unknown as Record<string, unknown>
+  return {
+    lastMonth: typeof m.lastMonth === 'string' && /^\d{4}-\d{2}/.test(m.lastMonth) ? monthOf(m.lastMonth) : null,
+    origins: Array.isArray(m.origins) ? m.origins.length : null,
+  }
+}
+
+/** The note of a succeeded backtest that stored no score: its hand-off's last month and the warning that says why (backtest.py's no-origin sentence first, else the first warning). */
+function noScoresNote(run: ForecastRunRecord, lastMonth: string | null): string {
+  const warnings = run.summary?.warnings ?? []
+  const why = warnings.find((w) => w.startsWith(OUTLOOK_NO_ORIGIN_HEAD)) ?? warnings[0]
+  return `the latest backtest #${run.id}${lastMonth ? ` (series through ${lastMonth})` : ''} stored no scores${why ? `: ${quoted(why)}` : ''}`
+}
+
+/** A newer backtest attempt than the one shown that failed or is still running, as a sentence; null otherwise. */
+function attemptNote(line: ProcCommodityId, shown: ForecastRunRecord | null): string | null {
+  const attempt = latestRun('backtest', line, 'price_usd', { status: 'any' })
+  if (attempt == null || attempt.status === 'succeeded' || (shown != null && attempt.id < shown.id)) return null
+  return attempt.status === 'failed'
+    ? `the latest backtest attempt #${attempt.id} (${attempt.startedAt.slice(0, 10)}) failed: ${attempt.error == null ? 'no reason stored' : quoted(attempt.error)}`
+    : `backtest #${attempt.id} is running since ${attempt.startedAt}`
+}
+
+/**
+ * The promotion-gate sentences (header). Where no horizon promotes a model: the gate untested at every
+ * horizon, futures winning at every horizon (only when every horizon FAILED), or the failed and the
+ * untested horizons named — plus the headline bucket's pooled pass when it passed although no single
+ * horizon did. Otherwise: where a model is shown, and every horizon whose lowest-rRMSE method fails
+ * while a runner-up passed.
+ */
+function gateNotes(gates: readonly HorizonGate[], headline: BucketGate | null): string[] {
+  const shown = gates.filter((g) => g.promoted !== 'futures')
+  if (shown.length === 0) {
+    // A horizon that promotes no model is failed or untested ('passed' promotes its best method).
+    const failed = gates.filter((g) => g.status === 'failed').map((g) => g.horizon)
+    const untested = gates.filter((g) => g.status !== 'failed').map((g) => g.horizon)
+    const notes = [
+      failed.length === 0
+        ? OUTLOOK_UNTESTED
+        : untested.length === 0
+          ? OUTLOOK_FUTURES_WINS
+          : `No model passes the promotion gate at any horizon: futures wins at ${horizonSpans(failed)}; ${horizonSpans(untested)} ${untested.length === 1 ? 'is' : 'are'} untested (fewer than ${MIN_SCORED_ORIGINS} scored origins or no evidence) — the fan is the futures-implied benchmark with its own bands`,
+    ]
+    const pooled = headline?.status === 'passed' ? headline.best : null
+    if (pooled != null && headline != null)
+      notes.push(
+        `${pooled.method} passes the promotion gate over ${bucketLabel(headline.bucket)} pooled (rRMSE vs futures ${num(pooled.rrmse, 3)}, DM/HLN p ${pooled.dmP == null ? '—' : num(pooled.dmP, 3)}, n ${pooled.n}) but at no single horizon, so the fan shows the futures benchmark at every horizon`,
+      )
+    return notes
+  }
+  const notes = [`The fan shows a model where it passed the promotion gate — ${shown.map((g) => `${g.promoted} at h${g.horizon}`).join(', ')} — and the futures-implied benchmark at every other horizon`]
+  for (const g of shown) {
+    if (g.status !== 'passed' && g.best != null) notes.push(`h${g.horizon}: ${g.best.method} has the lowest rRMSE vs futures (${num(g.best.rrmse, 3)}) but ${g.best.status === 'failed' ? 'fails' : 'is untested at'} the gate (DM/HLN p ${g.best.dmP == null ? '—' : num(g.best.dmP, 3)}, n ${g.best.n}); ${g.promoted}, which passed, is shown`)
+  }
+  return notes
+}
+
+/** The USD/t fan at the live origin (header); null with the reason when the vintage holds none of the methods it shows. */
+function outlookUsdFan(a: {
+  line: ProcCommodityId
+  root: HedgeRoot
+  origin: string
+  live: readonly LiveForecast[]
+  promoted: Readonly<Record<number, ForecastMethodId>>
+  y: ReadonlyMap<string, number | null>
+  at: ScoreAt
+}): { fan: FanView | null; notes: string[] } {
+  const originMonth = monthOf(a.origin)
+  const dates = [...monthRange(addMonths(originMonth, 1 - OUTLOOK_HISTORY_MONTHS), OUTLOOK_HISTORY_MONTHS), ...OUTLOOK_HS.map((h) => addMonths(originMonth, h))]
+  const slot = new Map(dates.map((d, i) => [d, i]))
+  const blank = (): (number | null)[] => dates.map(() => null)
+  const forecast = { p10: blank(), p25: blank(), p50: blank(), p75: blank(), p90: blank() }
+  const shown: Partial<Record<number, ForecastMethodId>> = {}
+  const fellBack: string[] = []
+  const absent: number[] = []
+  for (const h of OUTLOOK_HS) {
+    const want = a.promoted[h] ?? 'futures'
+    const own = a.live.find((r) => r.method === want && r.horizon === h)
+    const row = own ?? (want === 'futures' ? undefined : a.live.find((r) => r.method === 'futures' && r.horizon === h))
+    const i = row == null ? undefined : slot.get(monthOf(row.targetMonth))
+    if (row == null || i == null) {
+      absent.push(h)
+      continue
+    }
+    if (own == null) fellBack.push(`h${h} (${want})`)
+    shown[h] = row.method
+    forecast.p10[i] = tauOf(row, '0.1')
+    forecast.p25[i] = tauOf(row, '0.25')
+    forecast.p50[i] = p50Of(row)
+    forecast.p75[i] = tauOf(row, '0.75')
+    forecast.p90[i] = tauOf(row, '0.9')
+  }
+  const notes: string[] = []
+  if (fellBack.length) notes.push(`no live vintage of the promoted method at ${fellBack.join(', ')} for origin ${originMonth}: the futures benchmark's live vintage is shown there`)
+  if (absent.length === OUTLOOK_HS.length) {
+    const methods = [...new Set(OUTLOOK_HS.map((h) => a.promoted[h] ?? 'futures'))]
+    return { fan: null, notes: [...notes, `the live vintage of origin ${originMonth} holds neither the methods the fan shows (${methods.join(', ')}) nor the futures benchmark: no fan`] }
+  }
+  if (absent.length) notes.push(`no live value at ${absent.map((h) => `h${h}`).join(', ')} for origin ${originMonth}`)
+  const strip = new Map(futuresStrip(a.line, [a.origin]).map((s) => [s.targetMonth, s.implied]))
+  const stripValues = dates.map((d, i) => (i < OUTLOOK_HISTORY_MONTHS ? null : (strip.get(d) ?? null)))
+  if (stripValues.every((v) => v == null)) notes.push(`futures strip: no ${a.root} close of the covering contracts on or before ${a.origin}`)
+  let hit = 0
+  let n = 0
+  for (const h of OUTLOOK_HS) {
+    const method = shown[h]
+    const r = method == null ? undefined : a.at(method, 'cov80', h)
+    if (r?.value == null || !(r.n > 0)) continue
+    hit += Math.round(r.value * r.n)
+    n += r.n
+  }
+  notes.push(OUTLOOK_USD_BUDGET_NOTE)
+  return {
+    fan: {
+      dates,
+      history: dates.map((d, i) => (i < OUTLOOK_HISTORY_MONTHS ? (a.y.get(d) ?? null) : null)),
+      forecast,
+      futuresStrip: stripValues.some((v) => v != null) ? stripValues : null,
+      budget: null,
+      unit: `USD/t (${a.root} contract covering the month)`,
+      realisedCoverage80: n > 0 ? { hit, n } : null,
+    },
+    notes,
+  }
+}
+
+/** The landed PHP/t fan (decision 3, header): the USD/t fan through the landed-cost formula at the budget origin and the budget rate; null with the reason. */
+function outlookLandedFan(line: ProcCommodityId, usd: FanView, asOf: string): { fan: FanView | null; notes: string[] } {
+  const spec = PROC_COMMODITIES[line]
+  const fail = (why: string): { fan: null; notes: string[] } => ({ fan: null, notes: [`landed PHP/t fan not built: ${why}`] })
+  const origin = BUDGET_ORIGINS[line]
+  if (origin == null) return fail(`${spec.label} has no budget origin`)
+  if (origin.toUpperCase() === 'PH') return fail(`the ${spec.short.toLowerCase()} budget origin is the domestic route (PH), which the contract price does not price${spec.hedgeNote ? ` — ${spec.hedgeNote}` : ''}`)
+  const basis = repo.currentPolicy().policy.defaultBasis[line]?.[origin]
+  if (basis == null) return fail(`no default FOB basis for ${line} from ${origin} in the policy (defaultBasis): the contract price alone is not a landed price`)
+  const inputs = new Map<string, LandedCostInput>()
+  const unpriced = new Map<string, string[]>()
+  for (const month of usd.dates) {
+    const r = resolveLandedInput({ commodity: line, origin, month, asOf, fxKind: 'budget', price: { basis: 'fob', value: 0, currency: 'USD' } })
+    if (r.input == null) return fail(`${origin} ${month}: missing ${r.missing.join(', ')}${r.notes.length ? ` — ${r.notes[0]}` : ''}`)
+    if (r.input.fx.kind !== 'budget') return fail(`no budget USD/PHP rate on or before ${asOf} (no forward strip in proc_fx_forwards; a spot stand-in is not the budget rate)`)
+    const probe = landedCost(r.input)
+    if (!complete(probe)) return fail(`${origin} ${month}: the price chain is incomplete (missing ${probe.missing.join(', ')})`)
+    for (const leg of probe.missing) unpriced.set(leg, [...(unpriced.get(leg) ?? []), month])
+    inputs.set(month, r.input)
+  }
+  const toLanded = (month: string, usdT: number | null): number | null => {
+    const input = inputs.get(month)
+    const fob = usdT == null ? null : usdT + basis.usdT
+    return input == null || fob == null || !(fob >= 0) ? null : landedCost({ ...input, price: { basis: 'fob', value: fob, currency: 'USD' } }).effectiveCostPhpT
+  }
+  const map = (values: readonly (number | null)[]): (number | null)[] => values.map((v, i) => toLanded(usd.dates[i], v))
+  const fx = inputs.get(usd.dates[0])!.fx
+  const ahead = usd.dates.slice(OUTLOOK_HISTORY_MONTHS)
+  const budgets = ahead.map((m) => repo.budgetFor(line, m, asOf)?.budgetPhpT ?? null).filter((v): v is number => v != null)
+  const notes = [
+    `landed PHP/t fan: the ${origin} route, FOB = the contract price + the policy basis ${num(basis.usdT)} USD/t (${basis.note}), the other legs as stored and FX at the budget rate ${num(fx.usdPhp, 4)} PHP/USD (12M forward-strip average${fx.asOf ? ` as of ${fx.asOf}` : ''}); every leg is Modeled and the FX uncertainty lives in cost-at-risk, not in this fan`,
+  ]
+  for (const [leg, months] of unpriced) notes.push(`landed PHP/t fan: priced without ${leg} in ${months.length === usd.dates.length ? 'every month' : months.join(', ')}`)
+  if (budgets.length === 0) notes.push(`landed PHP/t fan: no budget row for ${ahead[0]} … ${ahead[ahead.length - 1]} set on or before ${asOf} — POST /api/procurement/budgets/from-strip`)
+  else if (budgets.length < ahead.length) notes.push(`landed PHP/t budget: the mean of the ${budgets.length} of ${ahead.length} forecast months with a budget row`)
+  return {
+    fan: {
+      dates: usd.dates,
+      history: map(usd.history),
+      forecast: { p10: map(usd.forecast.p10), p25: map(usd.forecast.p25), p50: map(usd.forecast.p50), p75: map(usd.forecast.p75), p90: map(usd.forecast.p90) },
+      futuresStrip: usd.futuresStrip ? map(usd.futuresStrip) : null,
+      budget: meanOf(budgets),
+      unit: OUTLOOK_LANDED_UNIT,
+      realisedCoverage80: usd.realisedCoverage80,
+    },
+    notes,
+  }
+}
+
+/** Reliability at RELIABILITY_HORIZON for the method promoted there (header), over the scored targets only (the backtest's own observed target months). */
+function outlookReliability(a: { method: ForecastMethodId; at: ScoreAt; points: readonly ForecastPoint[]; y: ReadonlyMap<string, number | null>; through: string | null }): OutlookView['reliability'] {
+  const h = RELIABILITY_HORIZON
+  const rmse = a.at(a.method, 'rmse', h)?.value ?? null
+  const outcomes = a.points
+    .filter((p) => p.method === a.method && p.horizon === h && (a.through == null || monthOf(p.targetMonth) <= a.through))
+    .flatMap((p) => {
+      const month = monthOf(p.targetMonth)
+      const actual = a.y.get(month) ?? null
+      const lo = tauOf(p, '0.05')
+      const hi = tauOf(p, '0.95')
+      return actual == null || lo == null || hi == null ? [] : [{ month, actual, lo, hi }]
+    })
+  const band90 = meanOf(outcomes.map((o) => (o.hi - o.lo) / 2))
+  const decembers = outcomes.filter((o) => o.month.endsWith('-12'))
+  const years = decembers.length
+  const yearsAbove = years > 0 ? decembers.filter((o) => o.actual > o.hi).length : null
+  const yearsBelow = years > 0 ? decembers.filter((o) => o.actual < o.lo).length : null
+  const tail = years > 0 ? `; ${yearsAbove} of ${countOf(years, 'year')} ended above it and ${yearsBelow} below (December outcomes)` : ''
+  const sentence = rmse == null || band90 == null ? null : `At h = ${h} (${FORECAST_METHODS[a.method].label}) the 90 % band is ±$${num(band90, 1)}/t over the ${countOf(outcomes.length, 'scored target')} (RMSE $${num(rmse, 1)}/t)${tail}`
+  return { sentence, rmse, band90, h, yearsAbove, yearsBelow }
+}
+
+type VintageRow = Quantiled & { method: ForecastMethodId; origin: string; horizon: number; targetMonth: string }
+
+/** The hedgehog (decision 8, header): the last backtest vintages plus every live vintage, each the P50 path of the method the fan shows at each h. */
+function outlookHedgehog(a: { points: readonly VintageRow[]; live: readonly VintageRow[]; promoted: Readonly<Record<number, ForecastMethodId>>; y: ReadonlyMap<string, number | null> }): { hedgehog: OutlookView['hedgehog']; note: string | null } {
+  const byOrigin = (rows: readonly VintageRow[]): Map<string, VintageRow[]> => {
+    const out = new Map<string, VintageRow[]>()
+    for (const r of rows) out.set(r.origin, [...(out.get(r.origin) ?? []), r])
+    return out
+  }
+  const back = byOrigin(a.points)
+  const live = byOrigin(a.live)
+  const backOrigins = [...back.keys()].sort().slice(-OUTLOOK_HEDGEHOG_VINTAGES)
+  const liveOrigins = [...live.keys()].sort()
+  const chosen = new Map<string, VintageRow[]>([...backOrigins.map((o) => [o, back.get(o)!] as const), ...liveOrigins.map((o) => [o, live.get(o)!] as const)])
+  const origins = [...chosen.keys()].sort()
+  if (origins.length === 0) return { hedgehog: { dates: [], realised: [], vintages: [] }, note: null }
+  const first = addMonths(monthOf(origins[0]), 1)
+  const dates = monthRange(first, monthsAhead(first, addMonths(monthOf(origins[origins.length - 1]), HORIZONS)) + 1)
+  const slot = new Map(dates.map((d, i) => [d, i]))
+  const vintages = origins.map((origin) => {
+    const rows = chosen.get(origin)!
+    const values: (number | null)[] = dates.map(() => null)
+    for (const h of OUTLOOK_HS) {
+      const r = rows.find((x) => x.method === a.promoted[h] && x.horizon === h) ?? rows.find((x) => x.method === 'futures' && x.horizon === h)
+      const i = r == null ? undefined : slot.get(monthOf(r.targetMonth))
+      if (r != null && i != null) values[i] = p50Of(r)
+    }
+    return { origin: monthOf(origin), values }
+  })
+  const backShown = backOrigins.filter((o) => !live.has(o))
+  const span = (os: readonly string[]): string => (os.length ? `, origins ${monthOf(os[0])} → ${monthOf(os[os.length - 1])}` : '')
+  return {
+    hedgehog: { dates, realised: dates.map((d) => a.y.get(d) ?? null), vintages },
+    note: `hedgehog: ${countOf(backShown.length, 'backtest vintage')} (expanding window${span(backShown)}) and ${countOf(liveOrigins.length, 'live vintage')}${span(liveOrigins)}, each the P50 path of the method the fan shows at each horizon; a live vintage replaces the backtest one of its origin`,
+  }
+}
+
+/** The ENSO line (header): the season usable at the as-of in the cockpit's wording, with its ONI, the RONI of the same season when stored and the season; without an ENSO series, the data job that stores it. */
+function outlookEnso(asOf: string): string {
+  const state = ensoState(asOf)
+  if (state == null) return readSeries('ENSO_ONI').length === 0 ? ENSO_MISSING : `no ENSO season public on or before ${asOf}`
+  const roni = readSeries('ENSO_RONI').find((p) => p.date === state.season)?.value ?? null
+  const season = `${SEASON_OF_MONTH[Number(state.season.slice(5, 7))] ?? state.season.slice(0, 7)} ${state.season.slice(0, 4)}`
+  return `${ensoPhase(state.oni)} (ONI ${signed(state.oni)}${roni == null ? '' : `, RONI ${signed(roni)}`}, ${season})`
+}
+
+/**
+ * The tercile of the latest visible US stocks-to-use vintage among every visible vintage (header):
+ * visible = stamped at or before `cut`, the instant the release flags are read at; `when` words that
+ * instant without a wall clock. Null without a WASDE table or below three vintages.
+ */
+function outlookStocksToUse(asset: AssetId, cut: string, when: string): { tercile: OutlookView['regime']['stocksToUseTercile']; note: string | null } {
+  const table = WASDE_COMMODITY_BY_ASSET[asset]
+  if (table == null) return { tercile: null, note: null }
+  const key = wasdeSeriesKey(table.us, 'United States', STOCKS_TO_USE)
+  const rows = wasdeStocksToUseCovariate('wasde_stu_us', readReleases(key)).filter((r) => r.availableAt <= cut)
+  if (rows.length < 3) return { tercile: null, note: `stocks-to-use tercile: ${countOf(rows.length, 'visible vintage')} of ${key} ${when} (three are needed)` }
+  const latest = rows.reduce((a, b) => (b.availableAt > a.availableAt ? b : a))
+  const rank = (rows.filter((r) => r.value < latest.value).length + rows.filter((r) => r.value === latest.value).length / 2) / rows.length
+  const tercile = rank < 1 / 3 ? 'low' : rank > 2 / 3 ? 'high' : 'mid'
+  return { tercile, note: `stocks-to-use: US ${num(latest.value, 4)} in the vintage of ${latest.ds}, the ${tercile} tercile of ${rows.length} visible vintages` }
+}
+
+/** One release flag: the last release, the next one (a placeholder says tentative) and the blackout. */
+function releaseFlagOf(name: string, s: ReleaseState): string {
+  const last = s.last ? `${s.last.label} out ${s.last.releaseAt}${s.last.tentative ? ' (tentative)' : ''}` : 'no earlier release in the calendar'
+  return `${name}: ${last}; ${releaseLine(s)}${s.inBlackout ? ' — within 24 h (blackout)' : ''}`
+}
+
+/** The WASDE and COT states at `now` (the current instant, or the start of a pinned as-of day) for an asset with a WASDE table / a COT market. */
+function outlookFlags(asset: AssetId, now: Date | string): string[] {
+  const flags: string[] = []
+  if (WASDE_COMMODITY_BY_ASSET[asset] != null) flags.push(releaseFlagOf('WASDE', trackedReleaseState('wasde', now)))
+  if (UNIVERSE[asset].cot != null) flags.push(releaseFlagOf('COT', trackedReleaseState('cot', now)))
+  return flags
+}
+
+/** The ensemble's regime rows (MAE over every horizon by the ENSO phase at the origin, expanding window). */
+function outlookErrorByRegime(runId: number): OutlookView['regime']['errorByRegime'] {
+  const rows = readScores(runId, { method: 'ensemble', window: 'expanding', horizon: null, bucket: 'all', metric: 'mae' }).filter((r) => r.regime != null)
+  return REGIME_LABELS.flatMap(([id, regime]) => {
+    const r = rows.find((x) => x.regime === id)
+    return r ? [{ regime, mae: r.value, n: r.n }] : []
+  })
+}
+
+/**
+ * The runs a pinned as-of day does not pin (header): the backtest finished after it, the live vintage
+ * shown with its origin or any of its rows created after it (a forced re-run can add a method's rows
+ * later); null when none is.
+ */
+function unpinnedRunsNote(asOf: string, backtest: ForecastRunRecord, live: readonly LiveForecast[]): string | null {
+  const after: string[] = []
+  const finished = backtest.finishedAt?.slice(0, 10) ?? null
+  if (finished != null && finished > asOf) after.push(`backtest #${backtest.id} finished ${finished}`)
+  if (live.length > 0) {
+    const created = live.map((r) => r.createdAt.slice(0, 10)).sort()
+    const [first, last] = [created[0], created[created.length - 1]]
+    if (live[0].origin.slice(0, 10) > asOf || last > asOf) after.push(`live vintage of origin ${monthOf(live[0].origin)} created ${first}${last !== first ? ` … ${last}` : ''}`)
+  }
+  return after.length ? `${OUTLOOK_UNPINNED_HEAD} ${asOf}: ${after.join(', ')}` : null
+}
+
+/**
+ * GET /views/outlook?asset: the price fan of the asset's line, its backtest scorecard against the
+ * futures-implied benchmark and the regime read (see the Outlook section header). Throws for an
+ * asset without a procurement price line (the router validates the asset first).
+ */
+export function outlookView(asset: AssetId, opts: ViewOptions): OutlookView {
+  repo.ensureProcurement()
+  const asOf = dateOf(opts.asOf ?? today())
+  const asOfMonth = monthOf(asOf)
+  const line = FORECAST_LINE_BY_ASSET[asset]
+  if (line == null) throw new Error(`outlookView: ${asset} has no procurement price line (FORECAST_LINE_BY_ASSET)`)
+  const runLine = priceRunLine(line)
+  const root = rootOf(runLine)
+  const spec = PROC_COMMODITIES[line]
+  const backtests = outlookRunLines().flatMap((l) => {
+    const run = latestRun('backtest', l, 'price_usd')
+    return run ? [{ line: l, run }] : []
+  })
+  const skill = outlookSkill(backtests)
+  // The regime panel's release reads share ONE instant: the current one on the live path, the start of a pinned as-of day
+  // (calendar.ts reads a bare date so) — a release later that day is still the next one, its blackout shows, and its
+  // stocks-to-use vintage is not counted yet.
+  const releaseNow: Date | string = opts.asOf == null ? new Date() : asOf
+  const releaseCut = typeof releaseNow === 'string' ? `${releaseNow}T00:00:00Z` : `${releaseNow.toISOString().slice(0, 19)}Z`
+  const stu = outlookStocksToUse(asset, releaseCut, opts.asOf == null ? `on or before ${asOf}` : `at the start of ${asOf}`)
+  const regimeBase = { enso: outlookEnso(asOf), stocksToUseTercile: stu.tercile, flags: outlookFlags(asset, releaseNow) }
+  const notes: string[] = []
+  if (root != null && spec.priceBasis === 'regulated') notes.push(`${spec.short}: ${spec.hedgeNote ?? `${HEDGE_ROOT_SPECS[root].label} is a world reference only`}`)
+  const regimeNotes = stu.note ? [stu.note] : []
+  const empty = {
+    ...stamp(opts.persona),
+    asset,
+    line,
+    asOf,
+    ensembleVersion: null,
+    runId: null,
+    validation: 'untested' as const,
+    validationByBucket: untestedBuckets(),
+    fans: { usdT: null, landedPhpT: null },
+    skill,
+    leaderboard: [],
+    fva: [],
+    hedgehog: { dates: [], realised: [], vintages: [] },
+    reliability: nullReliability(),
+    regime: { ...regimeBase, errorByRegime: [] },
+    scoredOrigins: 0,
+    requiredOrigins: MIN_SCORED_ORIGINS,
+    trackRecordBuilding: true,
+  }
+
+  // Malt: no listed future, no run, no fan.
+  if (root == null) {
+    return {
+      ...empty,
+      origin: addMonths(asOfMonth, -1),
+      dataThrough: null,
+      emptyReason: OUTLOOK_MALT_REASON,
+      provenance: provenance(`proc_forecast_runs (no ${line} run: no listed future) · macro_series ENSO_ONI · proc_release_calendar`, asOf, { modeled: false, note: [...notes, ...regimeNotes].join(' · ') }),
+    }
+  }
+
+  const backtest = backtests.find((b) => b.line === runLine)?.run ?? null
+  const attempt = attemptNote(runLine, backtest)
+  if (attempt) notes.push(attempt)
+  const rows = backtest == null ? [] : readScores(backtest.id, { window: 'expanding', regime: null })
+  // The echoed hand-off manifest (facts §3): the last target month the backtest observed and its candidate origins.
+  const echoed = backtest == null ? null : echoedManifest(backtest)
+
+  // No backtest with scores: why, from the uncut target series — unless the run saw this very history and scored nothing
+  // yet (header: at exactly 96 months its one candidate origin is scored once the month after it is observed), which is
+  // track record building and is served below like any run.
+  if (backtest == null || rows.length === 0) {
+    const state = outlookNoRun(runLine, asOf)
+    const sawHistory = echoed != null && !state.blocked && echoed.origins !== 0 && echoed.lastMonth != null && (state.lastMonth == null || echoed.lastMonth >= state.lastMonth)
+    if (backtest != null) notes.push(noScoresNote(backtest, echoed?.lastMonth ?? null))
+    if (backtest == null || !sawHistory) {
+      if (backtest != null && !state.blocked)
+        notes.push(`backtest #${backtest.id} ran on an earlier history (${echoed?.lastMonth == null ? 'its manifest names no last target month' : `months through ${echoed.lastMonth}`}${echoed?.origins === 0 ? ', no candidate origin' : ''}); the series now runs through ${state.lastMonth ?? '—'}`)
+      return {
+        ...empty,
+        origin: state.lastMonth ?? addMonths(asOfMonth, -1),
+        dataThrough: state.dataThrough,
+        emptyReason: state.reason,
+        provenance: provenance(`proc_forecast_runs (no scored backtest of ${runLine}) · contract_bars ${root} · macro_series ENSO_ONI · proc_releases WASDE · proc_release_calendar`, state.dataThrough ?? asOf, { modeled: false, note: [...notes, ...regimeNotes].join(' · ') }),
+      }
+    }
+  }
+
+  const at = scoreIndex(rows)
+  const gates = gateByHorizon(backtest.id)
+  const promoted: Record<number, ForecastMethodId> = Object.fromEntries(gates.map((g) => [g.horizon, g.promoted]))
+  // validationByBucket's projection of the bucket gates, read once: the headline bucket's gate also words the pooled pass.
+  const bucketGates = gateByBucket(backtest.id)
+  const byBucket = Object.fromEntries(bucketGates.map((g) => [g.bucket, g.status])) as Record<HorizonBucket, ValidationStatus>
+  const shownMethods = [...new Set(OUTLOOK_HS.map((h) => promoted[h]))]
+  const relMethod = promoted[RELIABILITY_HORIZON]
+  const scoredOrigins = (at('ensemble', 'rmse', RELIABILITY_HORIZON) ?? at('futures', 'rmse', RELIABILITY_HORIZON))?.n ?? 0
+  const trackRecordBuilding = scoredOrigins < MIN_SCORED_ORIGINS
+  const headline = rows.filter((r) => r.horizon == null && r.bucket === OUTLOOK_HEADLINE_BUCKET && (LEADERBOARD_METRICS as string[]).includes(r.metric))
+  const leaderboard = outlookLeaderboard(at, FORECAST_METHOD_IDS.filter((m) => headline.some((r) => r.method === m)))
+  if (backtest.env.mode !== 'full') notes.unshift(OUTLOOK_LITE_NOTE)
+  notes.push(...gateNotes(gates, bucketGates.find((g) => g.bucket === OUTLOOK_HEADLINE_BUCKET) ?? null))
+
+  // Stored rows the fan, the hedgehog and the reliability read.
+  const points = readPoints(backtest.id, { method: [...new Set([...shownMethods, relMethod])], window: 'expanding' })
+  const liveOrigin = latestLiveOrigin(runLine, 'price_usd')
+  const live = liveOrigin == null ? [] : readLive({ commodity: runLine, target: 'price_usd', origin: liveOrigin })
+  const liveAll = readLive({ commodity: runLine, target: 'price_usd', method: [...new Set([...shownMethods, 'futures' as const])] })
+  const earliest = [
+    ...points.map((p) => monthOf(p.origin)),
+    ...liveAll.map((r) => monthOf(r.origin)),
+    ...(liveOrigin ? [addMonths(monthOf(liveOrigin), 1 - OUTLOOK_HISTORY_MONTHS)] : []),
+  ].reduce<string | null>((m, x) => (m == null || x < m ? x : m), null)
+  const target = outlookTargets(runLine, asOf, earliest ?? addMonths(asOfMonth, -OUTLOOK_HISTORY_MONTHS))
+  const through = echoed?.lastMonth ?? null
+  if (opts.asOf != null) {
+    const unpinned = unpinnedRunsNote(asOf, backtest, live)
+    if (unpinned) notes.push(unpinned)
+  }
+
+  // The fans. The forecast command names the run line: without line= it forecasts the default lines only.
+  let usdT: FanView | null = null
+  let landedPhpT: FanView | null = null
+  const liveRun = live.length > 0 ? getRun(live[0].runId) : null
+  if (liveOrigin == null) notes.push(`${OUTLOOK_NO_LIVE_NOTE} -- line=${runLine}`)
+  else {
+    const originMonth = monthOf(liveOrigin)
+    if (target.lastMonth != null && target.lastMonth > originMonth) notes.push(`the live vintage is from origin ${originMonth}; ${target.lastMonth} has ended since and has no live vintage yet — run npm run proc:forecast -- line=${runLine}`)
+    const usd = outlookUsdFan({ line: runLine, root, origin: liveOrigin, live, promoted, y: target.y, at })
+    usdT = usd.fan
+    notes.push(...usd.notes)
+    if (usdT != null) {
+      // A stored leg the pure formula refuses (a non-finite rate, a negative charge) costs the landed fan, never the view.
+      let landed: { fan: FanView | null; notes: string[] }
+      try {
+        landed = outlookLandedFan(line, usdT, asOf)
+      } catch (err) {
+        landed = { fan: null, notes: [`landed PHP/t fan not built: ${quoted(err instanceof Error ? err.message : String(err))}`] }
+      }
+      landedPhpT = landed.fan
+      notes.push(...landed.notes)
+    }
+  }
+
+  const hedgehog = outlookHedgehog({ points, live: liveAll, promoted, y: target.y })
+  if (hedgehog.note) notes.push(hedgehog.note)
+  const errorByRegime = outlookErrorByRegime(backtest.id)
+  if (errorByRegime.length) regimeNotes.push(OUTLOOK_REGIME_NOTE)
+  const firstOrigin = points.length ? monthOf(points.reduce((m, p) => (p.origin < m ? p.origin : m), points[0].origin)) : null
+  const lastOrigin = points.length ? monthOf(points.reduce((m, p) => (p.origin > m ? p.origin : m), points[0].origin)) : null
+  const dataThrough = liveRun?.dataThrough ?? backtest.dataThrough ?? target.dataThrough
+  const source = [
+    `proc_forecast_runs #${backtest.id} (backtest${firstOrigin ? ` ${firstOrigin} → ${lastOrigin}` : ''}, expanding window)`,
+    ...(liveOrigin ? [`live vintage ${monthOf(liveOrigin)}${liveRun ? ` (run #${liveRun.id})` : ''}`] : []),
+    'proc_forecast_scores',
+    'proc_forecast_points',
+    'proc_forecast_live',
+    `contract_bars ${root}`,
+    ...(landedPhpT ? ['proc_budgets', 'landedCost@v1'] : []),
+    'macro_series ENSO_ONI',
+    'proc_releases WASDE',
+    'proc_release_calendar',
+  ].join(' · ')
+  return {
+    ...empty,
+    origin: liveOrigin ? monthOf(liveOrigin) : (target.lastMonth ?? through ?? addMonths(asOfMonth, -1)),
+    dataThrough,
+    ensembleVersion: live.find((r) => r.method === 'ensemble')?.modelVersion ?? null,
+    runId: backtest.id,
+    validation: byBucket[OUTLOOK_HEADLINE_BUCKET],
+    validationByBucket: byBucket,
+    fans: { usdT, landedPhpT },
+    leaderboard,
+    fva: readFva(backtest.id),
+    hedgehog: hedgehog.hedgehog,
+    reliability: trackRecordBuilding || relMethod == null ? nullReliability() : outlookReliability({ method: relMethod, at, points, y: target.y, through }),
+    regime: { ...regimeBase, errorByRegime },
+    scoredOrigins,
+    trackRecordBuilding,
+    emptyReason: null,
+    provenance: provenance(source, dataThrough ?? asOf, { modeled: landedPhpT != null, note: [...new Set([...notes, ...regimeNotes])].join(' · ') }),
   }
 }

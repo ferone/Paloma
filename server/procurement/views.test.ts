@@ -12,20 +12,54 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import express from 'express'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
-import { useTestDb } from '../db/client.js'
+import { getDb, useTestDb } from '../db/client.js'
 import { setSetting } from '../db/repo.js'
+import { upsertContractBars, upsertMacro } from '../db/shared-repo.js'
 import { mountRoutes } from '../routes/index.js'
-import { HEDGE_ROOT_SPECS, PERSONAS, monthRange, type Derivation } from '../../shared/procurement.js'
-import type { ProcOverview, RequirementsView } from '../../shared/procurement-views.js'
+import { HEDGE_ROOT_SPECS, PERSONAS, addMonths, monthEnd, monthOf, monthRange, type Derivation, type ForecastMethodId, type MetricId, type ProcCommodityId } from '../../shared/procurement.js'
+import type { OutlookView, ProcOverview, RequirementsView } from '../../shared/procurement-views.js'
+import {
+  HORIZONS,
+  HORIZON_BUCKET_IDS,
+  horizonBucketOf,
+  type ForecastParams,
+  type ForecastPoint,
+  type ForecastScore,
+  type FvaStep,
+  type HorizonBucket,
+  type InputManifest,
+  type QuantileKey,
+} from '../../shared/procurement/forecast.js'
+import { landedCost } from '../../shared/procurement/landedCost.js'
+import type { ReleaseRow } from '../../shared/procurement/releases.js'
+import { UNIVERSE } from '../../shared/universe.js'
 import { exposureView } from './exposure.js'
 import { DATA_LAST_RUN_KEY } from './data/drivers.js'
-import { upsertSeries } from './data/repo.js'
+import { upsertReleases, upsertSeries } from './data/repo.js'
+import { completeRun, createRun, failRun, promotedByHorizon, storeResult, validationByBucket, validationByHorizon } from './forecast/repo.js'
+import { tradingCoverMonth } from './forecast/targets.js'
 import { PROCUREMENT_JOBS } from './jobs.js'
-import { budgetsFromStrip } from './landedCost.js'
+import { budgetsFromStrip, resolveLandedInput } from './landedCost.js'
+import { contractSymbol } from './prices.js'
 import { getContract, getHedge, listBudgets, listRequirements, upsertBudgets, upsertContract, upsertHedge } from './repo.js'
 import { applyOverride, revertOverride, writePlan } from './requirements.js'
 import { seedDemo } from './seed-demo.js'
-import { SCORECARD_NOTE, alertRoute, bookView, derivationView, ensoPhase, fxBudgetDerivation, lineStatus, overviewView, requirementsView, type BookViewResponse } from './views.js'
+import {
+  OUTLOOK_LITE_NOTE,
+  OUTLOOK_MALT_REASON,
+  OUTLOOK_NO_LIVE_NOTE,
+  SCORECARD_NOTE,
+  alertRoute,
+  bookView,
+  derivationView,
+  ensoPhase,
+  fxBudgetDerivation,
+  lineStatus,
+  outlookView,
+  overviewView,
+  requirementsView,
+  type BookViewResponse,
+} from './views.js'
 
 const AS_OF = '2026-11-08'
 const OPTS = { asOf: AS_OF, clock: `${AS_OF}T01:00:00Z` }
@@ -687,5 +721,742 @@ describe('seeded demo database: book mutations and a pinned as-of', () => {
     expect(bookView(desk('2026-10-31')).inventory).toEqual([])
     expect(bookView(desk()).inventory).toHaveLength(6)
     expect(overviewView(desk()).totals.cfar95Php).toBeGreaterThan(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// outlookView (Stage 8): hand-built ZC bars, backtest and live RESULTs stored through
+// forecast/repo.ts storeResult, budgets, ENSO, WASDE stocks-to-use — every state and the promoted
+// method per horizon, asserted by value (strip, history, quantiles, landed transform).
+// ---------------------------------------------------------------------------
+
+const O_AS_OF = '2026-11-11'
+const ZC_TF = UNIVERSE.corn.tonneFactor!
+const H12 = Array.from({ length: HORIZONS }, (_, i) => i + 1)
+const LIVE_ORIGIN = '2026-10-31'
+const LAST_OBSERVED = '2026-10'
+/** The 30 backtest origins, 2024-04-30 … 2026-09-30. */
+const BT_ORIGINS = monthRange('2024-04', 30).map(monthEnd)
+/** Every close of a month's covering contract (¢/bu): 400 + months since 2018-01; the month's target is that × the tonne factor. */
+const zcClose = (month: string): number => 400 + (Number(month.slice(0, 4)) - 2018) * 12 + Number(month.slice(5, 7)) - 1
+const yOf = (month: string): number => zcClose(month) * ZC_TF
+/** The forward contracts' closes on 2026-10-30, the strip at the 2026-10-31 origin (ZCZ26's own is October's 505). */
+const STRIP_CLOSES: Record<string, number> = { ZCH27: 460, ZCK27: 465, ZCN27: 470, ZCU27: 475, ZCZ27: 480 }
+/** The strip expected at h = 1..12 from that origin, by the covering contract of each target month (tradingCoverMonth). */
+const EXPECTED_STRIP = [505, 505, 460, 460, 460, 465, 465, 470, 470, 475, 475, 480].map((c) => c * ZC_TF)
+const PARAMS: ForecastParams = { horizons: 12, minTrainMonths: 96, fixedWindowMonths: 96, methods: ['naive', 'futures', 'ets', 'ensemble'], refitEvery: 12, bootstrapDraws: 1000, budgetSec: 1800, seed: 7, lite: true }
+const MANIFEST: InputManifest = { targetSource: 'contract_settles', firstOrigin: BT_ORIGINS[0], originCount: { 1: 30 }, series: [], releases: [], modeled: [], cleanWindowFrom: {} }
+const ENV = { interpreter: 'C:/Python313/python.exe', mode: 'lite' as const, versions: { statsmodels: '0.14.6', xgboost: '3.1.3' } }
+const OFFSET: Partial<Record<ForecastMethodId, number>> = { naive: 0, futures: 1, ets: -1, ensemble: 0.5 }
+const BENCH: Partial<Record<MetricId, ForecastMethodId>> = { rrmse_futures: 'futures', dm_p_futures: 'futures', skill_naive: 'naive', dm_p_naive: 'naive' }
+
+/** Seven quantiles around a value; tau 0.5 sits 0.5 above it, so a P50 read off the point would show. */
+const qs = (v: number): Partial<Record<QuantileKey, number>> => ({ '0.05': v - 10, '0.1': v - 8, '0.25': v - 4, '0.5': v + 0.5, '0.75': v + 4, '0.9': v + 8, '0.95': v + 10 })
+/**
+ * A backtest point's quantiles: qs(v) with the 5–95 % pair at ±(10 + h) for futures and ±(8 + h) for
+ * the other methods, 30 wider on a target month beyond the data — so the reliability band pins its
+ * method, its horizon and its population (futures at h6: 16 over the 25 scored targets, 21 over all 30
+ * points; ets 14, futures at h5 15, at h7 17).
+ */
+function btQs(method: ForecastMethodId, h: number, target: string, v: number): Partial<Record<QuantileKey, number>> {
+  const w = (method === 'futures' ? 10 : 8) + h + (target > LAST_OBSERVED ? 30 : 0)
+  return { ...qs(v), '0.05': v - w, '0.95': v + w }
+}
+const bar = (symbol: string, date: string, close: number) => ({ symbol, date, open: null, high: null, low: null, close, volume: null, openInterest: null, source: 'databento' })
+
+/** ZC: five closes (the 3rd … 7th) of each month's covering contract from `from` through 2026-10 (three in a `thin` month: a gap), one November bar completing October, and the strip closes on 2026-10-30. */
+function seedZc(from = '2018-01', thin: readonly string[] = []): void {
+  const rows = []
+  for (let m = from; m <= LAST_OBSERVED; m = addMonths(m, 1)) {
+    const symbol = contractSymbol('ZC', tradingCoverMonth('ZC', m))
+    for (const day of thin.includes(m) ? [3, 4, 5] : [3, 4, 5, 6, 7]) rows.push(bar(symbol, `${m}-0${day}`, zcClose(m)))
+  }
+  rows.push(bar('ZCZ26', '2026-11-02', 999))
+  for (const [symbol, close] of Object.entries(STRIP_CLOSES)) rows.push(bar(symbol, '2026-10-30', close))
+  upsertContractBars(rows)
+}
+
+/** SB the same way from 2018-12 (95 months through 2026-10: the sugar history of the demo database). */
+function seedSb(): void {
+  const rows = []
+  for (let m = '2018-12'; m <= LAST_OBSERVED; m = addMonths(m, 1)) {
+    const symbol = contractSymbol('SB', tradingCoverMonth('SB', m))
+    for (const day of [3, 4, 5, 6, 7]) rows.push(bar(symbol, `${m}-0${day}`, 20))
+  }
+  rows.push(bar(contractSymbol('SB', tradingCoverMonth('SB', '2026-11')), '2026-11-02', 20))
+  upsertContractBars(rows)
+}
+
+/** A backtest point: the observed target plus the method's offset (the last observed value beyond the data); futures at h6 misses December 2024 high and December 2025 low, outside its 5–95 % band. */
+function btValue(method: ForecastMethodId, origin: string, h: number): number {
+  const target = addMonths(origin, h)
+  const base = target <= LAST_OBSERVED ? yOf(target) : yOf(LAST_OBSERVED)
+  if (method === 'futures' && h === 6 && target === '2024-12') return base - 20
+  if (method === 'futures' && h === 6 && target === '2025-12') return base + 25
+  return base + (OFFSET[method] ?? 0)
+}
+const btPoints = (methods: readonly ForecastMethodId[] = PARAMS.methods): ForecastPoint[] =>
+  methods.flatMap((method) =>
+    BT_ORIGINS.flatMap((origin) =>
+      H12.map((h) => {
+        const v = btValue(method, origin, h)
+        return { method, origin, horizon: h, targetMonth: `${addMonths(origin, h)}-01`, point: v, quantiles: btQs(method, h, addMonths(origin, h), v), window: 'expanding' as const, clean: true }
+      }),
+    ),
+  )
+
+const sc = (method: ForecastMethodId, at: number | HorizonBucket, metric: MetricId, value: number | null, n: number, ci: [number, number] | null = null, regime: string | null = null): ForecastScore => ({
+  method,
+  window: 'expanding',
+  horizon: typeof at === 'number' ? at : null,
+  bucket: typeof at === 'number' ? horizonBucketOf(at)! : at,
+  metric,
+  value,
+  ciLo: ci?.[0] ?? null,
+  ciHi: ci?.[1] ?? null,
+  n,
+  benchmark: regime == null ? (BENCH[metric] ?? null) : null,
+  regime,
+})
+
+/**
+ * The score rows of the backtest. ets passes the gate at h1–3 (rRMSE 0.9, DM p 0.05, ≥ 28 origins) and
+ * fails beyond; the ensemble has the lowest rRMSE at h3 (0.85) but fails DM there (0.3) — the
+ * validation-vs-promotion disagreement; scored origins at h are 31 − h (25 at h6). `etsPasses: false`
+ * fails ets everywhere (futures wins), `n` sets every count (below 24: the gate is untested), and
+ * `etsHorizonDm` replaces ets's DM/HLN p on the h1–3 HORIZON rows only (the bucket rows keep 0.04).
+ */
+function btScores(o: { etsPasses?: boolean; n?: number; etsHorizonDm?: number } = {}): ForecastScore[] {
+  const etsPasses = o.etsPasses ?? true
+  const out: ForecastScore[] = []
+  for (const h of H12) {
+    const n = o.n ?? 31 - h
+    const etsGood = etsPasses && h <= 3
+    const [er, ed, eci]: [number, number, [number, number]] = h === 3 ? [0.85, 0.3, [0.8, 0.9]] : h <= 2 ? [0.95, 0.2, [0.9, 1]] : [1.05, 0.5, [1, 1.1]]
+    out.push(
+      ...[sc('futures', h, 'rrmse_futures', 1, n, [1, 1]), sc('futures', h, 'dm_p_futures', null, n), sc('futures', h, 'skill_naive', 0.05, n, [0.01, 0.09]), sc('futures', h, 'dm_p_naive', 0.2, n)],
+      ...[sc('futures', h, 'rmse', 8, n), sc('futures', h, 'cov80', 0.75, n), sc('futures', h, 'crps', 6, n)],
+      ...[sc('naive', h, 'rrmse_futures', 1.05, n, [1, 1.1]), sc('naive', h, 'dm_p_futures', 0.3, n), sc('naive', h, 'skill_naive', 0, n), sc('naive', h, 'rmse', 8.4, n), sc('naive', h, 'cov80', 0.7, n), sc('naive', h, 'crps', 7, n)],
+      ...[sc('ets', h, 'rrmse_futures', etsGood ? 0.9 : 1.1, n, etsGood ? [0.82, 0.98] : [1.02, 1.18]), sc('ets', h, 'dm_p_futures', etsGood ? (o.etsHorizonDm ?? 0.05) : 0.4, n), sc('ets', h, 'skill_naive', 0.1, n, [0.02, 0.18])],
+      ...[sc('ets', h, 'rmse', 7.5, n), sc('ets', h, 'cov80', 0.8, n), sc('ets', h, 'crps', 5.5, n)],
+      ...[sc('ensemble', h, 'rrmse_futures', er, n, eci), sc('ensemble', h, 'dm_p_futures', ed, n), sc('ensemble', h, 'skill_naive', 0.08, n, [0.01, 0.15]), sc('ensemble', h, 'dm_p_naive', 0.12, n)],
+      ...[sc('ensemble', h, 'rmse', 7.8, n), sc('ensemble', h, 'cov80', 0.78, n), sc('ensemble', h, 'crps', 5.8, n)],
+    )
+  }
+  const originsOf: Record<HorizonBucket, number> = { h1: 30, 'h1-3': 28, 'h4-6': 25, 'h7-12': 19, all: 19 }
+  for (const b of HORIZON_BUCKET_IDS) {
+    const nd = o.n ?? originsOf[b]
+    const np = o.n ?? 87
+    const early = b === 'h1' || b === 'h1-3'
+    const etsGood = etsPasses && early
+    const rows = (method: ForecastMethodId, rr: number, ci: [number, number], dm: number | null, crps: number, cov80: number, cov90: number, w90: number, hit: number, pt: number | null, mae: number): ForecastScore[] => [
+      sc(method, b, 'rrmse_futures', rr, np, ci),
+      sc(method, b, 'dm_p_futures', dm, nd),
+      sc(method, b, 'crps', crps, np),
+      sc(method, b, 'cov80', cov80, np),
+      sc(method, b, 'cov90', cov90, np),
+      sc(method, b, 'winkler90', w90, np),
+      sc(method, b, 'dir_acc', hit, np),
+      sc(method, b, 'pt_p', pt, np),
+      sc(method, b, 'mae', mae, np),
+    ]
+    out.push(
+      ...rows('futures', 1, [1, 1], null, 6, 0.75, 0.86, 44, 0.5, 0.5, 6),
+      ...rows('naive', 1.05, [1, 1.1], 0.3, 7, 0.7, 0.82, 49, 0.5, null, 6.5),
+      ...rows('ets', etsGood ? 0.9 : 1.1, etsGood ? [0.84, 0.97] : [1.02, 1.18], etsGood ? 0.04 : 0.4, 5.4, 0.8, 0.9, 40, 0.56, 0.08, 5.8),
+      ...rows('ensemble', early ? 0.92 : 1.04, early ? [0.88, 0.97] : [1, 1.08], early ? 0.25 : 0.5, 5.7, 0.78, 0.88, 41, 0.58, 0.03, 6),
+    )
+  }
+  out.push(sc('ensemble', 'all', 'mae', 9.1, 120, null, 'el_nino'), sc('ensemble', 'all', 'mae', 7.2, 90, null, 'la_nina'), sc('ensemble', 'all', 'mae', 6.5, 60, null, 'neutral'))
+  return out
+}
+
+const FVA: FvaStep[] = [
+  { bucket: 'h1-3', step: 'naive', metric: 'mae', value: 9, deltaVsPrev: null, n: 87 },
+  { bucket: 'h1-3', step: 'futures', metric: 'mae', value: 8, deltaVsPrev: -1, n: 87 },
+  { bucket: 'h1-3', step: 'stat', metric: 'mae', value: 7.5, deltaVsPrev: -0.5, n: 87 },
+  { bucket: 'h1-3', step: 'ml', metric: 'mae', value: 7.75, deltaVsPrev: 0.25, n: 87 },
+  { bucket: 'h1-3', step: 'ensemble', metric: 'mae', value: 7.5, deltaVsPrev: -0.25, n: 87 },
+]
+
+/** A RESULT JSON as ml/procurement/run.py writes it (facts §4), for a line's price_usd (corn unless given). */
+function resultJson(kind: 'backtest' | 'forecast', over: Record<string, unknown> = {}, line: ProcCommodityId = 'corn'): Record<string, unknown> {
+  return {
+    kind,
+    commodity: line,
+    target: 'price_usd',
+    params: PARAMS,
+    env: ENV,
+    dataThrough: '2026-10-30',
+    manifest: { ...MANIFEST, commodity: line, target: 'price_usd', unit: 'USD/t', lastMonth: `${LAST_OBSERVED}-01`, gaps: [], notes: [] },
+    points: [],
+    scores: [],
+    tests: [],
+    fva: [],
+    runtimeSec: 1,
+    warnings: [],
+    ...over,
+  }
+}
+
+/** Store a backtest RESULT under a new run (storeResult, the orchestration's one path); returns the run id. */
+function storeBacktest(o: { line?: ProcCommodityId; scores?: ForecastScore[] } = {}): number {
+  const line = o.line ?? 'corn'
+  const id = createRun({ kind: 'backtest', commodity: line, target: 'price_usd', params: PARAMS, manifest: MANIFEST, env: ENV, startedAt: '2026-11-10T09:00:00Z' })
+  storeResult(id, resultJson('backtest', { points: btPoints(), scores: o.scores ?? btScores(), fva: FVA }, line), { resultPath: `data/procurement/test/${line}/backtest_price_usd.json`, summary: null, finishedAt: '2026-11-10T09:05:00Z' })
+  return id
+}
+
+/** backtest.py's warning when the series reaches 96 months and its one candidate origin cannot be scored yet (ml/procurement/backtest.py). */
+const NO_ORIGIN_W = 'no backtest origin yet: the series has 96 months, and the first candidate origin is scored at h = 1 once the month after it is observed'
+
+/**
+ * A SUCCEEDED corn backtest that stored no row — the RESULT backtest.py answers on exactly 96 months —
+ * with `manifest` over the echoed hand-off manifest and the summary the orchestration writes; returns the run id.
+ */
+function storeEmptyBacktest(manifest: Record<string, unknown>, warnings: string[]): number {
+  const id = createRun({ kind: 'backtest', commodity: 'corn', target: 'price_usd', params: PARAMS, manifest: MANIFEST, env: ENV, startedAt: '2026-11-10T09:00:00Z' })
+  const json = resultJson('backtest', { warnings })
+  storeResult(id, { ...json, manifest: { ...(json.manifest as Record<string, unknown>), ...manifest } }, {
+    resultPath: 'data/procurement/test/corn/backtest_price_usd.json',
+    summary: { methods: PARAMS.methods, origins: 0, warnings, bestByBucket: {} },
+    finishedAt: '2026-11-10T09:01:00Z',
+  })
+  return id
+}
+
+/** A live vintage's value: the origin month's target + 3·h + twice the method's offset. */
+const liveValue = (method: ForecastMethodId, origin: string, h: number): number => yOf(origin.slice(0, 7)) + 3 * h + 2 * (OFFSET[method] ?? 0)
+
+/** Store a forecast RESULT (the live vintages of one origin) under a new 'live' run of a line (corn unless given); returns the run id. */
+function storeLive(origin: string, methods: readonly ForecastMethodId[], at: string, line: ProcCommodityId = 'corn'): number {
+  const id = createRun({ kind: 'live', commodity: line, target: 'price_usd', params: PARAMS, manifest: MANIFEST, env: ENV, startedAt: at })
+  const points = methods.flatMap((method) =>
+    H12.map((h) => {
+      const v = liveValue(method, origin, h)
+      return { method, origin, horizon: h, targetMonth: `${addMonths(origin, h)}-01`, point: v, quantiles: qs(v), window: 'live' as const, clean: true }
+    }),
+  )
+  storeResult(id, resultJson('forecast', { points, dataThrough: origin === LIVE_ORIGIN ? '2026-10-30' : `${origin.slice(0, 7)}-07` }, line), {
+    resultPath: `data/procurement/test/${line}/forecast_price_usd.json`,
+    summary: null,
+    live: { modelVersion: (m) => `${m}@lite#p7`, inputHash: `sha256:inputs-${origin}`, createdAt: at },
+    finishedAt: at,
+  })
+  return id
+}
+
+const wasdeStu = (vintage: string, pubTimestamp: string, effectiveDate: string, value: number): ReleaseRow => ({
+  source: 'wasde',
+  report: 'WASDE',
+  seriesKey: 'WASDE:Corn:United States:StocksToUse',
+  effectiveDate,
+  pubTimestamp,
+  vintage,
+  value,
+  unit: 'ratio',
+  meta: {},
+})
+
+/** ENSO (ASO 2026 usable from 2026-11-10, JAS before), a RONI for ASO, and corn stocks-to-use: five visible new-crop vintages rising to 0.18 and a later one at 0.05 that is not visible on 2026-11-11. */
+function seedRegime(): void {
+  upsertSeries('ENSO_ONI', [{ date: '2026-08-01', value: 2.3 }, { date: '2026-09-01', value: 2.5 }], 'noaa')
+  upsertSeries('ENSO_RONI', [{ date: '2026-09-01', value: 1.97 }], 'noaa')
+  const vintages: [string, string, number][] = [
+    ['670', '2026-04-09T16:00:00Z', 0.1],
+    ['671', '2026-05-12T16:00:00Z', 0.12],
+    ['672', '2026-06-11T16:00:00Z', 0.14],
+    ['673', '2026-07-11T16:00:00Z', 0.16],
+    ['674', '2026-08-12T16:00:00Z', 0.18],
+    ['678', '2026-12-10T17:00:00Z', 0.05],
+  ]
+  upsertReleases(vintages.flatMap(([v, at, value]) => [wasdeStu(v, at, '2025-09-01', 0.3), wasdeStu(v, at, '2026-09-01', value)]))
+}
+
+/** PHP/t budget rows of corn for the 12 forecast months (21,000 + 10·i), set before the as-of. */
+function seedBudgets(): number[] {
+  const months = monthRange('2026-11', 12)
+  const php = months.map((_, i) => 21_000 + 10 * i)
+  upsertBudgets(months.map((month, i) => ({ id: `B-T-corn-${month}`, fiscalYear: Number(month.slice(0, 4)), version: 1, commodity: 'corn', month, budgetUsdT: 330, budgetPhpT: php[i], fxAssumption: 63.65, components: null, setAt: '2026-11-01T00:00:00Z', setBy: 'system', tag: 'live' })))
+  return php
+}
+
+/** The landed value the view must serve: FOB = the contract price + the policy's US basis (50), the US route's legs for the month, the budget rate. */
+function landedOf(month: string, usdT: number, asOf = O_AS_OF): number {
+  const r = resolveLandedInput({ commodity: 'corn', origin: 'US', month, asOf, fxKind: 'budget', price: { basis: 'fob', value: usdT + 50, currency: 'USD' } })
+  expect(r.input?.fx.kind).toBe('budget')
+  return landedCost(r.input!).effectiveCostPhpT
+}
+
+const deskO = (asOf = O_AS_OF) => ({ asOf, persona: 'desk' as const })
+const slotOf = (fan: { dates: string[] }, month: string): number => fan.dates.indexOf(month)
+const notesOf = (v: OutlookView): string[] => v.provenance.note!.split(' · ')
+/** The gate sentences of a fan that shows the futures benchmark at every horizon. */
+const FUTURES_WINS = 'No model beats the futures strip at any horizon (promotion gate: rRMSE vs futures < 1, DM/HLN p < 0.10, at least 24 scored origins): the fan is the futures-implied benchmark with its own bands'
+const GATE_UNTESTED = 'The promotion gate is untested at every horizon (fewer than 24 scored origins or no evidence): the fan is the futures-implied benchmark with its own bands'
+const FAILED_THEN_UNTESTED = 'No model passes the promotion gate at any horizon: futures wins at h1–h7; h8–h12 are untested (fewer than 24 scored origins or no evidence) — the fan is the futures-implied benchmark with its own bands'
+
+describe('outlookView (Stage 8)', () => {
+  beforeEach(() => {
+    useTestDb()
+    delete process.env.MODULES
+  })
+
+  it('a stored backtest and live vintage: the promoted method per horizon (ets at h1–3, the futures benchmark elsewhere), the fan, the strip and the landed transform by value', () => {
+    seedZc()
+    seedRegime()
+    const budgets = seedBudgets()
+    const runId = storeBacktest()
+    storeLive('2026-09-30', ['futures', 'ets'], '2026-10-05T08:00:00Z')
+    const liveRun = storeLive(LIVE_ORIGIN, ['naive', 'futures', 'ets', 'ensemble'], '2026-11-05T08:00:00Z')
+    const v: OutlookView = outlookView('corn', deskO())
+
+    // The gate the fan follows, from the stored rows: ets passes at h1–3, nothing beats futures beyond.
+    const promoted = promotedByHorizon(runId)
+    expect(H12.map((h) => promoted[h])).toEqual(['ets', 'ets', 'ets', ...Array<string>(9).fill('futures')])
+    expect(validationByHorizon(runId)[3]).toBe('failed') // the ensemble's lower rRMSE fails DM at h3; ets, which passed, is shown
+    expect(v).toMatchObject({ persona: 'desk', authenticated: false, asset: 'corn', line: 'corn', asOf: O_AS_OF, origin: '2026-10', dataThrough: '2026-10-30', runId, ensembleVersion: 'ensemble@lite#p7', emptyReason: null })
+    expect(v.validation).toBe('passed')
+    // h7-12 and all: only 19 origins are scored at every horizon of the bucket (the DM row's n), below 24 — untested, not failed
+    expect(v.validationByBucket).toEqual({ h1: 'passed', 'h1-3': 'passed', 'h4-6': 'failed', 'h7-12': 'untested', all: 'untested' })
+    expect(v.validationByBucket).toEqual(validationByBucket(runId))
+
+    // The USD/t fan: six observed months to the origin, then the 12 target months; values placed by target month.
+    const usd = v.fans.usdT!
+    expect(usd.dates).toEqual([...monthRange('2026-05', 6), ...monthRange('2026-11', 12)])
+    expect(usd.unit).toBe('USD/t (ZC contract covering the month)')
+    usd.history.slice(0, 6).forEach((x, i) => expect(x).toBeCloseTo(yOf(usd.dates[i]), 9))
+    expect(usd.history.slice(6)).toEqual(Array(12).fill(null))
+    for (const h of H12) {
+      const method: ForecastMethodId = h <= 3 ? 'ets' : 'futures'
+      const p = liveValue(method, LIVE_ORIGIN, h)
+      const i = slotOf(usd, addMonths(LAST_OBSERVED, h))
+      expect(usd.forecast.p50[i], `p50 h${h}`).toBeCloseTo(p + 0.5, 9) // tau 0.5, not the point
+      expect(usd.forecast.p10[i]).toBeCloseTo(p - 8, 9)
+      expect(usd.forecast.p25[i]).toBeCloseTo(p - 4, 9)
+      expect(usd.forecast.p75[i]).toBeCloseTo(p + 4, 9)
+      expect(usd.forecast.p90[i]).toBeCloseTo(p + 8, 9)
+      expect(usd.futuresStrip![i], `strip h${h}`).toBeCloseTo(EXPECTED_STRIP[h - 1], 9)
+    }
+    expect(usd.forecast.p50.slice(0, 6)).toEqual(Array(6).fill(null))
+    expect(usd.futuresStrip!.slice(0, 6)).toEqual(Array(6).fill(null))
+    expect(usd.budget).toBeNull() // the budget rows store a landed DDP-mill USD/t, never the contract price
+    let hit = 0
+    let n = 0
+    for (const h of H12) {
+      const [cov, count] = h <= 3 ? [0.8, 31 - h] : [0.75, 31 - h]
+      hit += Math.round(cov * count)
+      n += count
+    }
+    expect(usd.realisedCoverage80).toEqual({ hit, n })
+    expect(usd.realisedCoverage80).toEqual({ hit: 225, n: 294 })
+
+    // The landed fan: every value through the landed-cost formula at the US budget origin and the budget rate.
+    const landed = v.fans.landedPhpT!
+    expect(landed.unit).toBe('PHP/t landed (budget origin, legs as stored, FX at the budget rate) — Modeled')
+    expect(landed.dates).toEqual(usd.dates)
+    for (const [i, month] of usd.dates.entries()) {
+      for (const k of ['p10', 'p50', 'p90'] as const) {
+        const x = usd.forecast[k][i]
+        if (x == null) expect(landed.forecast[k][i]).toBeNull()
+        else expect(landed.forecast[k][i]!).toBeCloseTo(landedOf(month, x), 6)
+      }
+      if (usd.history[i] != null) expect(landed.history[i]!).toBeCloseTo(landedOf(month, usd.history[i]!), 6)
+      if (usd.futuresStrip![i] != null) expect(landed.futuresStrip![i]!).toBeCloseTo(landedOf(month, usd.futuresStrip![i]!), 6)
+    }
+    const i6 = slotOf(usd, '2027-04')
+    expect(landed.forecast.p10[i6]!).toBeLessThan(landed.forecast.p50[i6]!)
+    expect(landed.forecast.p50[i6]!).toBeLessThan(landed.forecast.p90[i6]!)
+    expect(landed.budget).toBeCloseTo(budgets.reduce((s, x) => s + x, 0) / 12, 9)
+    expect(landed.realisedCoverage80).toEqual(usd.realisedCoverage80)
+    expect(v.provenance.modeled).toBe(true)
+
+    // Leaderboard (h1–3 rows): lowest rRMSE first; futures 1 by definition; n = the DM row's origins.
+    expect(v.leaderboard.map((r) => r.method)).toEqual(['ets', 'ensemble', 'futures', 'naive'])
+    expect(v.leaderboard[0]).toMatchObject({ method: 'ets', family: 'stat', rrmseVsFutures: 0.9, ci: [0.84, 0.97], coverage80: 0.8, coverage90: 0.9, winkler90: 40, hitRate: 0.56, ptP: 0.08, dmP: 0.04, n: 28, cleanWindow: true })
+    expect(v.leaderboard[0].crpsSkill).toBeCloseTo(0.1, 12)
+    expect(v.leaderboard[0].licence).toMatch(/statsmodels/)
+    expect(v.leaderboard[2]).toMatchObject({ method: 'futures', family: 'futures', rrmseVsFutures: 1, ci: null, crpsSkill: 0, dmP: null, n: 28, licence: 'n/a' })
+    expect(v.leaderboard[3]).toMatchObject({ method: 'naive', family: 'naive', rrmseVsFutures: 1.05 })
+    expect(v.leaderboard[3].crpsSkill).toBeCloseTo(1 - 7 / 6, 12)
+
+    // Skill grids: four, the ensemble per horizon of the one line with a run.
+    expect(v.skill.map((g) => `${g.benchmark}/${g.metric}`)).toEqual(['futures/rrmse', 'futures/crps_skill', 'naive/rrmse', 'naive/crps_skill'])
+    expect(v.skill.every((g) => g.cells.length === 12 && g.cells.every((c) => c.line === 'corn' && c.target === 'price_usd'))).toBe(true)
+    expect(v.skill[0].cells[2]).toEqual({ line: 'corn', target: 'price_usd', h: 3, value: 0.85, ciLow: 0.8, ciHigh: 0.9, dmP: 0.3, n: 28 })
+    const naiveH1 = v.skill[2].cells[0]
+    expect(naiveH1).toMatchObject({ h: 1, dmP: 0.12, n: 30 })
+    expect(naiveH1.value).toBeCloseTo(0.92, 12) // 1 − skill_naive
+    expect(naiveH1.ciLow).toBeCloseTo(0.85, 12) // 1 − the upper end
+    expect(naiveH1.ciHigh).toBeCloseTo(0.99, 12)
+    expect(v.skill[1].cells[4]).toMatchObject({ h: 5, ciLow: null, ciHigh: null, dmP: 0.5, n: 26 })
+    expect(v.skill[1].cells[4].value).toBeCloseTo(1 - 5.8 / 6, 12)
+    expect(v.skill[3].cells[11].value).toBeCloseTo(1 - 5.8 / 7, 12)
+
+    expect(v.fva).toEqual(FVA)
+
+    // Hedgehog: 29 backtest vintages + 2 live (the live 2026-09 replaces the backtest one), P50 of the method shown at each h.
+    expect(v.hedgehog.vintages.map((x) => x.origin)).toEqual([...monthRange('2024-04', 29), '2026-09', '2026-10'])
+    expect(v.hedgehog.dates).toEqual(monthRange('2024-05', 42))
+    const hh = (origin: string, month: string) => v.hedgehog.vintages.find((x) => x.origin === origin)!.values[v.hedgehog.dates.indexOf(month)]
+    expect(hh('2026-09', '2026-10')).toBeCloseTo(liveValue('ets', '2026-09-30', 1) + 0.5, 9) // live, not the backtest point
+    expect(hh('2026-09', '2027-01')).toBeCloseTo(liveValue('futures', '2026-09-30', 4) + 0.5, 9)
+    expect(hh('2026-08', '2026-09')).toBeCloseTo(btValue('ets', '2026-08-31', 1) + 0.5, 9)
+    expect(hh('2026-08', '2027-08')).toBeCloseTo(btValue('futures', '2026-08-31', 12) + 0.5, 9)
+    expect(hh('2026-08', '2026-08')).toBeNull()
+    expect(v.hedgehog.realised[v.hedgehog.dates.indexOf('2026-10')]).toBeCloseTo(yOf('2026-10'), 9)
+    expect(v.hedgehog.realised[v.hedgehog.dates.indexOf('2026-11')]).toBeNull()
+
+    // Reliability at h6 for the method shown there (futures): the stored rmse, the band half-width and the December misses.
+    expect(v.reliability).toMatchObject({ sentence: 'At h = 6 (Futures-implied strip) the 90 % band is ±$16/t over the 25 scored targets (RMSE $8/t); 1 of 2 years ended above it and 1 below (December outcomes)', rmse: 8, h: 6, yearsAbove: 1, yearsBelow: 1 })
+    // band90 = the mean (q0.95 − q0.05) / 2 of the futures h6 points whose target month is observed — not of every h6 point
+    const halfWidths = (scoredOnly: boolean): number[] =>
+      btPoints(['futures'])
+        .filter((p) => p.horizon === 6 && (!scoredOnly || monthOf(p.targetMonth) <= LAST_OBSERVED))
+        .map((p) => (p.quantiles['0.95']! - p.quantiles['0.05']!) / 2)
+    const mean = (xs: readonly number[]): number => xs.reduce((s, x) => s + x, 0) / xs.length
+    expect(halfWidths(true)).toHaveLength(25)
+    expect(mean(halfWidths(false))).toBeCloseTo(21, 9) // the five unscored targets are wider: averaging every point would read 21
+    expect(v.reliability.band90).toBeCloseTo(mean(halfWidths(true)), 9)
+    expect(v.reliability.band90).toBeCloseTo(16, 9) // futures (10 + h), at h = 6, over the scored targets
+    expect(v).toMatchObject({ scoredOrigins: 25, requiredOrigins: 24, trackRecordBuilding: false })
+
+    // Regime: the ENSO season usable on the as-of, the stocks-to-use tercile, the release states, the ensemble's error by phase.
+    expect(v.regime.enso).toBe('El Niño · very strong (ONI +2.5, RONI +1.97, ASO 2026)')
+    expect(v.regime.stocksToUseTercile).toBe('high') // 0.18 tops the five visible new-crop vintages; the later 0.05 is not visible
+    expect(v.regime.flags).toEqual(['WASDE: WASDE-677 out 2026-11-10T17:00:00Z; next WASDE-678 2026-12-10T17:00:00Z', 'COT: no earlier release in the calendar; next COT (positions as of 10-Nov-2026) 2026-11-16T20:30:00Z'])
+    expect(v.regime.errorByRegime).toEqual([
+      { regime: 'El Niño', mae: 9.1, n: 120 },
+      { regime: 'La Niña', mae: 7.2, n: 90 },
+      { regime: 'Neutral', mae: 6.5, n: 60 },
+    ])
+
+    // Provenance: the runs, the lite-mode sentence first, the gate wording, the landed legs and the hedgehog's two kinds of vintage.
+    expect(v.provenance.source).toMatch(new RegExp(`^proc_forecast_runs #${runId} \\(backtest 2024-04 → 2026-09, expanding window\\) · live vintage 2026-10 \\(run #${liveRun}\\)`))
+    expect(v.provenance.asOf).toBe('2026-10-30')
+    const notes = v.provenance.note!.split(' · ')
+    expect(notes[0]).toBe(OUTLOOK_LITE_NOTE)
+    expect(notes).toContain('The fan shows a model where it passed the promotion gate — ets at h1, ets at h2, ets at h3 — and the futures-implied benchmark at every other horizon')
+    expect(notes).toContain('h3: ensemble has the lowest rRMSE vs futures (0.85) but fails the gate (DM/HLN p 0.3, n 28); ets, which passed, is shown')
+    expect(notes.some((s) => /^USD\/t fan: no budget line — the budget rows store a landed DDP-mill USD\/t/.test(s))).toBe(true)
+    expect(notes.some((s) => /^landed PHP\/t fan: the US route, FOB = the contract price \+ the policy basis 50 USD\/t .*FX at the budget rate 63\.6507 PHP\/USD \(12M forward-strip average as of 2026-11-06\)/.test(s))).toBe(true)
+    expect(notes).toContain('hedgehog: 29 backtest vintages (expanding window, origins 2024-04 → 2026-08) and 2 live vintages, origins 2026-09 → 2026-10, each the P50 path of the method the fan shows at each horizon; a live vintage replaces the backtest one of its origin')
+    expect(notes).toContain('stocks-to-use: US 0.18 in the vintage of 2026-08-12, the high tercile of 5 visible vintages')
+    expect(notes.some((s) => s.startsWith(OUTLOOK_NO_LIVE_NOTE))).toBe(false)
+    // the runs read are not newer than the as-of day (backtest finished 2026-11-10, live vintage created 2026-11-05): nothing to disclose
+    expect(notes.some((s) => s.startsWith('the forecast runs are the latest stored'))).toBe(false)
+  })
+
+  it('no live vintage yet: both fans null with the reason in the note, the scorecard, hedgehog and reliability still served', () => {
+    seedZc()
+    const runId = storeBacktest()
+    const v = outlookView('corn', deskO())
+    expect(v.fans).toEqual({ usdT: null, landedPhpT: null })
+    expect(v.emptyReason).toBeNull() // the scorecard stays on the page
+    // the command names the run line: npm run proc:forecast alone forecasts the default lines only
+    expect(notesOf(v)).toContain(`${OUTLOOK_NO_LIVE_NOTE} -- line=corn`)
+    expect(v.provenance.modeled).toBe(false)
+    expect(v).toMatchObject({ runId, origin: '2026-10', dataThrough: '2026-10-30', ensembleVersion: null, validation: 'passed', scoredOrigins: 25, trackRecordBuilding: false })
+    expect(v.leaderboard).toHaveLength(4)
+    expect(v.hedgehog.vintages).toHaveLength(30)
+    expect(v.reliability.rmse).toBe(8)
+    // no ENSO stored, no stocks-to-use vintage: said, never guessed — with the data job that stores ENSO, not a build stage
+    expect(v.regime.enso).toBe(`no ENSO series stored — ${DRIVER_FIX}`)
+    expect(v.regime.enso).not.toMatch(/Stage/)
+    expect(v.regime.stocksToUseTercile).toBeNull()
+    expect(v.provenance.note).toMatch(/stocks-to-use tercile: 0 visible vintages of WASDE:Corn:United States:StocksToUse at the start of 2026-11-11 \(three are needed\)/)
+  })
+
+  it('a promoted method without a live vintage falls back to the futures vintage at those horizons, said in the note', () => {
+    seedZc()
+    storeBacktest()
+    storeLive(LIVE_ORIGIN, ['naive', 'futures', 'ensemble'], '2026-11-05T08:00:00Z')
+    const v = outlookView('corn', deskO())
+    const usd = v.fans.usdT!
+    for (const h of H12) expect(usd.forecast.p50[slotOf(usd, addMonths(LAST_OBSERVED, h))]).toBeCloseTo(liveValue('futures', LIVE_ORIGIN, h) + 0.5, 9)
+    expect(v.provenance.note).toMatch(/no live vintage of the promoted method at h1 \(ets\), h2 \(ets\), h3 \(ets\) for origin 2026-10: the futures benchmark's live vintage is shown there/)
+    // the coverage counts the method actually shown: futures at every horizon
+    expect(usd.realisedCoverage80).toEqual({ hit: H12.reduce((s, h) => s + Math.round(0.75 * (31 - h)), 0), n: H12.reduce((s, h) => s + 31 - h, 0) })
+  })
+
+  it('no model passes at any horizon: the fan is the futures benchmark, and the note says futures wins only where the gate was tested — the untested horizons are named apart', () => {
+    seedZc()
+    const runId = storeBacktest({ scores: btScores({ etsPasses: false }) })
+    storeLive(LIVE_ORIGIN, ['naive', 'futures', 'ets', 'ensemble'], '2026-11-05T08:00:00Z')
+    const v = outlookView('corn', deskO())
+    expect(Object.values(promotedByHorizon(runId))).toEqual(Array(12).fill('futures'))
+    // 31 − h origins at h: 24 at h7, 23 at h8 — failed through h7, untested beyond
+    expect(H12.map((h) => validationByHorizon(runId)[h])).toEqual([...Array<string>(7).fill('failed'), ...Array<string>(5).fill('untested')])
+    expect(v.validation).toBe('failed')
+    expect(v.validationByBucket['h1-3']).toBe('failed')
+    const usd = v.fans.usdT!
+    for (const h of H12) expect(usd.forecast.p50[slotOf(usd, addMonths(LAST_OBSERVED, h))]).toBeCloseTo(liveValue('futures', LIVE_ORIGIN, h) + 0.5, 9)
+    expect(notesOf(v)).toContain(FAILED_THEN_UNTESTED)
+    expect(notesOf(v)).not.toContain(FUTURES_WINS) // never a futures win at a horizon the gate did not test
+    expect(v.leaderboard.map((r) => r.method)).toEqual(['ensemble', 'futures', 'naive', 'ets'])
+  })
+
+  it('futures wins at every horizon only when every horizon failed; a headline bucket that passes pooled while no single horizon does is said beside the fan', () => {
+    seedZc()
+    const failed = storeBacktest({ scores: btScores({ etsPasses: false, n: 30 }) })
+    expect(Object.values(validationByHorizon(failed))).toEqual(Array(12).fill('failed'))
+    const all = outlookView('corn', deskO())
+    expect(all.validation).toBe('failed')
+    expect(notesOf(all)).toContain(FUTURES_WINS)
+    expect(notesOf(all).some((s) => /pooled/.test(s))).toBe(false)
+
+    useTestDb()
+    seedZc()
+    // ets fails DM/HLN at h1, h2 and h3 one by one (p 0.2) but passes on the h1–3 bucket's pooled row (p 0.04 over 28 origins)
+    const runId = storeBacktest({ scores: btScores({ etsHorizonDm: 0.2 }) })
+    storeLive(LIVE_ORIGIN, ['naive', 'futures', 'ets', 'ensemble'], '2026-11-05T08:00:00Z')
+    const v = outlookView('corn', deskO())
+    expect(Object.values(promotedByHorizon(runId))).toEqual(Array(12).fill('futures'))
+    expect(H12.map((h) => validationByHorizon(runId)[h])).toEqual([...Array<string>(7).fill('failed'), ...Array<string>(5).fill('untested')])
+    expect(v.validation).toBe('passed')
+    expect(v.validationByBucket).toEqual(validationByBucket(runId))
+    const usd = v.fans.usdT!
+    for (const h of H12) expect(usd.forecast.p50[slotOf(usd, addMonths(LAST_OBSERVED, h))]).toBeCloseTo(liveValue('futures', LIVE_ORIGIN, h) + 0.5, 9)
+    const notes = notesOf(v)
+    expect(notes).toContain(FAILED_THEN_UNTESTED)
+    expect(notes).toContain('ets passes the promotion gate over h1–3 pooled (rRMSE vs futures 0.9, DM/HLN p 0.04, n 28) but at no single horizon, so the fan shows the futures benchmark at every horizon')
+    expect(notes).not.toContain(FUTURES_WINS)
+  })
+
+  it('track record building: fewer than 24 scored origins — the gate untested, the reliability withheld, the fan still the futures benchmark', () => {
+    seedZc()
+    storeBacktest({ scores: btScores({ n: 10 }) })
+    storeLive(LIVE_ORIGIN, ['naive', 'futures', 'ets', 'ensemble'], '2026-11-05T08:00:00Z')
+    const v = outlookView('corn', deskO())
+    expect(v).toMatchObject({ scoredOrigins: 10, requiredOrigins: 24, trackRecordBuilding: true, validation: 'untested', emptyReason: null })
+    expect(v.reliability).toEqual({ sentence: null, rmse: null, band90: null, h: 6, yearsAbove: null, yearsBelow: null })
+    expect(v.fans.usdT).not.toBeNull()
+    expect(notesOf(v)).toContain(GATE_UNTESTED)
+  })
+
+  it('the landed fan is null with the reason without a budget rate (a spot stand-in is not one) or without landed parameters; the USD fan stays', () => {
+    seedZc()
+    storeBacktest()
+    storeLive(LIVE_ORIGIN, ['naive', 'futures', 'ets', 'ensemble'], '2026-11-05T08:00:00Z')
+    // 2026-11-05 is before the ensured forward strip (2026-11-06): a BSP spot alone is no budget rate
+    upsertMacro([{ seriesId: 'USDPHP_BSP', date: '2026-11-04', value: 63.1, source: 'bsp' }])
+    const early = outlookView('corn', deskO('2026-11-05'))
+    expect(early.fans.usdT).not.toBeNull()
+    expect(early.fans.landedPhpT).toBeNull()
+    expect(early.provenance.modeled).toBe(false)
+    expect(early.provenance.note).toMatch(/landed PHP\/t fan not built: no budget USD\/PHP rate on or before 2026-11-05 \(no forward strip in proc_fx_forwards; a spot stand-in is not the budget rate\)/)
+    getDb().prepare(`DELETE FROM proc_landed_params WHERE commodity = 'corn'`).run()
+    const v = outlookView('corn', deskO())
+    expect(v.fans.usdT).not.toBeNull()
+    expect(v.fans.landedPhpT).toBeNull()
+    expect(v.provenance.note).toMatch(/landed PHP\/t fan not built: US 2026-05: missing params — no landed-cost parameters for corn:US or corn:\* — PUT \/api\/procurement\/landed-params/)
+  })
+
+  it('a stored leg the landed formula refuses costs the landed fan (null with the message), never the view', () => {
+    seedZc()
+    storeBacktest()
+    storeLive(LIVE_ORIGIN, ['naive', 'futures', 'ets', 'ensemble'], '2026-11-05T08:00:00Z')
+    expect(outlookView('corn', deskO()).fans.landedPhpT).not.toBeNull()
+    getDb().prepare(`UPDATE proc_freight_routes SET fixed_usd_t = -5 WHERE id = 'us_gulf'`).run()
+    const v = outlookView('corn', deskO())
+    expect(v.fans.usdT).not.toBeNull()
+    expect(v.fans.landedPhpT).toBeNull()
+    expect(v.provenance.note).toMatch(/landed PHP\/t fan not built: freightUsdT must not be negative \(got -5\)/)
+  })
+
+  it('no run: not computed with the backtest command for the run line, a newer failed attempt said; nothing else is invented', () => {
+    seedZc()
+    const failed = createRun({ kind: 'backtest', commodity: 'corn', target: 'price_usd', params: PARAMS, manifest: MANIFEST, env: ENV, startedAt: '2026-11-10T09:00:00Z' })
+    failRun(failed, 'run.py backtest exited with 1: python crashed', '2026-11-10T09:01:00Z')
+    const v = outlookView('corn', deskO())
+    expect(v.emptyReason).toBe('not computed — run the backtest from Data Center → Jobs or npm run proc:backtest -- line=corn')
+    expect(v).toMatchObject({ runId: null, origin: '2026-10', dataThrough: '2026-10-30', ensembleVersion: null, validation: 'untested', fans: { usdT: null, landedPhpT: null }, skill: [], leaderboard: [], fva: [], scoredOrigins: 0, requiredOrigins: 24, trackRecordBuilding: true })
+    expect(v.validationByBucket).toEqual({ h1: 'untested', 'h1-3': 'untested', 'h4-6': 'untested', 'h7-12': 'untested', all: 'untested' })
+    expect(v.hedgehog).toEqual({ dates: [], realised: [], vintages: [] })
+    expect(v.reliability.sentence).toBeNull()
+    expect(v.provenance.note).toMatch(new RegExp(`the latest backtest attempt #${failed} \\(2026-11-10\\) failed: run\\.py backtest exited with 1: python crashed`))
+    expect(v.provenance.note).not.toContain(OUTLOOK_LITE_NOTE)
+    // the wheat asset reads the milling-wheat run line
+    expect(outlookView('wheat', deskO())).toMatchObject({ asset: 'wheat', line: 'milling_wheat', runId: null, emptyReason: 'needs 96 months of contract history; 0 available' })
+  })
+
+  it('no run on a short or gapped history: the export manifest note (needs 96 months) or the gap months, never "run the backtest"', () => {
+    seedZc('2019-01')
+    expect(outlookView('corn', deskO()).emptyReason).toBe('needs 96 months of contract history; 94 available')
+    useTestDb()
+    seedZc('2018-01', ['2020-03', '2021-07'])
+    expect(outlookView('corn', deskO()).emptyReason).toBe('2 gap months inside the ZC series below 5 closes of the covering contract: 2020-03, 2021-07 — no run is possible until they are filled (the pipeline never interpolates)')
+  })
+
+  it('a succeeded backtest that scored nothing on the history it saw whole (exactly 96 months) is track record building — its run, the untested gate, the futures fan of the live vintage — never "not computed"', () => {
+    seedZc('2018-11') // 2018-11 … 2026-10: 96 months, one candidate origin (2026-10-31), scored at h = 1 only once November is observed
+    // The RESULT as stored by the verifier's recipe: the echoed manifest names lastMonth 2026-10-01 and carries no origins list.
+    const runId = storeEmptyBacktest({}, [NO_ORIGIN_W])
+    const bare = outlookView('corn', deskO())
+    expect(bare).toMatchObject({ runId, emptyReason: null, origin: '2026-10', dataThrough: '2026-10-30', validation: 'untested', scoredOrigins: 0, requiredOrigins: 24, trackRecordBuilding: true, leaderboard: [], fva: [] })
+    expect(bare.fans).toEqual({ usdT: null, landedPhpT: null })
+    expect(bare.validationByBucket).toEqual({ h1: 'untested', 'h1-3': 'untested', 'h4-6': 'untested', 'h7-12': 'untested', all: 'untested' })
+    expect(bare.reliability).toEqual({ sentence: null, rmse: null, band90: null, h: 6, yearsAbove: null, yearsBelow: null })
+    const notes = notesOf(bare)
+    expect(notes[0]).toBe(OUTLOOK_LITE_NOTE)
+    expect(notes).toContain(`the latest backtest #${runId} (series through 2026-10) stored no scores: ${NO_ORIGIN_W}`)
+    expect(notes).toContain(GATE_UNTESTED)
+    expect(notes).toContain(`${OUTLOOK_NO_LIVE_NOTE} -- line=corn`)
+    expect(notes.some((s) => s.startsWith('not computed') || s.includes('ran on an earlier history'))).toBe(false)
+
+    // With the live vintage of its origin (the recipe's three methods): the futures benchmark's fan at every horizon, no coverage scored yet.
+    storeLive(LIVE_ORIGIN, ['naive', 'futures', 'ensemble'], '2026-11-05T08:00:00Z')
+    const v = outlookView('corn', deskO())
+    expect(v).toMatchObject({ runId, emptyReason: null, origin: '2026-10', trackRecordBuilding: true, scoredOrigins: 0, ensembleVersion: 'ensemble@lite#p7' })
+    const usd = v.fans.usdT!
+    expect(usd.unit).toBe('USD/t (ZC contract covering the month)')
+    for (const h of H12) expect(usd.forecast.p50[slotOf(usd, addMonths(LAST_OBSERVED, h))]).toBeCloseTo(liveValue('futures', LIVE_ORIGIN, h) + 0.5, 9)
+    expect(usd.realisedCoverage80).toBeNull()
+    expect(v.hedgehog.vintages.map((x) => x.origin)).toEqual(['2026-10'])
+    expect(notesOf(v).some((s) => s.startsWith(OUTLOOK_NO_LIVE_NOTE))).toBe(false)
+
+    // The pipeline's own echo lists the candidate origin; the note quotes the run's no-origin sentence, not its first warning.
+    useTestDb()
+    seedZc('2018-11')
+    const added = 'methods: snaive added - every relative metric and the FVA are measured against them'
+    const listed = storeEmptyBacktest({ lastMonth: '2026-10-01', origins: ['2026-10-31'] }, [added, NO_ORIGIN_W])
+    const w = outlookView('corn', deskO())
+    expect(w).toMatchObject({ runId: listed, emptyReason: null, trackRecordBuilding: true })
+    expect(notesOf(w)).toContain(`the latest backtest #${listed} (series through 2026-10) stored no scores: ${NO_ORIGIN_W}`)
+  })
+
+  it('a zero-score run keeps the no-run state while the history still blocks a run (95 months) and while it predates the series (an earlier last month, none named, or no candidate origin)', () => {
+    // 95 months: the orchestration's no-origin run (Python never started), the manifest's sentence in its summary.
+    seedZc('2018-12')
+    const short = createRun({
+      kind: 'backtest',
+      commodity: 'corn',
+      target: 'price_usd',
+      params: { ...PARAMS, methods: [] },
+      manifest: { ...MANIFEST, lastMonth: '2026-10-01', origins: [] } as InputManifest,
+      env: { interpreter: 'not started: the hand-off has no origin', mode: 'lite', versions: {} },
+      startedAt: '2026-11-10T09:00:00Z',
+    })
+    completeRun(short, { dataThrough: '2026-10-30', summary: { methods: [], origins: 0, warnings: ['needs 96 months of contract history; 95 available'], bestByBucket: {} }, resultPath: null, finishedAt: '2026-11-10T09:00:01Z' })
+    const v95 = outlookView('corn', deskO())
+    expect(v95).toMatchObject({ runId: null, emptyReason: 'needs 96 months of contract history; 95 available', fans: { usdT: null, landedPhpT: null } })
+    expect(notesOf(v95)).toContain(`the latest backtest #${short} (series through 2026-10) stored no scores: needs 96 months of contract history; 95 available`)
+    expect(notesOf(v95).some((s) => s.includes('ran on an earlier history'))).toBe(false) // the history explains it
+
+    // 97 months now, but the run saw 96 (one candidate origin, scored at nothing yet): running it again scores 2026-09 at h = 1.
+    const NOT_COMPUTED = 'not computed — run the backtest from Data Center → Jobs or npm run proc:backtest -- line=corn'
+    useTestDb()
+    seedZc('2018-10')
+    const older = storeEmptyBacktest({ lastMonth: '2026-09-01', origins: ['2026-09-30'] }, [NO_ORIGIN_W])
+    const v97 = outlookView('corn', deskO())
+    expect(v97).toMatchObject({ runId: null, emptyReason: NOT_COMPUTED, origin: '2026-10', trackRecordBuilding: true })
+    expect(notesOf(v97)).toContain(`backtest #${older} ran on an earlier history (months through 2026-09); the series now runs through 2026-10`)
+
+    // The same months, but the run listed no candidate origin (a gap since filled) or names no last month: it did not see this history.
+    useTestDb()
+    seedZc('2018-11')
+    const noOrigin = storeEmptyBacktest({ lastMonth: '2026-10-01', origins: [] }, ['1 gap month inside the series: 2020-03'])
+    expect(outlookView('corn', deskO())).toMatchObject({ runId: null, emptyReason: NOT_COMPUTED })
+    expect(notesOf(outlookView('corn', deskO()))).toContain(`backtest #${noOrigin} ran on an earlier history (months through 2026-10, no candidate origin); the series now runs through 2026-10`)
+    useTestDb()
+    seedZc('2018-11')
+    const unnamed = storeEmptyBacktest({ lastMonth: null, origins: ['2026-10-31'] }, [NO_ORIGIN_W])
+    const vUnnamed = outlookView('corn', deskO())
+    expect(vUnnamed).toMatchObject({ runId: null, emptyReason: NOT_COMPUTED })
+    expect(notesOf(vUnnamed)).toContain(`backtest #${unnamed} ran on an earlier history (its manifest names no last target month); the series now runs through 2026-10`)
+  })
+
+  it('sugar without a run: the world-reference sentence, the 95-month state and its COT release flag', () => {
+    seedSb()
+    const v = outlookView('sugar', deskO())
+    expect(v).toMatchObject({ asset: 'sugar', line: 'sugar', runId: null, fans: { usdT: null, landedPhpT: null } })
+    expect(v.emptyReason).toBe('needs 96 months of contract history; 95 available')
+    expect(v.provenance.note!.split(' · ')).toContain('Sugar: ICE No. 11 is a world reference only; the domestic price is set by SRA allocation')
+    expect(v.regime.stocksToUseTercile).toBeNull() // WASDE carries no sugar table in the stored selection
+    expect(v.regime.flags).toEqual(['COT: no earlier release in the calendar; next COT (positions as of 10-Nov-2026) 2026-11-16T20:30:00Z'])
+  })
+
+  it('sugar with a run (once its history reaches 96 months): the ICE No. 11 USD/t fan, but no landed fan — its budget origin is the domestic SRA route', () => {
+    seedSb()
+    const runId = storeBacktest({ line: 'sugar' })
+    storeLive(LIVE_ORIGIN, ['naive', 'futures', 'ets', 'ensemble'], '2026-11-05T08:00:00Z', 'sugar')
+    const v = outlookView('sugar', deskO())
+    expect(v).toMatchObject({ line: 'sugar', runId, emptyReason: null, origin: '2026-10' })
+    expect(v.fans.usdT).not.toBeNull()
+    expect(v.fans.usdT!.unit).toBe('USD/t (SB contract covering the month)')
+    expect(v.fans.usdT!.history[5]).toBeCloseTo(20 * UNIVERSE.sugar.tonneFactor!, 9)
+    expect(v.fans.landedPhpT).toBeNull()
+    expect(v.provenance.modeled).toBe(false)
+    const notes = v.provenance.note!.split(' · ')
+    expect(notes).toContain('landed PHP/t fan not built: the sugar budget origin is the domestic route (PH), which the contract price does not price — ICE No. 11 is a world reference only; the domestic price is set by SRA allocation')
+    expect(notes).toContain('Sugar: ICE No. 11 is a world reference only; the domestic price is set by SRA allocation')
+  })
+
+  it('on a release day the WASDE is still next until it is out, with its blackout: a pinned as-of reads the calendar at the start of its day', () => {
+    const v = outlookView('corn', deskO('2026-11-10'))
+    expect(v.regime.flags).toEqual(['WASDE: no earlier release in the calendar; next WASDE-677 2026-11-10T17:00:00Z — within 24 h (blackout)', 'COT: no earlier release in the calendar; next COT (positions as of 10-Nov-2026) 2026-11-16T20:30:00Z'])
+    expect(outlookView('corn', deskO('2026-11-11')).regime.flags[0]).toBe('WASDE: WASDE-677 out 2026-11-10T17:00:00Z; next WASDE-678 2026-12-10T17:00:00Z')
+  })
+
+  it('the stocks-to-use tercile reads the instant the release flags read: on a pinned release day the day\'s vintage is not counted while the flags still call it next', () => {
+    seedRegime()
+    upsertReleases([wasdeStu('677', '2026-11-10T17:00:00Z', '2025-09-01', 0.3), wasdeStu('677', '2026-11-10T17:00:00Z', '2026-09-01', 0.02)])
+    const day = outlookView('corn', deskO('2026-11-10'))
+    expect(day.regime.flags[0]).toBe('WASDE: no earlier release in the calendar; next WASDE-677 2026-11-10T17:00:00Z — within 24 h (blackout)')
+    expect(day.regime.stocksToUseTercile).toBe('high') // 0.18 still tops the five vintages out before the day
+    expect(day.provenance.note).toContain('stocks-to-use: US 0.18 in the vintage of 2026-08-12, the high tercile of 5 visible vintages')
+    const after = outlookView('corn', deskO('2026-11-11'))
+    expect(after.regime.flags[0]).toBe('WASDE: WASDE-677 out 2026-11-10T17:00:00Z; next WASDE-678 2026-12-10T17:00:00Z')
+    expect(after.regime.stocksToUseTercile).toBe('low')
+    expect(after.provenance.note).toContain('stocks-to-use: US 0.02 in the vintage of 2026-11-10, the low tercile of 6 visible vintages')
+  })
+
+  it('a pinned as-of names the runs it does not pin: the stored backtest and live vintage newer than the as-of day, and only those', () => {
+    seedZc()
+    const runId = storeBacktest()
+    storeLive(LIVE_ORIGIN, ['naive', 'futures', 'ets', 'ensemble'], '2026-11-05T08:00:00Z')
+    const past = outlookView('corn', deskO('2025-06-15'))
+    expect(past).toMatchObject({ asOf: '2025-06-15', runId, origin: '2026-10' }) // the latest stored runs (facts §5b), not cut by the as-of
+    expect(notesOf(past)).toContain(`the forecast runs are the latest stored, not pinned to the as-of 2025-06-15: backtest #${runId} finished 2026-11-10, live vintage of origin 2026-10 created 2026-11-05`)
+    expect(notesOf(outlookView('corn', deskO('2026-11-06')))).toContain(`the forecast runs are the latest stored, not pinned to the as-of 2026-11-06: backtest #${runId} finished 2026-11-10`)
+    expect(outlookView('corn', deskO('2026-11-10')).provenance.note).not.toContain('the forecast runs are the latest stored')
+  })
+
+  it('the forecast command names the run line: a live vintage older than the last complete month, and a line outside the default three without a live vintage', () => {
+    seedZc()
+    storeBacktest()
+    storeLive('2026-09-30', ['futures', 'ets'], '2026-10-05T08:00:00Z')
+    const v = outlookView('corn', deskO())
+    expect(v.origin).toBe('2026-09')
+    expect(notesOf(v)).toContain('the live vintage is from origin 2026-09; 2026-10 has ended since and has no live vintage yet — run npm run proc:forecast -- line=corn')
+    useTestDb()
+    seedSb()
+    storeBacktest({ line: 'sugar' })
+    const sugar = outlookView('sugar', deskO())
+    expect(sugar.fans).toEqual({ usdT: null, landedPhpT: null })
+    expect(notesOf(sugar)).toContain(`${OUTLOOK_NO_LIVE_NOTE} -- line=sugar`)
+  })
+
+  it('malt: no fan and no run (the cost build-up and the crop-year rule), while the cross-asset skill grids carry the lines that have one', () => {
+    storeBacktest()
+    const v = outlookView('barley', deskO())
+    expect(v).toMatchObject({
+      asset: 'barley',
+      line: 'malt',
+      origin: '2026-10',
+      dataThrough: null,
+      runId: null,
+      validation: 'untested',
+      fans: { usdT: null, landedPhpT: null },
+      leaderboard: [],
+      fva: [],
+      scoredOrigins: 0,
+      trackRecordBuilding: true,
+      emptyReason: OUTLOOK_MALT_REASON,
+    })
+    expect(v.regime).toMatchObject({ stocksToUseTercile: null, flags: [], errorByRegime: [] })
+    expect(v.skill).toHaveLength(4)
+    expect(v.skill.every((g) => g.cells.length === 12 && g.cells.every((c) => c.line === 'corn'))).toBe(true)
+    expect(v.provenance.modeled).toBe(false)
   })
 })

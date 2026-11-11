@@ -127,6 +127,7 @@ import {
   type RequirementsResponse,
 } from '../../shared/procurement.js'
 import type { AlertRecomputeResult, OverrideResult } from '../../shared/procurement-views.js'
+import { FORECAST_LINE_BY_ASSET } from '../../shared/procurement/forecast.js'
 import type { AssetId } from '../../shared/universe.js'
 import { dbPath } from '../db/client.js'
 import { JobBusyError } from '../jobs/registry.js'
@@ -145,7 +146,7 @@ import { budgetsFromStrip, landedCostResponse, quoteLandedCost } from './landedC
 import * as repo from './repo.js'
 import { OverrideTargetError, applyOverride, overrideAllowed, recomputeDependents, requirementsResponse, revertOverride, writePlan } from './requirements.js'
 import { MAX_PATHS, MIN_PATHS } from './risk.js'
-import { approvalRow, bookView, derivationView, overviewView, policyView, requirementsView } from './views.js'
+import { approvalRow, bookView, derivationView, outlookView, overviewView, policyView, requirementsView } from './views.js'
 
 registerProcurementJobs()
 
@@ -329,6 +330,17 @@ router.get(
 )
 
 router.get('/views/book', wrap((req, res) => res.json(bookView({ asOf: asOfQuery.parse(query(req)).asOf, persona: personaOf(req) }))))
+
+// The Price outlook (Stage 8): one procurement asset's price line. Every procurement asset names a line today
+// (shared/procurement/forecast.ts FORECAST_LINE_BY_ASSET); one added without a line answers 404, not the view's throw.
+router.get(
+  '/views/outlook',
+  wrap((req, res) => {
+    const q = z.object({ asset: assetSchema, asOf: isoDateSchema.optional() }).parse(query(req))
+    if (FORECAST_LINE_BY_ASSET[q.asset] == null) return res.status(404).json({ error: 'not_found', message: `${q.asset} has no procurement price line to forecast` })
+    res.json(outlookView(q.asset, { asOf: q.asOf, persona: personaOf(req) }))
+  }),
+)
 
 /** The override gate (header): the personas requirements.ts names; the others are refused as persona_not_allowed with the sentence the UI shows. */
 function overridePersona(req: Request): Persona {

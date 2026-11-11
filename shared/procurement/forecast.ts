@@ -295,6 +295,9 @@ export const OUTLOOK_HEADLINE_BUCKET: HorizonBucket = 'h1-3'
 /** The horizon of the Outlook view's reliability figures; its `scoredOrigins` are counted there too. */
 export const RELIABILITY_HORIZON = 6
 
+/** Backtest vintages the Outlook hedgehog draws at most (the latest ones), beside every live vintage — the view's cap and the page's wording. */
+export const HEDGEHOG_BACKTEST_VINTAGES = 60
+
 /**
  * Daily closes a target month needs from its covering contract. Not the blueprint's 10: a contract
  * trades only 9–10 sessions in its own expiry month, so 10 would delete a third of the months.

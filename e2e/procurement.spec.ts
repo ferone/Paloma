@@ -294,6 +294,33 @@ test.describe('procurement', () => {
     expect(errors, 'console errors').toEqual([])
   })
 
+  // The seeded e2e database holds no forecast run and no contract bars (neither seed writes
+  // contract_bars, and the e2e API runs OFFLINE with no Python), so corn has no run: the server
+  // answers its no-run state with its own reason — on an empty store 'needs 96 months of contract
+  // history; 0 available', the count read off the live view rather than fixed here. Every assertion
+  // is unconditional: the no-run shape of the view, the page's title for it, the server's sentence in
+  // place of the fan (never a blank chart), the track record at 0 of 24, and a phone without overflow.
+  test('/procurement/outlook shows the no-run state in place of the fan without horizontal overflow @mobile', async ({ page }) => {
+    const errors = watchConsole(page)
+    await openSection(page, '/procurement/outlook')
+    const fan = page.locator('section', { has: page.getByRole('heading', { name: 'Twelve-month fan' }) }).last()
+    await expect(fan).toBeVisible()
+    const view = await liveJson<{ runId: number | null; emptyReason: string | null; fans: { usdT: unknown; landedPhpT: unknown }; scoredOrigins: number; requiredOrigins: number; trackRecordBuilding: boolean }>(page, '/api/procurement/views/outlook?asset=corn')
+    expect(view.runId, 'the e2e database holds no backtest').toBeNull()
+    expect(view.fans, 'the e2e database holds no live forecast').toEqual({ usdT: null, landedPhpT: null })
+    expect(view.emptyReason, 'a line without a run carries the server reason').toBeTruthy()
+    expect(view).toMatchObject({ scoredOrigins: 0, requiredOrigins: 24, trackRecordBuilding: true })
+    await expect(fan.getByText('No price forecast for Corn yet', { exact: true })).toBeVisible()
+    await expect(fan).toContainText(view.emptyReason ?? '')
+    await expect(fan.getByRole('img')).toHaveCount(0)
+    await expect(fan.getByRole('group', { name: 'Fan unit' })).toHaveCount(0)
+    await expect(page.getByText('Track record building: 0 of 24 origins scored', { exact: true })).toBeVisible()
+    await page.waitForLoadState('networkidle').catch(() => {})
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    expect(overflow, 'horizontal overflow (px)').toBeLessThanOrEqual(1)
+    expect(errors, 'console errors').toEqual([])
+  })
+
   // Last: it appends a policy version to the throwaway database.
   test('Settings → Procurement policy: changing a limit asks for the admin PIN and saves a new version', async ({ page }) => {
     await page.goto('/settings')

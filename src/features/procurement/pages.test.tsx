@@ -21,7 +21,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { ModuleId } from '@shared/modules'
 import { DEFAULT_HORIZON_BAND, type Derivation, type Persona, type ProcAction, type SourceRef } from '@shared/procurement'
 import { driverNotes } from '@shared/procurement/drivers'
-import type { ApprovalRow, BookView, ProcOverview, RequirementCell, RequirementsView } from '@shared/procurement-views'
+import type { ApprovalRow, BookView, OutlookView, ProcOverview, RequirementCell, RequirementsView } from '@shared/procurement-views'
 import { getPersona, setPersona } from '../../api/persona'
 import { ThemeProvider } from '../../app/theme'
 import { TopBar } from '../../app/TopBar'
@@ -361,6 +361,60 @@ describe('Requirements', () => {
     expect(within(dialog).getByRole('button', { name: 'Use this as the client figure' })).toBeDisabled()
     expect(within(dialog).getByText(/Only the CFO or the Head of Procurement may enter a client figure · demo persona: Desk \(buyer\)/)).toBeInTheDocument()
     expect(post).not.toHaveBeenCalled()
+  })
+})
+
+// Stage 8: the Price outlook under the real layout (outlook cases; the page's own states are in pages/OutlookPage.test.tsx).
+describe('Outlook', () => {
+  const outlook = fixture['/views/outlook?asset=corn'] as unknown as OutlookView
+
+  it('/procurement/outlook draws the twelve-month fan as an image with the unit switch, the budget line, the coverage sentence and the reliability read, under the section and page tabs', async () => {
+    mount('/procurement/outlook')
+    const fan = (await screen.findByRole('heading', { name: 'Twelve-month fan' })).closest('section') as HTMLElement
+    expect(get).toHaveBeenCalledWith('/procurement/views/outlook', { params: { asset: 'corn' } })
+    const chart = within(fan).getByRole('img', { name: /^Corn in landed PHP\/t: 6 observed months, then a 12-month fan/ })
+    expect(within(fan).getByRole('group', { name: 'Fan unit' })).toBeInTheDocument()
+    expect(within(fan).getByText('Landed legs modeled')).toBeInTheDocument()
+    expect(within(chart).getByText('Budget')).toBeInTheDocument()
+    expect(within(fan).getByText('The 80% band held 77 of 96 backtest outcomes (80%; a calibrated band holds 80%).')).toBeInTheDocument()
+    expect(screen.getByText(outlook.reliability.sentence!)).toBeInTheDocument()
+    const [section, pageTabs] = screen.getAllByRole('navigation', { name: 'Section' })
+    expect(section.querySelector('[aria-current="page"]')).toHaveTextContent('Price outlook')
+    expect(within(pageTabs).getByRole('link', { name: 'Scorecard' })).toHaveAttribute('href', '/procurement/outlook/scorecard')
+    expect(document.body.innerHTML).not.toMatch(HEX)
+  })
+
+  it('barley malt in focus: no fan — the malt sentence alone, no origin, no gate chip and no track record, the no-forecast reading in their place', async () => {
+    const barley = fixture['/views/outlook?asset=barley'] as unknown as OutlookView
+    localStorage.setItem('gid.asset', 'barley')
+    mount('/procurement/outlook')
+    expect(await screen.findByText('No price fan for Barley malt')).toBeInTheDocument()
+    expect(get).toHaveBeenCalledWith('/procurement/views/outlook', { params: { asset: 'barley' } })
+    expect(screen.getByText(barley.emptyReason!)).toBeInTheDocument()
+    expect(screen.getByText('No forecast to score')).toBeInTheDocument()
+    expect(screen.queryByText(/Track record building/)).toBeNull()
+    expect(screen.queryByText(/^h1–3 · /)).toBeNull()
+    expect(screen.queryByText(/· origin/)).toBeNull()
+    const fan = screen.getByRole('heading', { name: 'Twelve-month fan' }).closest('section') as HTMLElement
+    expect(within(fan).queryByRole('img')).toBeNull()
+  })
+
+  it('/procurement/outlook/scorecard renders the skill heatmap with twelve horizons and the leaderboard sorted by rRMSE vs futures, a row under 24 origins withheld and last', async () => {
+    const lb = outlook.leaderboard
+    served['/views/outlook?asset=corn'] = { ...outlook, leaderboard: [lb[7], lb[3], lb[0], lb[6], lb[1], lb[5], lb[2], lb[4]] }
+    mount('/procurement/outlook/scorecard')
+    const heat = await screen.findByRole('table', { name: /^Relative RMSE by horizon vs the futures-implied path/ })
+    expect(within(heat).getAllByRole('columnheader').map((c) => c.textContent)).toEqual(['Line · target', ...Array.from({ length: 12 }, (_, i) => `h${i + 1}`)])
+    const board = screen.getByRole('table', { name: 'Method leaderboard' })
+    const ids = within(board)
+      .getAllByRole('row')
+      .slice(1)
+      .map((r) => r.querySelector('td:first-child .num')?.textContent)
+    // by rRMSE vs futures; chronos is scored over 12 origins (below 24): its figures withheld, the row last
+    expect(ids).toEqual(['ensemble', 'lgbm', 'arimax', 'theta', 'ets', 'futures', 'naive', 'chronos'])
+    expect(lb.find((r) => r.method === 'chronos')?.n).toBe(12)
+    expect(screen.getByRole('heading', { name: 'Forecast value added' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Track record (hedgehog)' })).toBeInTheDocument()
   })
 })
 

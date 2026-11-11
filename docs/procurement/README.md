@@ -63,6 +63,16 @@ whole book is demo, and answers "skipped: Commodity Procurement is switched off 
 when the module is off. The other four jobs arrive with Stages 7–9 and the scheduler entry with Stage 10;
 until then the mark runs on demand from the Jobs page. Formulas: `DATA_MODEL.md`.
 
+Stage 7 note: `procurement.data.refresh` exists and is in the default schedule right after
+`macro.refresh` (an install that saved its own schedule adds it under Data Center → Jobs → Daily schedule). One run walks
+twelve public sources — IMF prices and PPIs through FRED, USDA ocean freight and bunker, the BSP and ECB
+peso rates, NOAA ENSO, PSA farmgate prices and animal inventories, the SRA sugar bulletin, WASDE, FAS PSD,
+NASS (optional key), the Philippine GAIN reports and the derived Gulf basis — each on its own cadence,
+each isolated from the others' failures, none spending Databento quota. From the command line:
+`npm run proc:data` (`source=wasde backfill=yes` once for the WASDE history from 2010,
+`force=yes` to ignore the cadence, `DB_PATH=…` to choose the database). Every source, its endpoint, its
+publication lag and how to check it: `DATA_SOURCES.md`.
+
 ## 7. Demo dataset
 
 `DB_PATH=data/demo.db npm run proc:seed-demo` (never the real database; the seed refuses `gold.db`,
@@ -77,6 +87,14 @@ FY2027 budget line whose chain is incomplete (the freight proxies `npm run proc:
 handling input of the landed-cost parameters), are reported — `unresolved` and `skipped` — never
 invented, and the next seed run records them once the chain exists; run `npm run proc:data` before the
 first seed to have the full decision log from the start.
+
+Market history for the demo database (Stage 7): `DB_PATH=data/demo.db npm run data:copy-from -- from=data/gold.db confirm=yes`
+copies the futures contracts and their daily bars, the daily prices, the macro series and the CFTC
+positioning from the real database into the demo one (a dry run without `confirm=yes`). It is a local
+copy: no Databento pull, and the spend ledger, settings, keys and every book table are never copied. The
+command refuses the real database as its target. A database filled this way holds Databento history, so
+save a schedule without `marketdata.databento.incremental` on it (Data Center → Jobs → Daily schedule) or the nightly job
+would pay for days the real database already pulls; `data/demo.db` has such a schedule saved.
 
 Stage 5 note: the services, the governance and the mark job are built and tested on an in-memory
 database; the seed script itself is Stage 5's S5-10 and is not in `package.json` yet — until it lands the

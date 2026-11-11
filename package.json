@@ -31,6 +31,7 @@
     "data:backfill": "tsx server/marketdata/cli.ts backfill",
     "data:incremental": "tsx server/marketdata/cli.ts incremental",
     "data:import-cf": "tsx server/marketdata/cli.ts import-cf",
+    "data:copy-from": "tsx server/marketdata/cli.ts copy-from",
     "macro:refresh": "tsx server/macro/cli.ts",
     "ai:report": "tsx server/ai/cli.ts",
     "portfolio:seed-demo": "tsx server/portfolio/seed-demo.ts",

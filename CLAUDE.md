@@ -50,6 +50,8 @@ npm run quant:recompute     # quant engine over contract_bars (~35 s)
 npm run ml:train            # whole-history walk-forward + nested family selection + 480-shift permutation gate (~7 min/asset, see ML below); ml:infer for daily scoring
 npm run ml:test             # pytest ml/ (CUDA equivalence tests skip without a GPU)
 DB_PATH=data/demo.db npm run portfolio:seed-demo   # demo ledger in a SEPARATE db; never seed the real one
+npm run proc:data -- source=wasde backfill=yes     # FREE procurement public data (FRED/IMF, agtransport, BSP/ECB FX, NOAA, PSA, SRA, WASDE/PSD/NASS, GAIN); cadence-gated per source, force=yes to ignore it, DB_PATH picks the database
+DB_PATH=data/demo.db npm run data:copy-from -- from=data/gold.db confirm=yes   # FREE: market data of another local db into DB_PATH (dry run without confirm; never the spend ledger; refuses gold.db as the target)
 ```
 - **Databento:**
   - Arguments are `key=value`, because npm swallows `--flags` on Windows.
@@ -61,6 +63,11 @@ DB_PATH=data/demo.db npm run portfolio:seed-demo   # demo ledger in a SEPARATE d
   - Families: XGBoost hist trees and a torch L2 logistic (median imputation + missing indicators). `ml/models.py` fits each training window once for a matrix of label vectors; the permutation test batches all shifts in one call.
   - `ML_DEVICE=auto|cuda|cpu` (settings `ml.device` wins, then env; `--device` on the CLI). `auto` benchmarks one fold per family; on the RTX 5080 it picks the GPU for the logistic family and the CPU (16 threads) for trees, because small XGBoost fits are launch-bound and serialize on the GPU. Training wall time is dominated by the CPU tree fits.
   - `ML_WORKERS` caps the tree threads. Python deps include `xgboost` and `torch` (`ml/requirements.txt`).
+- **Procurement data layer** (`server/procurement/data/`, `docs/procurement/DATA_SOURCES.md`):
+  - Every request goes through `procFetch` (`http.ts`): `OfflineError` under `OFFLINE=1` at call time, per-host spacing, the User-Agent each host accepts (usda.gov needs a browser string; FRED and BSP refuse a claimed browser — `PLAIN_UA_HOSTS`), `NotReleasedError` for an apology redirect, a placeholder body, HTML in place of a file or a 404 of a release file. Tests inject `fetchImpl`; nothing reaches the network in a test.
+  - Dated series go to `macro_series` under the catalog ids of `shared/procurement/series.ts` (each with `publicationLagDays`); revised publications (WASDE, PSD, NASS) go to `proc_releases`, one value per series, effective date and vintage, with `pub_timestamp` (WASDE = release date 17:00Z). `readReleases(key, { availableAt })` is the leakage-safe read: never use a value before it was public.
+  - `procurement.data.refresh` runs twelve sources in order, each isolated, each `ok | partial | failed | skipped`; only `ok` counts as fresh. A parser that cannot trust a file throws and stores nothing of it.
+  - A demo database filled with `data:copy-from` holds Databento history: keep a saved schedule without `marketdata.databento.incremental` on it (as `data/demo.db` has), or its nightly job pays for days the real database already pulls.
 - **Scheduler** (Data Center → Jobs, Settings) is on by default for installs that never saved a schedule (22:30 UTC weekdays, after the CME close); a saved "off" is respected, and `OFFLINE=1` or `SCHEDULER=0` disables it (use these for throwaway servers so they never start paid pulls).
 - **Agents running shell commands:** never embed markdown or backticks in inline `node -e` / heredoc scripts. Bash executes backtick spans as commands; this once re-ran a paid backfill. Edit docs with file-editing tools.
 
@@ -90,7 +97,7 @@ src/
 - **AI on a page:** a page publishes what it shows with `useAssistantContext(build, deps)` (or `<AssistantContextSource>` inside render props; PURE builders in `src/features/assistant/summaries*.ts`, no wall-clock text so the digest stays stable). The assistant (Ctrl+J) and the `<AiAnalyst />` panel ("What the data says", mounted once per section after `<Outlet />`, never on Data Center/Settings or `/macro/analyst`) both read that registry. Trusted server blocks for a new section: `registerBlockProvider(section, fn)` from `server/ai/analyst/providers.ts` at the domain router's import. Readings are cached per (route, asset, summary digest, server as-of) and cost ≈ $0.02; e2e runs with the OpenRouter key blanked so it can never bill.
 - **Adding a server domain:** create `server/<domain>/router.ts`, then mount it in `server/routes/index.ts`. Server-internal relative imports must end in `.js` (ESM), even for `.ts` files.
 - **Adding a client section:** create `src/features/<x>/routes.tsx` exporting `routes: RouteObject[]`, then spread it in `src/app/router.tsx` and add a nav entry in `src/app/nav.ts`. Pages are `lazy()` and wrapped with `page()`.
-- **Migrations:** numbered SQL files applied once, in order, inside a transaction. Ranges are reserved per domain: 001–009 core, 010 portfolio, 020 quant, 030 marketdata, 040 macro/ai, 050 ml, 060 markets, 070 multi-asset. Never edit an applied migration; add a new one.
+- **Migrations:** numbered SQL files applied once, in order, inside a transaction. Ranges are reserved per domain: 001–009 core, 010 portfolio, 020 quant, 030 marketdata, 040 macro/ai, 050 ml, 060 markets, 070 multi-asset, 080–089 procurement. Never edit an applied migration; add a new one.
 - **Data flow on the client:** axios `src/api/client.ts` (baseURL `/api`, proxied by Vite to 3001) → TanStack Query hooks inside the feature. Query keys are feature-local arrays, prefixed with the domain name.
 - **Unconfigured integrations:** responses for a missing integration are `NotConfigured` (`shared/api.ts`); render them with `NotConfiguredState` / `isNotConfigured`. Any figure that is estimated carries `Provenance.modeled = true` and shows a "Modeled" chip.
 - **Styling:**

@@ -49,7 +49,7 @@ export function tradingCoverMonth(root: HedgeRoot, month: string): string {
   for (let i = 0; i < 12; i++) {
     const [year, mm] = m.split('-').map(Number)
     const expiry = contractExpiry(root, mm, year)
-    if (!expiry || expiry.lastTrade >= `${month}-01`) return m
+    if (!expiry || expiry.lastTrade == null || expiry.lastTrade >= `${month}-01`) return m
     m = coveringMonth(root, addMonths(m, 1))
   }
   throw new Error(`${root}: no contract still trading in ${month}`)

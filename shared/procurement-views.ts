@@ -814,8 +814,8 @@ export interface PolicyView {
   setAt: string
   setBy: string
   note: string | null
-  /** USD/PHP used for the USD equivalents (the budget rate). */
-  fxRate: number
+  /** USD/PHP used for the USD equivalents (the budget rate); null when no USD/PHP rate is stored at all (`fxSource` names the fix). */
+  fxRate: number | null
   fxSource: string
   limits: DoaLimitView[]
   /** Bands (`policy.ladder`, hub PolicyBand), hard rules and hedge ceilings read from the stored policy. */

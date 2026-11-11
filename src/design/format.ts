@@ -88,6 +88,59 @@ export function fmtOz(n: number | null | undefined, digits = 3): string {
   return `${fmtNum(n, digits)} oz`
 }
 
+// Procurement units: pesos, tonnes and percentage points. Same rules as the dollar
+// formatters (em dash for missing, typographic minus, explicit plus on the signed ones).
+
+/** Pesos: ₱21,944 (whole pesos by default). */
+export function fmtPhp(n: number | null | undefined, digits = 0): string {
+  if (!ok(n)) return DASH
+  const s = Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })
+  return `${n < 0 ? MINUS : ''}₱${s}`
+}
+
+/** Signed pesos: +₱1,234 / −₱1,234. */
+export function fmtPhpSigned(n: number | null | undefined, digits = 0): string {
+  if (!ok(n)) return DASH
+  return `${n > 0 ? '+' : n < 0 ? MINUS : ''}${fmtPhp(Math.abs(n), digits)}`
+}
+
+/** Compact pesos: ₱903.8M, ₱1.6B, −₱1.3K. */
+export function fmtPhpCompact(n: number | null | undefined): string {
+  if (!ok(n)) return DASH
+  const s = Math.abs(n).toLocaleString('en-US', { notation: 'compact', maximumFractionDigits: 1 })
+  return `${n < 0 ? MINUS : ''}₱${s}`
+}
+
+/** Signed compact pesos (a saving, a variance): +₱9.6M / −₱31.2M / ₱0. */
+export function fmtPhpCompactSigned(n: number | null | undefined): string {
+  if (!ok(n)) return DASH
+  return `${n > 0 ? '+' : n < 0 ? MINUS : ''}${fmtPhpCompact(Math.abs(n))}`
+}
+
+/** Metric tonnes: 60,000 t. */
+export function fmtTonnes(n: number | null | undefined, digits = 0): string {
+  if (!ok(n)) return DASH
+  return `${fmtNum(n, digits)} t`
+}
+
+/** Thousand tonnes: 60.0 kt (one decimal by default, so 950 t reads 1.0 kt rather than vanishing). */
+export function fmtKt(n: number | null | undefined, digits = 1): string {
+  if (!ok(n)) return DASH
+  return `${fmtNum(n / 1000, digits)} kt`
+}
+
+/** A unit cost per tonne in the given currency: ₱21,944 /t (whole pesos) or $347.5 /t (one decimal). */
+export function fmtPerTonne(n: number | null | undefined, currency: 'PHP' | 'USD', digits?: number): string {
+  if (!ok(n)) return DASH
+  return currency === 'PHP' ? `${fmtPhp(n, digits ?? 0)} /t` : `${fmtUsd(n, digits ?? 1)} /t`
+}
+
+/** Percentage points (coverage deltas, forecast value added): +2.3 pp. */
+export function fmtPctPoints(n: number | null | undefined, digits = 1): string {
+  if (!ok(n)) return DASH
+  return `${fmtSigned(n, digits)} pp`
+}
+
 // Fixed month names: ICU locale data varies (e.g. 'Sept' vs 'Sep').
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const dateTimeFmt = new Intl.DateTimeFormat('en-GB', {

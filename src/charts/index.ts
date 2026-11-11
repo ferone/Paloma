@@ -12,3 +12,8 @@ export { SeasonalReturnsHeatmap, type MonthlyCell, type MonthlySummaryRow } from
 export { ForwardCurveChart, type CurveNode, type CurveSeries } from './ForwardCurveChart'
 export { WindowStatsTable, type WindowRow } from './WindowStatsTable'
 export { ChartLegend, ChartTooltip, ChartEmpty, useChartWidth, type LegendItem, type TooltipRow } from './frame'
+export { CoverageLadder, type CoverageLadderProps } from './CoverageLadder'
+export { Waterfall, type WaterfallProps } from './Waterfall'
+export { ladderStacks, monthLabel, waterfallCumulative, waterfallTie, STATUS_MARKER, type LadderStacks, type WaterfallBar, type WaterfallChartLeg, type WaterfallTie } from './procurement-util'
+// The ladder's status and corridor are the engine's one implementation, re-exported under the contract's names (never recomputed chart-side).
+export { cellStatus as coverageStatus, effectiveCorridor } from '@shared/procurement/coverage'

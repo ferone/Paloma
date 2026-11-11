@@ -1,9 +1,14 @@
 import 'dotenv/config'
 import { dbPath } from '../db/client.js'
 import type { JobContext } from '../jobs/registry.js'
+import { PROC_COMMODITY_IDS, isProcCommodity, type ProcCommodityId } from '../../shared/procurement.js'
 import type { DataSourceStored } from '../../shared/procurement/dataApi.js'
+import { priceRunLine } from '../../shared/procurement/forecast.js'
 import { upcomingReleases } from './data/calendar.js'
 import { RefreshAllFailedError, dataStatus, refreshAll, type RefreshReport } from './data/refresh.js'
+import { actualsLineText } from './forecast/actuals.js'
+import { fanFor, scorecardFor } from './forecast/router.js'
+import { DEFAULT_BUDGET_SEC, DEFAULT_FORECAST_LINES, hasPriceRun, runBacktest, runLiveForecast, scoreLive, type ForecastOutcome } from './forecast/service.js'
 import { ensureProcurement } from './repo.js'
 
 // npx tsx server/procurement/cli.ts <command> key=value …   (key=value survives npm on Windows, unlike --flags)
@@ -19,6 +24,30 @@ import { ensureProcurement } from './repo.js'
 //   calendar [days=30]
 //        the releases of the next `days` days (data/calendar.ts upcomingReleases); a number it
 //        cannot use is a usage error.
+//   backtest [line=corn,soymeal] [budgetSec=1800]
+//        npm run proc:backtest -- …  — the rolling-origin forecast backtest of each line
+//        (forecast/service.ts runBacktest; about 2 min per line), then its h1-3 leaderboard
+//        (rRMSE vs futures with its CI, DM/HLN p, origins) and the origins scored per horizon.
+//   forecast [line=corn] [force=yes]
+//        npm run proc:forecast -- …  — the monthly live forecast (runLiveForecast): 'already
+//        forecast for <origin>' once a month is done (force=yes runs it again: the first vintage of
+//        every key stays), 'waiting for settles through …' until its last sessions are stored; then
+//        the fan of the stored vintages.
+//   score [line=corn]
+//        npm run proc:score -- …  — the actuals, then the live vintages due (scoreLive).
+//   The forecast commands run line= (a comma list; commodity= is the same key, as the blueprint and
+//   the Outlook's empty state write it; target= takes only price_usd), or without it the three lines
+//   whose contract history passes 96 months: corn, milling_wheat, soymeal (the jobs run every
+//   price-run line, sugar included). A line is run through its price run (feed_wheat →
+//   milling_wheat); malt has none (a usage error). They spawn Python (ml/procurement/run.py) and write
+//   the hand-off folder data/procurement/<database file name>/<line>/. Exit code 1 when a line failed.
+//   They never register the jobs: a CLI process must not fail the server's running forecast runs at
+//   start (jobs.ts). A server that boots during a CLI run (tsx watch restarts it on every save)
+//   leaves that run alone: it carries no job_runs id, and only one still 'running' days after it
+//   started (jobs.ts ORPHANED_RUN_HOURS) is failed at boot. A command and a Data Center job, or two
+//   commands, never work in the same line folder at once: the folder lock (forecast/service.ts)
+//   refuses the second, which prints '<line>: failed — the hand-off folder … is in use by process
+//   <pid> …' and exits 1.
 // Every command prints the database it reads or writes first (DB_PATH, default data/gold.db; set
 // DB_PATH=data/demo.db for the demo database) and ensures the module's reference rows before
 // anything else. Like the other CLIs it writes NO job_runs row, so the Data Center's "Last refresh"
@@ -26,13 +55,20 @@ import { ensureProcurement } from './repo.js'
 // /api/procurement/data/refresh). The per-source last-run records (procurement.data.lastRun.<id>)
 // are written either way: the cadence gate, GET /api/procurement/data/status and the Drivers tab
 // see a command-line run. OFFLINE=1 skips every network source; derived still runs. Nothing here
-// decides anything: the logic is refresh.ts's, where the tests reach it.
+// decides anything: the logic is refresh.ts's and forecast/service.ts's, where the tests reach it.
 
 const USAGE =
-  'usage: npx tsx server/procurement/cli.ts data [source=fred,wasde] [force=yes] [backfill=yes] [since=YYYY-MM-DD] | status | calendar [days=30]   (npm run proc:data -- … runs the data command)'
+  'usage: npx tsx server/procurement/cli.ts data [source=fred,wasde] [force=yes] [backfill=yes] [since=YYYY-MM-DD] | status | calendar [days=30] | backtest [line=corn] [budgetSec=1800] | forecast [line=corn] [force=yes] | score [line=corn]   (npm run proc:data|proc:backtest|proc:forecast|proc:score -- … run those commands)'
 
 /** The keys each command takes; anything else is a usage error (a misspelt `sources=` must not run every source). */
-const COMMAND_KEYS: Readonly<Record<string, readonly string[]>> = { data: ['source', 'force', 'backfill', 'since'], status: [], calendar: ['days'] }
+const COMMAND_KEYS: Readonly<Record<string, readonly string[]>> = {
+  data: ['source', 'force', 'backfill', 'since'],
+  status: [],
+  calendar: ['days'],
+  backtest: ['line', 'commodity', 'target', 'budgetSec'],
+  forecast: ['line', 'commodity', 'target', 'force'],
+  score: ['line', 'commodity', 'target'],
+}
 
 class UsageError extends Error {}
 
@@ -123,6 +159,99 @@ function calendar(args: Record<string, string>): void {
   else console.table(rows.map((r) => ({ releaseAt: r.releaseAt, source: r.source, report: r.report, label: r.label, tentative: r.tentative })))
 }
 
+// ---------------------------------------------------------------------------
+// The forecast commands
+// ---------------------------------------------------------------------------
+
+/** The run lines of a forecast command (header): line= or commodity= (a comma list), mapped to their price run; the default three without either. */
+function forecastLines(args: Record<string, string>): ProcCommodityId[] {
+  if (args.target !== undefined && args.target !== 'price_usd') throw new UsageError(`target=${args.target}: only price_usd is forecast`)
+  if (args.line !== undefined && args.commodity !== undefined && args.line !== args.commodity) throw new UsageError('line= and commodity= are the same key: give one')
+  const named = args.line ?? args.commodity
+  if (named === undefined) return [...DEFAULT_FORECAST_LINES]
+  const asked = named.split(',').map((s) => s.trim()).filter((s) => s !== '')
+  if (asked.length === 0) throw new UsageError('line= needs at least one line, e.g. line=corn')
+  const out: ProcCommodityId[] = []
+  for (const l of asked) {
+    if (!isProcCommodity(l)) throw new UsageError(`unknown line ${JSON.stringify(l)} (one of ${PROC_COMMODITY_IDS.join(', ')})`)
+    const run = priceRunLine(l)
+    if (!hasPriceRun(run)) throw new UsageError(`${l} has no listed future: no price forecast (a cost build-up applies)`)
+    if (!out.includes(run)) out.push(run)
+  }
+  return out
+}
+
+const fixed = (x: number | null | undefined, digits: number): string => (x == null ? '—' : x.toFixed(digits))
+
+/** Run one service call per line, printing each outcome; true when a line failed. */
+async function perLine(lines: readonly ProcCommodityId[], fn: (line: ProcCommodityId) => Promise<ForecastOutcome>, after?: (o: ForecastOutcome) => void): Promise<boolean> {
+  let failed = false
+  for (const line of lines) {
+    try {
+      const out = await fn(line)
+      console.log(out.message)
+      after?.(out)
+    } catch (err) {
+      failed = true
+      console.error(`${line}: failed — ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+  return failed
+}
+
+async function backtest(args: Record<string, string>): Promise<number> {
+  const lines = forecastLines(args)
+  let budgetSec = DEFAULT_BUDGET_SEC
+  if (args.budgetSec !== undefined) {
+    budgetSec = Number(args.budgetSec)
+    if (args.budgetSec.trim() === '' || !Number.isFinite(budgetSec) || budgetSec <= 0 || budgetSec > 86_400) throw new UsageError(`budgetSec=${args.budgetSec}: a number of seconds above 0 and at most 86400`)
+  }
+  const failed = await perLine(
+    lines,
+    (line) => runBacktest(ctx, line, { budgetSec }),
+    (out) => {
+      if (out.state !== 'stored') return
+      const card = scorecardFor(out.line)
+      console.log(`${out.line}: leaderboard ${card.bucket} (expanding window; ${card.status}${card.message ? `: ${card.message}` : ''})`)
+      console.table(
+        card.leaderboard.map((r) => ({
+          method: r.method,
+          rrmseVsFutures: fixed(r.rrmseVsFutures, 3),
+          ci: r.ci ? `${r.ci[0].toFixed(3)}–${r.ci[1].toFixed(3)}` : '—',
+          dmP: fixed(r.dmP, 3),
+          crpsSkill: fixed(r.crpsSkill, 3),
+          cov80: fixed(r.coverage80, 2),
+          n: r.n,
+        })),
+      )
+      console.log(`${out.line}: origins scored per horizon ${Object.entries(card.originsScored).map(([h, n]) => `h${h} ${n}`).join(', ')}; gate ${Object.entries(card.validation).map(([h, s]) => `h${h} ${s}`).join(', ')}`)
+    },
+  )
+  return failed ? 1 : 0
+}
+
+async function forecast(args: Record<string, string>): Promise<number> {
+  const lines = forecastLines(args)
+  const force = flag(args, 'force')
+  const failed = await perLine(
+    lines,
+    (line) => runLiveForecast(ctx, line, { force }),
+    (out) => {
+      if (out.state !== 'stored' || out.origin == null) return
+      const fan = fanFor(out.line, { origin: out.origin })
+      console.table(fan.rows.map((r) => ({ h: r.h, month: r.targetMonth, method: r.method ?? '—', p10: fixed(r.p10, 1), p50: fixed(r.p50, 1), p90: fixed(r.p90, 1), futures: fixed(r.futures, 1), gate: r.validation })))
+    },
+  )
+  return failed ? 1 : 0
+}
+
+async function score(args: Record<string, string>): Promise<number> {
+  const out = await scoreLive(ctx, { lines: forecastLines(args) })
+  console.log(`actuals as of ${out.asOf}: ${out.actuals.lines.map(actualsLineText).join(' · ')}`)
+  for (const l of out.lines) (l.state === 'failed' ? console.error : console.log)(l.message)
+  return out.lines.some((l) => l.state === 'failed') ? 1 : 0
+}
+
 async function main(argv: readonly string[]): Promise<number> {
   const [cmd, ...rest] = argv
   if (cmd === undefined || !Object.hasOwn(COMMAND_KEYS, cmd)) throw new UsageError(cmd === undefined ? 'no command given' : `unknown command ${JSON.stringify(cmd)}`)
@@ -133,6 +262,9 @@ async function main(argv: readonly string[]): Promise<number> {
   console.log(`database: ${dbPath()}`)
   ensureProcurement()
   if (cmd === 'data') return data(args)
+  if (cmd === 'backtest') return backtest(args)
+  if (cmd === 'forecast') return forecast(args)
+  if (cmd === 'score') return score(args)
   if (cmd === 'status') status()
   else calendar(args)
   return 0

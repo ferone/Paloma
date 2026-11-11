@@ -2,6 +2,8 @@
 // (server/db/repo.ts writeArtifact) whenever it recomputes; other domains read
 // it (readArtifact) instead of importing each other's code. Keep these small
 // and stable — rich shapes live in shared/<domain>.ts.
+import type { ProcCommodityId } from './procurement.js'
+import type { ForecastMethodId, ValidationStatus } from './procurement/forecast.js'
 import type { AssetId } from './universe.js'
 
 export const ARTIFACTS = {
@@ -13,6 +15,8 @@ export const ARTIFACTS = {
   mlPredictions: 'ml:predictions',
   /** Written by macro on every refresh. */
   macroDashboard: 'macro:dashboard',
+  /** Written by procurement after every forecast backtest, live forecast and live scoring (server/procurement/forecast/service.ts). */
+  procurementForecasts: 'procurement:forecasts',
 } as const
 
 export type Sleeve = 'etf' | 'futures' | 'physical' | 'cash' | 'equity'
@@ -102,6 +106,41 @@ export interface MacroDashboardLite {
   asOf: string
   regime: string
   drivers: MacroDriverLite[]
+}
+
+/**
+ * The price forecast of one procurement asset: the requirement line whose price_usd run it reads
+ * (FORECAST_LINE_BY_ASSET of shared/procurement/forecast.ts — wheat reads milling_wheat; barley
+ * reads malt, which has no listed future and so no run), from its latest succeeded backtest and
+ * its live vintages.
+ */
+export interface ProcurementForecastLite {
+  line: ProcCommodityId
+  target: 'price_usd'
+  /** The latest succeeded forecast backtest of the line; null before the first. */
+  backtestRunId: number | null
+  /** Last date of data that backtest saw (YYYY-MM-DD). */
+  dataThrough: string | null
+  /** Backtest origins scored at the reliability horizon (6 months; the ensemble's rmse n); 0 without a backtest. */
+  scoredOrigins: number
+  /** scoredOrigins below the 24 scored origins a scorecard needs (false for a line without a listed future: it never builds one). */
+  trackRecordBuilding: boolean
+  /** The method the fan shows at each horizon 1..12: the lowest-rRMSE method that passed the promotion gate, else 'futures'. Empty without scores. */
+  promoted: Record<number, ForecastMethodId>
+  /** The promotion gate at each horizon 1..12. Empty without scores. */
+  validation: Record<number, ValidationStatus>
+  /** The newest origin holding live vintages (YYYY-MM-DD); null before the first live forecast. */
+  liveOrigin: string | null
+  /** Live vintages of the line scored against their month's actual. */
+  liveScored: number
+  /** Why there is no scorecard: no backtest yet, fewer than 96 months of history, a gap, no listed future; null when there is one. */
+  note: string | null
+}
+
+export interface ProcurementForecastsLite {
+  asOf: string
+  /** One entry per procurement asset (corn, wheat, soymeal, sugar, barley). */
+  byAsset: Partial<Record<AssetId, ProcurementForecastLite>>
 }
 
 // ── One-release compatibility shim for stored artifacts ─────────────────────

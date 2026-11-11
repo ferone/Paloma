@@ -12,6 +12,7 @@ import { mountRoutes } from '../routes/index.js'
 import { DEFAULT_HORIZON_BAND, DEFAULT_POLICY, PERSONAS, PROC_COMMODITY_IDS, type Alert, type Approval, type Contract, type Derivation, type FreightRoute, type ProcMeta, type RequirementLine, type TariffRate } from '../../shared/procurement.js'
 import type { ApprovalRow, PolicyView } from '../../shared/procurement-views.js'
 import { tariffFor } from '../../shared/procurement/landedCost.js'
+import { createRun, storeResult } from './forecast/repo.js'
 import { budgetRate } from './fx.js'
 import { demoCounts, ensureProcurement, landedParamsFor, listCoefficients, listTariffs, upsertConsumptionModel, upsertContract, upsertPriceSnapshots, upsertRequirements, type ConsumptionModelSpec } from './repo.js'
 import { modeledRowsFor } from './requirements.js'
@@ -460,13 +461,49 @@ describe('empty states', () => {
     expect(empty.body.fx.usdPhp).toBe(PHP)
   })
 
-  it('GET /overview on an empty database: the coverage strip, no marks, no alerts, the forecast placeholder', async () => {
+  it('GET /overview on an empty database: the coverage strip, no marks, no alerts, no forecast backtest yet', async () => {
     const r = await call<ProcOverviewResponse>('GET', `${P}/overview?asOf=${AS_OF}`)
     expect(r.status).toBe(200)
     expect(r.body.coverage.map((c) => c.commodity)).toEqual([...PROC_COMMODITY_IDS])
     expect(r.body.coverage.every((c) => c.status === 'no_requirement' && c.next12mPct === null)).toBe(true)
     expect(r.body).toMatchObject({ asOf: AS_OF, policyVersion: 1, costVsBudget: [], exposure: null, alerts: { open: 0, bySeverity: { info: 0, watch: 0, breach: 0 } }, forecastSkill: { scoredOrigins: 0, ready: false }, demo: { seeded: false } })
+    expect(r.body.forecastSkill.note).toBe('No forecast backtest yet: run procurement.backtest (Data Center → Jobs) or npm run proc:backtest')
+    expect(r.body.forecastSkill.note).not.toMatch(/Stage/)
+    expect(r.body.forecastSkill.byLine.map((l) => [l.line, l.runId, l.scoredOrigins, l.ready])).toEqual(['corn', 'milling_wheat', 'soymeal', 'sugar'].map((l) => [l, null, 0, false]))
     expect(r.body.provenance.note).toMatch(/No marks yet/)
+  })
+
+  it('GET /overview forecastSkill reads the latest backtest of each price-run line: the origins scored 6 months ahead, ready from 24; /forecast is mounted behind the module gate', async () => {
+    const env = { interpreter: 'C:/Python313/python.exe', mode: 'lite' as const, versions: {} }
+    const params = { horizons: 12, minTrainMonths: 96, fixedWindowMonths: 96, methods: ['futures' as const, 'ensemble' as const], refitEvery: 12, bootstrapDraws: 1000, budgetSec: 1800, seed: 7, lite: true }
+    const manifest = { targetSource: 'contract_settles' as const, firstOrigin: '2018-05-31', originCount: {}, series: [], releases: [], modeled: [], cleanWindowFrom: {} }
+    /** A succeeded corn backtest whose ensemble and futures scored `n` origins at every horizon. */
+    const backtest = (n: number): number => {
+      const id = createRun({ kind: 'backtest', commodity: 'corn', target: 'price_usd', params, manifest, env })
+      const scores = (['futures', 'ensemble'] as const).flatMap((method) =>
+        Array.from({ length: 12 }, (_, i) => ({ method, window: 'expanding', horizon: i + 1, bucket: i < 3 ? 'h1-3' : i < 6 ? 'h4-6' : 'h7-12', metric: 'rmse', value: 10, ciLo: null, ciHi: null, n, benchmark: null, regime: null })),
+      )
+      storeResult(id, { kind: 'backtest', commodity: 'corn', target: 'price_usd', params, env, dataThrough: '2026-10-30', manifest, points: [], scores, tests: [], fva: [], runtimeSec: 1, warnings: [] }, { resultPath: 'data/procurement/test/corn/backtest_price_usd.json', summary: null })
+      return id
+    }
+    const building = backtest(12)
+    const early = (await call<ProcOverviewResponse>('GET', `${P}/overview?asOf=${AS_OF}`)).body.forecastSkill
+    expect(early).toMatchObject({ scoredOrigins: 12, ready: false })
+    expect(early.byLine[0]).toEqual({ line: 'corn', runId: building, scoredOrigins: 12, ready: false, note: null })
+    expect(early.note).toMatch(/^Origins scored 6 months ahead in the latest backtest of each line: corn 12 · milling_wheat — no forecast backtest of milling_wheat yet .* \(track record building: a scorecard needs 24\)$/)
+
+    const ready = backtest(95)
+    const skill = (await call<ProcOverviewResponse>('GET', `${P}/overview?asOf=${AS_OF}`)).body.forecastSkill
+    expect(skill).toMatchObject({ scoredOrigins: 95, ready: true })
+    expect(skill.byLine[0]).toMatchObject({ runId: ready, scoredOrigins: 95, ready: true })
+    expect(skill.note).not.toMatch(/track record building/)
+
+    const runs = await call<{ rows: { id: number }[] }>('GET', `${P}/forecast/runs`)
+    expect(runs.status).toBe(200)
+    expect(runs.body.rows.map((r) => r.id)).toEqual([ready, building])
+    expect((await call<{ status: string; scoredOrigins: number }>('GET', `${P}/forecast/corn/scorecard`)).body).toMatchObject({ status: 'ok', scoredOrigins: 95 })
+    setEnabledModules(['fund'])
+    expect((await call('GET', `${P}/forecast/runs`)).status).toBe(403)
   })
 
   it('POST /alerts/recompute raises the data_stale rows of an empty store; ack stamps the persona', async () => {

@@ -57,9 +57,14 @@
 //   patches, governance, overrides and budgetsFromStrip audit themselves.
 // - GET /overview is the domain summary: the coverage strip (coverageSummaryAll), cost vs budget
 //   from the latest mark of every line, the group totals from the latest group mark, the open alert
-//   counts and the forecast-skill placeholder until Stage 7. The hub declares no overview type and
+//   counts and the forecast skill (forecast/service.ts forecastSkillSummary: per price-run line the
+//   origins its latest succeeded backtest scored at RELIABILITY_HORIZON, ready from
+//   MIN_SCORED_ORIGINS; read from the stored runs, never Python). The hub declares no overview type and
 //   shared/procurement-views.ts ProcOverview is the Stage 6 page view (GET /views/overview), so the
 //   shape is declared here. demo.seeded ignores the audit log, which a demo clear keeps by design.
+// - The price forecasts' surface — /forecast/* (scorecard, fan, hedgehog, FVA, live vintages, runs
+//   and POST /forecast/run, which starts procurement.backtest or procurement.forecast) — is
+//   forecast/router.ts, mounted after the data layer's with this file's `wrap` handed in.
 // - GET /risk reruns the mark job's group simulation (jobs.ts simulateGroup) on fresh ladders and
 //   writes nothing; GET /calendar serves the release calendar's default window (data/calendar.ts
 //   calendarView: 7 days back to 60 ahead of now, `next` the first row after now), while the data
@@ -131,6 +136,8 @@ import { calendarView } from './data/calendar.js'
 import { createDataRouter } from './data/router.js'
 import { DecisionInputError, decisionBacktest, recordDecision, scoreDecisions } from './decisions.js'
 import { exposureView } from './exposure.js'
+import { createForecastRouter } from './forecast/router.js'
+import { forecastSkillSummary, type ForecastSkillSummary } from './forecast/service.js'
 import { FX_FIX, audPhp, budgetRate, fxQuoteFor, governanceFx } from './fx.js'
 import { GovernanceError, personaOf, personaResponse, submit, transition } from './governance.js'
 import { registerProcurementJobs, simulateGroup } from './jobs.js'
@@ -241,6 +248,8 @@ router.use((_req, res, next) => {
 
 // The data layer's surface (Stage 7, data/router.ts): behind the same module gate and middleware.
 router.use('/data', createDataRouter(wrap))
+// The price forecasts' surface (Stage 8, forecast/router.ts): the same gate, middleware and wrapper.
+router.use('/forecast', createForecastRouter(wrap))
 
 // ---------------------------------------------------------------------------
 // Meta, persona
@@ -979,8 +988,8 @@ export interface ProcOverviewResponse {
   /** The latest group mark: cost-at-risk, budget-at-risk, earnings-at-risk and the totals the mark job stored; null before the first mark. */
   exposure: { asOf: string; expectedCostPhp: number; cfar95Php: number; budgetPhp: number | null; budgetAtRisk: number | null; earningsAtRiskPhp: number | null; totals: Record<string, unknown> } | null
   alerts: { open: number; bySeverity: Record<AlertSeverity, number> }
-  /** Scorecard readiness placeholder until the forecast pipeline (Stage 7) scores origins. */
-  forecastSkill: { scoredOrigins: number; ready: boolean; note: string }
+  /** Scorecard readiness: the most origins any price-run line's latest backtest scored at RELIABILITY_HORIZON, ready from MIN_SCORED_ORIGINS, with every line under byLine. */
+  forecastSkill: ForecastSkillSummary
   demo: ProcMeta['demo']
   provenance: Provenance
 }
@@ -1006,7 +1015,7 @@ router.get(
         ? { asOf: group.asOf, expectedCostPhp: group.risk.expectedCostPhp, cfar95Php: group.risk.cfar95Php, budgetPhp: group.risk.budgetPhp, budgetAtRisk: group.risk.budgetAtRisk, earningsAtRiskPhp: group.risk.earningsAtRisk?.quarterlyMtmSwing95Php ?? null, totals: group.totals }
         : null,
       alerts: { open: open.length, bySeverity },
-      forecastSkill: { scoredOrigins: 0, ready: false, note: 'Forecast scorecards arrive with Stage 7: no origins scored yet' },
+      forecastSkill: forecastSkillSummary(),
       demo: { seeded, db: basename(dbPath()) },
       provenance: provenance('coverageSummaryAll · proc_marks · proc_marks_group · proc_alerts', asOf, {
         modeled: true,

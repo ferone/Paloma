@@ -1,13 +1,35 @@
 // Jobs of the Commodity Procurement module. contract.md §3.4c names six — procurement.data.refresh,
 // procurement.mark, procurement.forecast, procurement.score, procurement.strategy and
-// procurement.backtest — and this version registers two: the data refresh (Stage 7) and the daily
-// mark; the forecast, score and strategy jobs arrive with Blueprint D's later stages. The data
+// procurement.backtest — and this version registers five: the data refresh (Stage 7), the daily
+// mark and the three forecast jobs (Stage 8); procurement.strategy arrives with Stage 9, which also
+// adds its decision backtest to procurement.backtest. The data
 // refresh is data/refresh.ts refreshAll: every source in order, cadence-gated, offline-safe, one
 // last-run record per source; it skips itself when the module is off, validates its params
 // (shared/procurement/dataApi.ts refreshBodySchema: only, force, backfill, since; the scheduler
 // passes none) inside the registered promise, returns the run summary and fails only when every
 // selected source failed. Its name is DRIVER_JOB of shared/procurement/drivers.ts, the job the
 // Drivers tab names, and the Data Center's freshness matches it with LIKE 'procurement.data.%'.
+// The forecast jobs (forecast/service.ts does the work; none is in DEFAULT_SCHEDULE yet):
+// - procurement.forecast: the monthly live forecast of every price-run line (forecast/actuals.ts
+//   priceRunLines: corn, milling_wheat, soymeal, sugar), or of params.line; params.force re-runs an
+//   origin already forecast. Daily-safe: each line answers 'already forecast for <origin>' once its
+//   month is done, 'waiting for settles through …' until the month's last sessions are stored, and
+//   the needs-96-months sentence without Python.
+// - procurement.score: the actuals (the single actuals writer) then the live vintages due.
+// - procurement.backtest: the forecast backtests (≈ 2 min per line on this machine; params.budgetSec).
+// - The three write the same hand-off folders (export.ts rewrites a line's inputs before every
+//   command), so none starts while another of them runs: each refuses with JobBusyError inside its
+//   promise (the scheduler's path) and POST /api/procurement/forecast/run checks first (a 409).
+//   Across processes (a CLI command beside the server), the folder lock of forecast/service.ts
+//   refuses the second command on the same line folder: that line fails with the holder's pid.
+// - Each skips itself when the module is off and validates its params inside the registered promise
+//   (every key optional: Data Center → Jobs and the scheduler pass none). A line that fails does not
+//   stop the others; the run fails only when every line it ran failed.
+// - registerProcurementJobs fails the forecast runs a previous server process left 'running'
+//   (failInterruptedForecastRuns): every run carrying a job_runs id — the registry started it, and no
+//   job survives a restart — but a run without one (a CLI command, maybe still running in its own
+//   process while tsx watch restarts the server) only once it is older than ORPHANED_RUN_HOURS,
+//   longer than any pipeline timeout. The CLI never registers, so a CLI run never fails the server's.
 // Decisions a reader must know about the mark:
 // - The mark is one pass over every line: the ladders (coverageFor, once), the exposure view on
 //   those ladders, one group simulation and then one proc_marks row per line carrying its risk
@@ -47,9 +69,9 @@
 // - The registered wrapper is async so a bad params body rejects into the registry's .catch and the
 //   run closes as failed; a synchronous throw would leave the job 'running' until restart.
 import { z } from 'zod'
-import { registerJob, type JobContext } from '../jobs/registry.js'
+import { JobBusyError, jobStatus, registerJob, type JobContext } from '../jobs/registry.js'
 import { isModuleEnabled } from '../lib/modules.js'
-import { isFxHedge, isoDateSchema, tagSchema, type Contract, type CoverageCell, type CoverageResponse, type ExposureView, type FxQuote, type Hedge, type HedgeRoot, type ProcCommodityId, type ProcPolicy } from '../../shared/procurement.js'
+import { commoditySchema, isFxHedge, isoDateSchema, tagSchema, type Contract, type CoverageCell, type CoverageResponse, type ExposureView, type FxQuote, type Hedge, type HedgeRoot, type ProcCommodityId, type ProcPolicy } from '../../shared/procurement.js'
 import { refreshBodySchema, type RefreshBody } from '../../shared/procurement/dataApi.js'
 import { DRIVER_JOB } from '../../shared/procurement/drivers.js'
 import { bookTag, formatPhp, recomputeAlerts } from './alerts.js'
@@ -57,6 +79,8 @@ import { coverageFor, referenceUsdTFor } from './coverage.js'
 import { refreshAll } from './data/refresh.js'
 import { scoreDecisions } from './decisions.js'
 import { exposureView } from './exposure.js'
+import { failRun, listRuns } from './forecast/repo.js'
+import { backtestTimeoutMs, priceRunLines, requireRunLine, runBacktest, runLiveForecast, scoreLive, type ForecastOutcome } from './forecast/service.js'
 import { FX_FIX, audPhp, fxRate } from './fx.js'
 import { BUDGET_ORIGINS } from './landedCost.js'
 import { budgetFor, currentPolicy, ensureProcurement, listContracts, listHedges, upsertGroupMark, upsertMark, withTransaction, type MarkRow } from './repo.js'
@@ -65,12 +89,55 @@ import { MAX_PATHS, MIN_PATHS, estimateFactors, simulateCost, type CfarSimulatio
 export const JOB_MARK = 'procurement.mark'
 /** The data refresh job (header): the literal the Drivers tab names (DRIVER_JOB) and the freshness pattern 'procurement.data.%' matches. */
 export const JOB_DATA_REFRESH: typeof DRIVER_JOB = DRIVER_JOB
-/** The module's six job names (contract.md §3.4c); JOB_DATA_REFRESH and JOB_MARK are registered by this version. */
+export const JOB_FORECAST = 'procurement.forecast'
+export const JOB_SCORE = 'procurement.score'
+export const JOB_BACKTEST = 'procurement.backtest'
+/** The module's six job names (contract.md §3.4c); all but procurement.strategy (Stage 9) are registered by this version. */
 export const PROCUREMENT_JOBS = ['procurement.data.refresh', 'procurement.mark', 'procurement.forecast', 'procurement.score', 'procurement.strategy', 'procurement.backtest'] as const
 export type ProcurementJob = (typeof PROCUREMENT_JOBS)[number]
 export const MARK_DESCRIPTION = 'Daily procurement mark: prices, coverage ladders, exposure/MTM, group CFaR/EaR, decision scoring, alerts'
 export const DATA_REFRESH_DESCRIPTION = 'Procurement data: IMF / FRED prices, agtransport freight, BSP and ECB FX, NOAA ENSO, PSA, SRA, WASDE / PSD / NASS releases, GAIN reports (cadence-gated, offline-safe)'
+export const FORECAST_DESCRIPTION = 'Monthly live price forecasts of every line with a listed future: one run per month-end origin, kept as immutable vintages (params line, force)'
+export const SCORE_DESCRIPTION = 'Monthly actuals from the contract settles, then the live forecasts whose target month ended are scored (params line)'
+export const BACKTEST_DESCRIPTION = 'Rolling-origin forecast backtests of every lite method against the futures benchmark, about 2 min per line (params line, budgetSec)'
 export const SKIPPED_MODULE_OFF = 'skipped: Commodity Procurement is switched off in Settings → Modules'
+
+/** The jobs that write the forecast hand-off folders: never two at once (header). */
+export const FORECAST_FOLDER_JOBS = [JOB_FORECAST, JOB_SCORE, JOB_BACKTEST] as const
+
+/** Refuse (JobBusyError) while another forecast-folder job runs (header). */
+export function assertForecastJobsIdle(self: string): void {
+  for (const other of FORECAST_FOLDER_JOBS) {
+    if (other !== self && jobStatus(other)?.state === 'running') throw new JobBusyError(`${other} is running; ${self} starts once it finishes (both write the forecast hand-off folders)`)
+  }
+}
+
+/** procurement.forecast params (every key optional: the scheduler passes none). */
+export const forecastJobParamsSchema = z.strictObject({
+  /** One line (its price run: feed_wheat runs milling_wheat); every price-run line when omitted. */
+  line: commoditySchema.optional(),
+  /** Forecast again an origin already forecast (a new run; the first vintage of every key stays). */
+  force: z.boolean().optional(),
+})
+/** procurement.score params. */
+export const scoreJobParamsSchema = z.strictObject({ line: commoditySchema.optional() })
+/** The largest params.budgetSec procurement.backtest takes (one day; the CLI's cap too). */
+export const MAX_BACKTEST_BUDGET_SEC = 86_400
+/** procurement.backtest params. */
+export const backtestJobParamsSchema = z.strictObject({
+  line: commoditySchema.optional(),
+  /** run.py --budget-sec: passes not started once it is spent are skipped, with a warning (default 1800). */
+  budgetSec: z.number().positive().max(MAX_BACKTEST_BUDGET_SEC).optional(),
+})
+/**
+ * Hours after which a forecast run without a job_runs id (a CLI command) still 'running' is failed
+ * at boot (header): a day beyond the longest pipeline timeout — a backtest at MAX_BACKTEST_BUDGET_SEC
+ * times out after 48 h 10 min — so the process that ran it has stopped.
+ */
+export const ORPHANED_RUN_HOURS = Math.ceil(backtestTimeoutMs(MAX_BACKTEST_BUDGET_SEC) / 3_600_000) + 24
+export type ForecastJobParams = z.input<typeof forecastJobParamsSchema>
+export type ScoreJobParams = z.input<typeof scoreJobParamsSchema>
+export type BacktestJobParams = z.input<typeof backtestJobParamsSchema>
 
 /** The data refresh job's params: the POST /api/procurement/data/refresh body (only, force, backfill, since; unknown keys refused). */
 export const dataRefreshParamsSchema = refreshBodySchema
@@ -307,12 +374,122 @@ export async function runDataRefresh(ctx: JobContext = noop, params: unknown = {
   return (await refreshAll(ctx, p)).summary
 }
 
+// ---------------------------------------------------------------------------
+// The forecast jobs (header; forecast/service.ts does the work)
+// ---------------------------------------------------------------------------
+
+/**
+ * Run `fn` for each line, one after the other, each on its slice of the progress bar; a line that
+ * throws is reported ('<line>: failed — <reason>') and the next one still runs. Returns the job
+ * summary; throws it when every line that RAN (stored or failed) failed — a line that only answered
+ * a state (no origin, already forecast, waiting) never masks the others' failure: without Python,
+ * every line with history fails and the run fails, sugar's needs-96-months answer notwithstanding.
+ */
+async function eachLine(job: string, ctx: JobContext, lines: readonly ProcCommodityId[], fn: (lineCtx: JobContext, line: ProcCommodityId) => Promise<ForecastOutcome>): Promise<string> {
+  const outcomes: ForecastOutcome[] = []
+  for (const [i, line] of lines.entries()) {
+    const lineCtx: JobContext = { ...ctx, progress: (f, m) => ctx.progress((i + Math.max(0, Math.min(1, f))) / lines.length, m) }
+    try {
+      const out = await fn(lineCtx, line)
+      ctx.log(out.message)
+      outcomes.push(out)
+    } catch (err) {
+      const message = `${line}: failed — ${err instanceof Error ? err.message : String(err)}`
+      ctx.log(message)
+      outcomes.push({ line, state: 'failed', runId: null, origin: null, message })
+    }
+  }
+  const summary = `${job}: ${outcomes.map((o) => o.message).join(' · ')}`
+  if (allRanFailed(outcomes)) throw new Error(summary)
+  return summary
+}
+
+/** Every line that ran (stored or failed) failed — the rule of eachLine and of procurement.score. */
+function allRanFailed(outcomes: readonly ForecastOutcome[]): boolean {
+  const ran = outcomes.filter((o) => o.state === 'stored' || o.state === 'failed')
+  return ran.length > 0 && ran.every((o) => o.state === 'failed')
+}
+
+/** The run lines a job covers: params.line's price run, else every price-run line. */
+const jobLines = (line: ProcCommodityId | undefined): ProcCommodityId[] => (line ? [requireRunLine(line)] : priceRunLines())
+
+/**
+ * procurement.forecast (header): skips itself when the module is off; validates its params; refuses
+ * while procurement.backtest or procurement.score runs; then the monthly live forecast of each line.
+ */
+export async function runForecastJob(ctx: JobContext = noop, params: unknown = {}): Promise<string> {
+  if (!isModuleEnabled('procurement')) return SKIPPED_MODULE_OFF
+  const p = forecastJobParamsSchema.parse(params ?? {})
+  assertForecastJobsIdle(JOB_FORECAST)
+  ensureProcurement()
+  return eachLine(JOB_FORECAST, ctx, jobLines(p.line), (lineCtx, line) => runLiveForecast(lineCtx, line, { force: p.force }))
+}
+
+/**
+ * procurement.score (header): skips itself when the module is off; validates its params; refuses
+ * while procurement.forecast or procurement.backtest runs; then the actuals and the live scores.
+ * Fails only when every line it ran scoring for failed.
+ */
+export async function runScoreJob(ctx: JobContext = noop, params: unknown = {}): Promise<string> {
+  if (!isModuleEnabled('procurement')) return SKIPPED_MODULE_OFF
+  const p = scoreJobParamsSchema.parse(params ?? {})
+  assertForecastJobsIdle(JOB_SCORE)
+  ensureProcurement()
+  const out = await scoreLive(ctx, { lines: jobLines(p.line) })
+  for (const l of out.lines) ctx.log(l.message)
+  const summary = `${JOB_SCORE}: ${out.message}`
+  if (allRanFailed(out.lines)) throw new Error(summary)
+  return summary
+}
+
+/**
+ * procurement.backtest (header): skips itself when the module is off; validates its params; refuses
+ * while procurement.forecast or procurement.score runs; then the forecast backtest of each line.
+ */
+export async function runBacktestJob(ctx: JobContext = noop, params: unknown = {}): Promise<string> {
+  if (!isModuleEnabled('procurement')) return SKIPPED_MODULE_OFF
+  const p = backtestJobParamsSchema.parse(params ?? {})
+  assertForecastJobsIdle(JOB_BACKTEST)
+  ensureProcurement()
+  return eachLine(JOB_BACKTEST, ctx, jobLines(p.line), (lineCtx, line) => runBacktest(lineCtx, line, { budgetSec: p.budgetSec }))
+}
+
+/**
+ * Fail the forecast runs a previous server process left 'running' (header; registerProcurementJobs
+ * calls it at boot): every one carrying a job_runs id, and one without (a CLI command, which runs in
+ * its own process and may still be working) only once it started more than ORPHANED_RUN_HOURS before
+ * `now`. Each is failed with failRun (its duration runs to this call). Returns the runs failed.
+ */
+export function failInterruptedForecastRuns(now: number = Date.now()): number {
+  const orphanedBefore = now - ORPHANED_RUN_HOURS * 3_600_000
+  const at = new Date(now).toISOString()
+  let failed = 0
+  for (const run of listRuns({ status: 'running', limit: 1000 })) {
+    const byJob = run.jobRunId != null
+    if (!byJob && !(Date.parse(run.startedAt) < orphanedBefore)) continue
+    const why = byJob
+      ? 'Interrupted: the server restarted while its job ran (no job survives a restart)'
+      : `Interrupted: a command-line run still running ${ORPHANED_RUN_HOURS} h after it started (the process running it stopped)`
+    if (failRun(run.id, why, at)) failed++
+  }
+  return failed
+}
+
 let registered = false
 
-/** Register the module's jobs with the shared registry, once per process: the data refresh and the mark. Each validates its params inside the promise, so a bad body fails the run instead of wedging it (header). */
+/**
+ * Register the module's jobs with the shared registry, once per process: the data refresh, the mark
+ * and the three forecast jobs. Each validates its params inside the promise, so a bad body fails the
+ * run instead of wedging it (header). First fails the forecast runs a previous server left running
+ * (failInterruptedForecastRuns: a CLI command's run is left to its own process).
+ */
 export function registerProcurementJobs(): void {
   if (registered) return
   registered = true
+  failInterruptedForecastRuns()
   registerJob(JOB_DATA_REFRESH, DATA_REFRESH_DESCRIPTION, async (ctx, params) => runDataRefresh(ctx, params))
   registerJob(JOB_MARK, MARK_DESCRIPTION, async (ctx, params) => runMark(ctx, (params ?? {}) as MarkParams))
+  registerJob(JOB_FORECAST, FORECAST_DESCRIPTION, async (ctx, params) => runForecastJob(ctx, params))
+  registerJob(JOB_SCORE, SCORE_DESCRIPTION, async (ctx, params) => runScoreJob(ctx, params))
+  registerJob(JOB_BACKTEST, BACKTEST_DESCRIPTION, async (ctx, params) => runBacktestJob(ctx, params))
 }

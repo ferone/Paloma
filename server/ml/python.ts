@@ -1,11 +1,13 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { ML_DEVICE_MODES, type MlDeviceMode, type MlPythonStatus } from '../../shared/ml.js'
 import { getSetting } from '../db/repo.js'
 
 // Locates the Python interpreter (same order as ml/run.mjs) and runs
-// ml/pipeline.py, streaming its `PROGRESS <f> <msg>` lines.
+// ml/pipeline.py, streaming its `PROGRESS <f> <msg>` lines. The spawn and the
+// PROGRESS / RESULT protocol live in spawnPipeline, which the procurement
+// forecasting bridge (server/procurement/python.ts) shares with its own interpreter.
 //
 // Every probe is asynchronous: importing torch and xgboost takes 10–20 s on a cold machine, and
 // a synchronous spawn here once froze the whole API (every other request queued behind it) the
@@ -186,11 +188,54 @@ export async function runPipeline(
 ): Promise<string> {
   const python = await resolvePython()
   if (!python) throw new Error('No Python interpreter found (set ML_PYTHON or create ml/.venv)')
+  return spawnPipeline(python, PIPELINE, args, pyEnv(opts.device ?? mlDeviceMode()), onProgress)
+}
+
+/** setTimeout's ceiling (2^31 − 1 ms, about 24.8 days): a longer delay fires after 1 ms instead. */
+const MAX_TIMEOUT_MS = 2_147_483_647
+
+/**
+ * Spawn `<python> <script> <args>` with exactly `env` (pass the whole environment: nothing is
+ * added) and follow the pipeline protocol on stdout: every `PROGRESS <0..1> <message>` line calls
+ * `onProgress`, and the last `RESULT <path>` line is the value the promise resolves with once the
+ * process exits 0. Any other ending rejects: a spawn failure with the spawn error itself, a
+ * non-zero exit (or an exit 0 without a RESULT line) with
+ * `<script file name> <args[0]> exited with <code>: <the last three stderr lines joined by ' | ', or 'no output'>`.
+ * Never blocks the event loop. `timeoutMs` (default none: runPipeline passes none) kills a child
+ * still running after that long and rejects with
+ * `<script file name> <args[0]> timed out after <s> s: <the same stderr tail>`. It must be a finite
+ * number of milliseconds above 0 and at most 2^31 − 1: anything else (0, a negative number, NaN,
+ * Infinity, null — which would kill a healthy child at once and call it a timeout) rejects with a
+ * RangeError before anything is spawned.
+ */
+export function spawnPipeline(
+  python: string,
+  script: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  onProgress: (fraction: number, message: string) => void,
+  opts: { timeoutMs?: number } = {},
+): Promise<string> {
+  const name = basename(script)
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(python, [PIPELINE, ...args], { env: pyEnv(opts.device ?? mlDeviceMode()), windowsHide: true })
+    const { timeoutMs } = opts
+    if (timeoutMs !== undefined && !(Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMEOUT_MS)) {
+      reject(new RangeError(`${name} ${args[0]}: timeoutMs must be a number of milliseconds above 0 and at most ${MAX_TIMEOUT_MS}, not ${String(timeoutMs)}`))
+      return
+    }
+    const child = spawn(python, [script, ...args], { env, windowsHide: true })
     let resultPath: string | null = null
     let buf = ''
+    let timedOut = false
     const errTail: string[] = []
+    const timer =
+      timeoutMs === undefined
+        ? null
+        : setTimeout(() => {
+            if (child.exitCode !== null || child.signalCode !== null) return // exited; its pipes are closing
+            timedOut = true
+            child.kill()
+          }, timeoutMs)
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => {
@@ -209,10 +254,16 @@ export async function runPipeline(
       errTail.push(...chunk.split(/\r?\n/).map((l) => l.trim()).filter(Boolean))
       if (errTail.length > 20) errTail.splice(0, errTail.length - 20)
     })
-    child.on('error', reject)
+    child.on('error', (error) => {
+      if (timer) clearTimeout(timer)
+      reject(error)
+    })
     child.on('close', (code) => {
-      if (code === 0 && resultPath) resolvePromise(resultPath)
-      else reject(new Error(`pipeline.py ${args[0]} exited with ${code}: ${errTail.slice(-3).join(' | ') || 'no output'}`))
+      if (timer) clearTimeout(timer)
+      const tail = errTail.slice(-3).join(' | ') || 'no output'
+      if (timedOut) reject(new Error(`${name} ${args[0]} timed out after ${(timeoutMs ?? 0) / 1000} s: ${tail}`))
+      else if (code === 0 && resultPath) resolvePromise(resultPath)
+      else reject(new Error(`${name} ${args[0]} exited with ${code}: ${tail}`))
     })
   })
 }

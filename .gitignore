@@ -39,6 +39,11 @@ ml/.venv/
 ml/__pycache__/
 .pytest_cache/
 
+# Procurement forecasting pipeline (Python): its own venv (npm run proc:venv) and bytecode caches.
+# Its hand-off files and RESULT JSON live under data/procurement/, already ignored with /data/.
+ml/.venv-proc/
+ml/procurement/**/__pycache__/
+
 # Playwright e2e output
 test-results/
 playwright-report/

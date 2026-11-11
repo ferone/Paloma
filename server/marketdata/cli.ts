@@ -1,6 +1,9 @@
+import { basename, resolve } from 'node:path'
 import { DATABENTO_HISTORY_START, DATABENTO_ROOTS, DATABENTO_SCHEMAS, isDatabentoRoot, type DatabentoRoot, type DatabentoSchema } from '../../shared/marketdata.js'
+import { dbPath } from '../db/client.js'
 import { env } from '../lib/env.js'
 import type { JobContext } from '../jobs/registry.js'
+import { COPY_TABLES, copyMarketData } from './copy.js'
 import { estimate } from './databento/cost.js'
 import { freshness } from './freshness.js'
 import { databentoClient, runBackfill, runCfImport, runIncremental } from './jobs.js'
@@ -13,6 +16,9 @@ import { ingestYahoo } from './yahoo.js'
 //   data:backfill  roots=GC start=… [maxCost=5] confirm=yes                             PAID
 //   data:incremental [maxCost=1]                                                        PAID (small)
 //   data:import-cf [cf=<CommodityFutures/data>] [roots=ZC,ZW,ZS,SB] confirm=yes         FREE ($0 import of the sibling repo's store; dry run without confirm)
+//   data:copy-from from=data/gold.db [tables=contracts,contract_bars,…] confirm=yes      FREE (market data from another local database into DB_PATH — a demo or test
+//                                                                                        database reuses the history the real one holds; never the spend ledger, settings or
+//                                                                                        any domain table; refuses the real database as the target; dry run without confirm)
 
 const args = Object.fromEntries(
   process.argv
@@ -67,8 +73,20 @@ async function main(cmd: string | undefined): Promise<void> {
       if (dryRun) console.log('Dry run: nothing written. Add confirm=yes to import.')
       return
     }
+    case 'copy-from': {
+      if (!args.from) throw new Error('copy-from needs from=<path of the source database>, e.g. from=data/gold.db')
+      const target = dbPath()
+      if (resolve(args.from) === target) throw new Error(`The source and the target are the same database (${target}); set DB_PATH to the database to fill`)
+      if (basename(target).toLowerCase() === 'gold.db') throw new Error('Refusing to copy INTO the real database (data/gold.db): this command fills a demo or test database — set DB_PATH, e.g. DB_PATH=data/demo.db')
+      const dryRun = args.confirm !== 'yes'
+      const report = copyMarketData({ from: args.from, tables: args.tables ? args.tables.split(',') : undefined, dryRun, onTable: (t, n) => console.log(`${dryRun ? 'counted' : 'copied'} ${t}: ${n} source rows`) })
+      console.log(`${report.from} → ${target}`)
+      console.table(report.tables.map((r) => ({ table: r.table, sourceRows: r.sourceRows, before: r.before, after: r.after, added: r.after - r.before })))
+      if (dryRun) console.log(`Dry run: nothing written. Add confirm=yes to copy ${COPY_TABLES.join(', ')}.`)
+      return
+    }
     default:
-      throw new Error(`Unknown command '${cmd}'. Use freshness | yahoo | estimate | backfill | incremental | import-cf`)
+      throw new Error(`Unknown command '${cmd}'. Use freshness | yahoo | estimate | backfill | incremental | import-cf | copy-from`)
   }
 }
 

@@ -12,7 +12,8 @@
 //     a 404 from a JSON API (expect 'json' or no expect) stays an HttpError;
 //   • spaces requests per host from timestamps (usda.gov 1 s, psa.gov.ph 1 s, bsp.gov.ph 2 s):
 //     the slot is reserved synchronously so parallel pulls queue instead of bursting, and the
-//     wait is an unref'd timer that never keeps the process alive.
+//     wait is an ordinary (ref'd) timer — the caller awaits it, so it must hold a CLI process
+//     open until the next request starts.
 // A fetchImpl can be injected (tests use a fake; nothing here touches the network in a test).
 
 export const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
@@ -148,8 +149,11 @@ interface Clock {
 
 const realClock: Clock = {
   now: () => Date.now(),
-  // unref: a pending wait must never keep a CLI or a test runner alive.
-  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms).unref()),
+  // A ref'd timer on purpose: the caller AWAITS this wait, and in a CLI nothing else holds the
+  // event loop open between two requests — an unref'd timer let `proc:data` exit with code 0 in
+  // the middle of a pull (the live WASDE backfill stopped silently after three monthly files).
+  // The wait is at most one host interval (≤ 2 s), so it never delays a shutdown noticeably.
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }
 let clock: Clock = realClock
 

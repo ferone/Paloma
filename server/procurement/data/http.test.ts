@@ -261,6 +261,33 @@ describe('per-host spacing', () => {
     await expect(procFetch('https://www.usda.gov/b.csv', { fetchImpl: f })).rejects.toBeInstanceOf(OfflineError)
     expect(slept).toEqual([])
   })
+
+  it("the real wait is a ref'd timer: an awaited wait must hold a CLI process open (an unref'd one let a live pull exit with code 0 after three files)", async () => {
+    let now = 0
+    __setClockForTests({ now: () => now }) // the REAL sleep on a controlled clock: the second request waits 20 ms
+    const timers: NodeJS.Timeout[] = []
+    const realSetTimeout = globalThis.setTimeout
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+      const t = realSetTimeout(fn, ms)
+      timers.push(t)
+      return t
+    }) as unknown as typeof setTimeout)
+    try {
+      const { f, calls } = fake(() => csv('x\n'))
+      await procFetch('https://www.usda.gov/a.csv', { fetchImpl: f })
+      expect(timers).toHaveLength(0) // the first request to a host never waits
+      now = 980
+      const pending = procFetch('https://www.usda.gov/b.csv', { fetchImpl: f })
+      // The wait is created before procFetch first yields, so it is observable here, still pending.
+      expect(timers).toHaveLength(1)
+      expect(timers[0].hasRef()).toBe(true)
+      expect(calls).toHaveLength(1) // the second request has not started yet
+      await pending
+      expect(calls).toHaveLength(2)
+    } finally {
+      spy.mockRestore()
+    }
+  })
 })
 
 describe('body helpers', () => {

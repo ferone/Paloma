@@ -1,26 +1,29 @@
 // The price target of the forecasting pipeline (Stage 8, facts §2.4) and the contract-bar reads the
 // whole export layer shares. y(M) for a delivery month M is the MEAN of the daily closes, dated
-// inside calendar month M, of the contract covering M (prices.ts coveringMonth: the first active
-// month on or after M — February and March corn both price off ZCH), converted to USD/t with the
-// universe tonne factor (usdPerTonne: ¢/bu × 0.393683 for corn). Decisions a reader must know:
+// inside calendar month M, of the contract covering M — the first active month on or after M whose
+// contract still TRADES in M (tradingCoverMonth: its last trade, from the exchange calendar of
+// server/quant/universe/contracts.ts, falls on or after the first day of M). February and March
+// corn both price off ZCH, which trades until the business day before the 15th of March; an ICE
+// No. 11 sugar contract stops on the last business day of the month BEFORE its contract month, so
+// March sugar prices off SBK (May), not the expired SBH — the strip uses the same rule, so a target
+// and its futures benchmark always name one contract. Converted to USD/t with the universe tonne
+// factor (usdPerTonne: ¢/bu × 0.393683 for corn). Decisions a reader must know:
 // - Floor. A month needs MIN_TARGET_BARS = 5 closes (shared/procurement/forecast.ts; facts §2.4 — not
 //   the blueprint's 10: a contract trades only 9–10 sessions in its own expiry month). Below the floor
 //   a month INSIDE the series is a GAP: its row keeps the contract and the count with an empty y,
 //   it is listed in `gaps`, and nothing is refused here — the Python loader refuses a gapped series
 //   and names the months. Months before the first month that meets the floor are the start of the
-//   history, not gaps: they are skipped and said in `notes`. Known consequence: an ICE sugar (SB)
-//   contract stops trading on the last business day of the month BEFORE its contract month, so under
-//   this rule every SB delivery month (Mar / May / Jul / Oct) has no close of its covering contract
-//   and is a gap of 0 (32 of 95 months on the demo database) — so the export writes no origin for
-//   sugar (export.ts: no origin while the series has a gap).
+//   history, not gaps: they are skipped and said in `notes`. (Under the plain "first active month on
+//   or after M" rule every SB delivery month was a gap of 0 — 32 of 95 months on the demo database —
+//   which tradingCoverMonth removes.)
 // - Complete months only. The as-of only CUTS the bars (nothing dated after it is read). A month is
 //   a target only when it has ended AND the store holds a bar of the root dated after its last day:
 //   on a stale database (the nightly pull failed) a month the calendar has closed but whose last
 //   sessions are missing is never averaged — it waits, and `notes` says why. Since every bar read
 //   is on or before the as-of, the as-of month itself (not ended, even on its last day) is never a
 //   target. A live vintage is immutable: a partial month must never become one's origin value.
-// - Same rules as prices.ts. The covering rule and the symbols are prices.ts's (coveringMonth,
-//   contractSymbol, rootOf); the bars are the root's canonical contract symbols in contract_bars
+// - Same symbols as prices.ts. The symbols and roots are prices.ts's (contractSymbol, rootOf; the
+//   covering rule starts from its coveringMonth); the bars are the root's canonical contract symbols in contract_bars
 //   ('ZCH27': root, month code, two-digit year — never a continuous front) with close > 0, the GLOB
 //   and filter prices.ts uses. No later-contract substitution (deliverySettle) and no snapshot
 //   fallback (settleFor): a target is the covering contract's own closes or a gap.
@@ -29,7 +32,28 @@ import { getDb } from '../../db/client.js'
 import { MIN_TARGET_BARS, MIN_TRAIN_MONTHS } from '../../../shared/procurement/forecast.js'
 import { HEDGE_ROOT_SPECS, PROC_COMMODITIES, addMonths, isCalendarDate, isMonth, monthEnd, monthOf, type HedgeRoot, type ProcCommodityId } from '../../../shared/procurement.js'
 import { MONTH_CODES, usdPerTonne, type AssetId } from '../../../shared/universe.js'
+import { contractExpiry } from '../../quant/universe/contracts.js'
 import { contractSymbol, coveringMonth, rootOf } from '../prices.js'
+
+/**
+ * The contract month a delivery month M prices off in the forecast target and the strip (header):
+ * the first active month on or after M whose contract still trades in M — its last trade (the
+ * exchange calendar of contractExpiry) on or after the first day of M. CBOT grains keep their own
+ * month (ZCH trades until the business day before 15 March); ICE No. 11 sugar moves to the next
+ * active month (SBH stops on the last business day of February, so March sugar is SBK). A root the
+ * calendar does not know keeps prices.ts coveringMonth. PURE.
+ */
+export function tradingCoverMonth(root: HedgeRoot, month: string): string {
+  let m = coveringMonth(root, month)
+  // At most one step per active month of a year: an expiry rule never skips more than that.
+  for (let i = 0; i < 12; i++) {
+    const [year, mm] = m.split('-').map(Number)
+    const expiry = contractExpiry(root, mm, year)
+    if (!expiry || expiry.lastTrade >= `${month}-01`) return m
+    m = coveringMonth(root, addMonths(m, 1))
+  }
+  throw new Error(`${root}: no contract still trading in ${month}`)
+}
 
 /** One stored close as the export layer reads it (contract_bars, close > 0). */
 export interface TargetBar {
@@ -193,7 +217,7 @@ export function buildTargetSeries(input: BuildTargetInput): TargetSeries {
 
   const all: TargetMonth[] = []
   for (let m = monthOf(first); m <= lastComplete; m = addMonths(m, 1)) {
-    const contract = contractSymbol(root, coveringMonth(root, m))
+    const contract = contractSymbol(root, tradingCoverMonth(root, m))
     const inMonth = closes.get(contract)?.get(m) ?? []
     const nBars = inMonth.length
     const mean = nBars >= floor ? inMonth.reduce((s, x) => s + x, 0) / nBars : null

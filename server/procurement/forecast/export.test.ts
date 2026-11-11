@@ -217,19 +217,19 @@ describe('exportForecastInputs: the hand-off folder of facts §3', () => {
     expect(inputs.regimes.every((r) => r.regime === 'unknown')).toBe(true)
   })
 
-  it('fewer than 96 months: no origin, the needs-96-months note counting months with a value, header-only strip / wasde / regimes', () => {
+  it('fewer than 96 months: no origin, the needs-96-months note, header-only strip / wasde / regimes — and no sugar gap: each delivery month prices off the contract still trading in it', () => {
     // every session's close goes to the contract covering the NEXT month — ICE's own calendar (an SB
-    // contract stops trading the month before its contract month), so each delivery month is a gap of 0
+    // contract stops trading the month before its contract month); the target follows the contract
+    // that trades in the month, so no delivery month is a gap
     upsertContractBars(weekdays('2024-06-03', '2026-11-10').map((date) => ({ symbol: contractSymbol('SB', coveringMonth('SB', addMonths(monthOf(date), 1))), date, open: null, high: null, low: null, close: 20, volume: null, openInterest: null, source: 'databento' })))
     const dir = join(tmp, 'sugar')
     const out = exportForecastInputs('sugar', dir, { asOf: '2026-11-11' })
     expect(out.manifest.origins).toEqual([])
     expect(out.manifest.firstOrigin).toBeNull()
     expect(out.manifest.months).toBe(29) // rows of target_price_usd.csv: 2024-06 … 2026-10
-    expect(out.manifest.gaps).toEqual(['2024-07-01', '2024-10-01', '2025-03-01', '2025-05-01', '2025-07-01', '2025-10-01', '2026-03-01', '2026-05-01', '2026-07-01', '2026-10-01'])
-    // history = months WITH A VALUE (29 rows − 10 gaps), the count Python's short-history warning uses
-    expect(out.manifest.notes).toContain('needs 96 months of contract history; 19 available (29 months in the series, 10 of them gaps)')
-    expect(out.manifest.notes.some((n) => n.startsWith('10 gap months inside the series below 5 closes of the covering contract: 2024-07, 2024-10,') && n.endsWith('no origin is exported until they are filled (the Python loader refuses a gapped series; it never interpolates)'))).toBe(true)
+    expect(out.manifest.gaps).toEqual([])
+    expect(out.manifest.notes).toContain('needs 96 months of contract history; 29 available')
+    expect(out.manifest.notes.some((n) => n.includes('gap month'))).toBe(false)
     expect(out.manifest.releases).toEqual([])
     expect(out.manifest.notes).toContain('wasde benchmark absent: WASDE carries no sugar table in the stored selection')
     expect(read(dir, 'strip.csv')).toBe(`${CSV_HEADERS.strip.join(',')}\n`)

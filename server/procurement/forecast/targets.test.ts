@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { useTestDb } from '../../db/client.js'
 import { upsertContractBars } from '../../db/shared-repo.js'
 import { UNIVERSE } from '../../../shared/universe.js'
-import { buildTargetSeries, candidateOrigins, originCountByHorizon, priceTargetSeries, readRootContractBars, type TargetBar, type TargetMonth } from './targets.js'
+import { buildTargetSeries, candidateOrigins, originCountByHorizon, priceTargetSeries, readRootContractBars, tradingCoverMonth, type TargetBar, type TargetMonth } from './targets.js'
 
 const CORN = UNIVERSE.corn.tonneFactor!
 
@@ -152,17 +152,25 @@ describe('price target y(M): the covering contract, the floor, complete months o
     expect(() => priceTargetSeries('malt', { asOf: '2027-04-20' })).toThrow('malt has no listed future: no price_usd target')
   })
 
-  it('sugar converts ¢/lb with its own tonne factor; an SB delivery month is covered by its own contract, which expired the month before — a gap of 0', () => {
+  it('sugar converts ¢/lb with its own tonne factor; an SB delivery month prices off the next contract, because its own stopped trading the month before', () => {
     store('SBH27', weekdays('2027-01-04', '2027-02-26'), () => 18) // ICE: SBH27's last trading day is the last business day of February
     store('SBK27', weekdays('2027-01-04', '2027-05-03'), () => 18.5)
     const s = priceTargetSeries('sugar', { asOf: '2027-05-03' })
     expect(s.months.map((t) => [t.month, t.contract, t.nBars, t.y])).toEqual([
       ['2027-01', 'SBH27', 20, 18 * UNIVERSE.sugar.tonneFactor!],
       ['2027-02', 'SBH27', 20, 18 * UNIVERSE.sugar.tonneFactor!],
-      ['2027-03', 'SBH27', 0, null], // coveringMonth(SB, March) = March, and SBH27 trades no session in March
+      ['2027-03', 'SBK27', 23, 18.5 * UNIVERSE.sugar.tonneFactor!], // SBH27 trades no session in March: May's contract is the one trading
       ['2027-04', 'SBK27', 22, 18.5 * UNIVERSE.sugar.tonneFactor!],
     ])
-    expect(s.gaps).toEqual(['2027-03'])
+    expect(s.gaps).toEqual([])
+    // The rule itself: CBOT grains keep their own month, ICE sugar moves on when its contract has expired.
+    expect(tradingCoverMonth('ZC', '2027-03')).toBe('2027-03')
+    expect(tradingCoverMonth('ZC', '2027-02')).toBe('2027-03')
+    expect(tradingCoverMonth('ZM', '2027-02')).toBe('2027-03')
+    expect(tradingCoverMonth('SB', '2027-02')).toBe('2027-03')
+    expect(tradingCoverMonth('SB', '2027-03')).toBe('2027-05')
+    expect(tradingCoverMonth('SB', '2027-10')).toBe('2028-03')
+    expect(tradingCoverMonth('SB', '2027-11')).toBe('2028-03')
   })
 })
 

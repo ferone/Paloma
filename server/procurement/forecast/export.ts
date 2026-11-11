@@ -167,7 +167,7 @@ export function buildForecastInputs(commodity: ProcCommodityId, opts: ForecastIn
   const regimes = regimesAt(origins)
 
   const notes: string[] = [
-    `target: y(M) = the mean of the daily closes dated inside M of the ${root} contract covering M (the first active month on or after M), converted to USD/t with the universe tonne factor; a month needs ${MIN_TARGET_BARS} closes`,
+    `target: y(M) = the mean of the daily closes dated inside M of the ${root} contract covering M (the first active month on or after M that still trades in M: ICE sugar moves to the next contract), converted to USD/t with the universe tonne factor; a month needs ${MIN_TARGET_BARS} closes`,
     ...target.notes,
   ]
   // History = months WITH A VALUE: a gap row is not history (Python's short-history warning counts the same).

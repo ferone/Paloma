@@ -1,6 +1,7 @@
 // The two benchmarks the TS side prices for the forecasting pipeline (Stage 8, facts §2.6):
 // - futures: for an origin (a month's last calendar day) and h = 1..12, the LAST CLOSE ON OR BEFORE
-//   THE ORIGIN of the contract covering the target month (prices.ts coveringMonth), in USD/t. Only
+//   THE ORIGIN of the contract covering the target month (targets.ts tradingCoverMonth: the first active
+//   contract still trading in that month — the target's own rule, so both name one contract), in USD/t. Only
 //   bars dated on or before the origin are ever read. No later-contract substitution and no snapshot
 //   fallback (prices.ts deliverySettle / settleFor do both): a covering contract without a bar on or
 //   before the origin is an EMPTY `implied` that Python fills with no-change and counts.
@@ -26,8 +27,8 @@ import { addMonths, monthOf, type HedgeRoot, type ProcCommodityId } from '../../
 import { UNIVERSE, usdPerTonne, type AssetId } from '../../../shared/universe.js'
 import { readReleases } from '../data/repo.js'
 import { WASDE_MARKETING_YEAR_START_MONTH, wasdeSeriesKey } from '../data/wasde.js'
-import { contractSymbol, coveringMonth } from '../prices.js'
-import { barsBySymbol, lastBarOnOrBefore, readRootContractBars, targetRootOf, type TargetBar } from './targets.js'
+import { contractSymbol } from '../prices.js'
+import { barsBySymbol, lastBarOnOrBefore, readRootContractBars, targetRootOf, tradingCoverMonth, type TargetBar } from './targets.js'
 
 /** One row of strip.csv. */
 export interface StripRow {
@@ -62,7 +63,7 @@ export function buildStrip(input: BuildStripInput): StripRow[] {
   for (const origin of [...input.origins].sort()) {
     for (let h = 1; h <= horizons; h++) {
       const targetMonth = addMonths(monthOf(origin), h)
-      const contract = contractSymbol(input.root, coveringMonth(input.root, targetMonth))
+      const contract = contractSymbol(input.root, tradingCoverMonth(input.root, targetMonth))
       const bar = lastBarOnOrBefore(bySymbol.get(contract), origin)
       const implied = bar == null ? null : usdPerTonne(input.asset, bar.close)
       out.push({ origin, horizon: h, targetMonth, contract, settleDate: bar != null && implied != null ? bar.date : null, implied })
@@ -80,7 +81,7 @@ export interface StripOptions {
 /** The distinct covering contracts of every (origin, h = 1..horizons) cell — the only symbols buildStrip ever looks up. PURE. */
 function coveringSymbols(root: HedgeRoot, origins: readonly string[], horizons: number): string[] {
   const out = new Set<string>()
-  for (const origin of origins) for (let h = 1; h <= horizons; h++) out.add(contractSymbol(root, coveringMonth(root, addMonths(monthOf(origin), h))))
+  for (const origin of origins) for (let h = 1; h <= horizons; h++) out.add(contractSymbol(root, tradingCoverMonth(root, addMonths(monthOf(origin), h))))
   return [...out]
 }
 

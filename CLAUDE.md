@@ -51,6 +51,7 @@ npm run ml:train            # whole-history walk-forward + nested family selecti
 npm run ml:test             # pytest ml/ (CUDA equivalence tests skip without a GPU)
 DB_PATH=data/demo.db npm run portfolio:seed-demo   # demo ledger in a SEPARATE db; never seed the real one
 npm run proc:data -- source=wasde backfill=yes     # FREE procurement public data (FRED/IMF, agtransport, BSP/ECB FX, NOAA, PSA, SRA, WASDE/PSD/NASS, GAIN); cadence-gated per source, force=yes to ignore it, DB_PATH picks the database
+DB_PATH=data/demo.db npm run proc:backtest -- line=corn   # procurement price backtest (lite, ~2 min/line); proc:forecast stores the monthly live vintage (append-only), proc:score scores the vintages due; npm run proc:pytest for the Python tests (~4 min)
 DB_PATH=data/demo.db npm run data:copy-from -- from=data/gold.db confirm=yes   # FREE: market data of another local db into DB_PATH (dry run without confirm; never the spend ledger; refuses gold.db as the target)
 ```
 - **Databento:**
@@ -68,6 +69,10 @@ DB_PATH=data/demo.db npm run data:copy-from -- from=data/gold.db confirm=yes   #
   - Dated series go to `macro_series` under the catalog ids of `shared/procurement/series.ts` (each with `publicationLagDays`); revised publications (WASDE, PSD, NASS) go to `proc_releases`, one value per series, effective date and vintage, with `pub_timestamp` (WASDE = release date 17:00Z). `readReleases(key, { availableAt })` is the leakage-safe read: never use a value before it was public.
   - `procurement.data.refresh` runs twelve sources in order, each isolated, each `ok | partial | failed | skipped`; only `ok` counts as fresh. A parser that cannot trust a file throws and stores nothing of it.
   - A demo database filled with `data:copy-from` holds Databento history: keep a saved schedule without `marketdata.databento.incremental` on it (as `data/demo.db` has), or its nightly job pays for days the real database already pulls.
+- **Procurement forecasting** (`server/procurement/forecast/`, `ml/procurement/`, `docs/procurement/FORECASTING.md`):
+  - TypeScript writes the hand-off folder `data/procurement/<db file name>/<line>/`; Python never opens the database, and `storeResult` validates and stores a RESULT in one transaction.
+  - `proc_forecast_live` is append-only at the database level (the first vintage of a key stays; UPDATE/DELETE abort). A live forecast is never late or backdated, `force=yes` included: run backtests BEFORE the first live forecast of a database, or that origin keeps uncalibrated bands for good.
+  - Lite mode only (statsmodels + xgboost). On the development machine the libraries sit in the user site-packages: never start Python with `-I` or `-s`.
 - **Scheduler** (Data Center → Jobs, Settings) is on by default for installs that never saved a schedule (22:30 UTC weekdays, after the CME close); a saved "off" is respected, and `OFFLINE=1` or `SCHEDULER=0` disables it (use these for throwaway servers so they never start paid pulls).
 - **Agents running shell commands:** never embed markdown or backticks in inline `node -e` / heredoc scripts. Bash executes backtick spans as commands; this once re-ran a paid backfill. Edit docs with file-editing tools.
 

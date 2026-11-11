@@ -73,6 +73,17 @@ each isolated from the others' failures, none spending Databento quota. From the
 `force=yes` to ignore the cadence, `DB_PATH=…` to choose the database). Every source, its endpoint, its
 publication lag and how to check it: `DATA_SOURCES.md`.
 
+Stage 8 note: `procurement.backtest`, `procurement.forecast` (monthly gate) and `procurement.score` exist.
+They exclude each other, and a lock file keeps a command and a job off the same line at once. From the
+command line: `npm run proc:backtest -- line=corn` (about two minutes per line), `npm run proc:forecast`
+(one vintage per line and month, never late and never backdated: a second run answers "already forecast")
+and `npm run proc:score` (the actuals, then the vintages due); `DB_PATH=…` chooses the database as above.
+They run Python (`ml/procurement/run.py`, lite mode; interpreter `PROC_PYTHON`, else `ml/.venv-proc` from
+`npm run proc:venv`, else the metals pipeline's) and join the default schedule with Stage 10. On the first
+real histories the futures curve wins at every horizon, and the Price outlook says so: its fan is the
+futures-implied one with bands from its own past errors. Methods, the promotion gate, the leakage rules,
+the first results and how to read the scorecard: `FORECASTING.md`; licences: `LICENSES.md`.
+
 ## 7. Demo dataset
 
 `DB_PATH=data/demo.db npm run proc:seed-demo` (never the real database; the seed refuses `gold.db`,

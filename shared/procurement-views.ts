@@ -422,6 +422,11 @@ export interface OutlookView extends PersonaStamp {
   origin: string
   dataThrough: string | null
   ensembleVersion: string | null
+  /**
+   * The backtest whose scorecard the page can show; null with no run, a history the pipeline refuses (fewer
+   * than 96 months, a gap), a run older than the series, or malt. The forecast API's backtestRunId names the
+   * latest succeeded backtest whatever it holds, a no-origin run included.
+   */
   runId: number | null
   /** Promotion gate at the horizon that matters; per bucket below. */
   validation: ValidationStatus

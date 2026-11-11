@@ -25,6 +25,7 @@ import {
   wape,
   winkler,
 } from './metrics'
+import parityFixture from './__fixtures__/metrics_parity.json'
 
 // The spec's hand case. Its quoted figures (mae 6.667, rmse 7.638, me 0, mape 5.26 %, wape
 // 6.06 %) do not follow from these inputs — every absolute error is exactly 5, and no error
@@ -336,4 +337,153 @@ describe('null discipline', () => {
     expect(aggregateSkill(nan)).toBeNull()
     expect(blockBootstrapCi(nan, 1, 10, 1, (xs) => xs[0])).toBeNull()
   })
+})
+
+// ---------------------------------------------------------------------------
+// Parity with ml/procurement/metrics.py
+// ---------------------------------------------------------------------------
+// __fixtures__/metrics_parity.json is written by ml/procurement/tests/gen_fixtures.py (its pytest
+// case fails when the file is stale). Each call names an export of this module, its arguments
+// ('@name' = a vector of the case; 'NaN' / 'Infinity' / '-Infinity' = the numbers JSON cannot hold)
+// and the Python result: a number (equal within 1e-9, relative above 1: |TS − Python| ≤
+// 1e-9 × max(1, |Python|), the metrics.py header's rule — a price-scale value such as a Newey–West
+// variance of 3e6 differs in its last bits), null, an object of numbers or { throws: true }.
+// The bootstrap draws with numpy's PCG64 in Python and mulberry32 here, so its CI ends must agree
+// within 2 % of |estimate| (the estimate itself within 1e-9, relative above 1).
+
+interface ParityCall {
+  fn: string
+  args: unknown[]
+  statistic?: string
+  statisticArgs?: Record<string, unknown>
+  expected: unknown
+}
+
+interface ParityCase {
+  id: string
+  vectors: Record<string, unknown>
+  calls: ParityCall[]
+}
+
+const parity = parityFixture as unknown as { tolerance: number; bootstrapTolerance: number; functions: string[]; cases: ParityCase[] }
+
+type AnyFn = (...args: never[]) => unknown
+
+const PARITY_FNS: Record<string, AnyFn> = {
+  aggregateSkill,
+  blockBootstrapCi,
+  coverage,
+  crpsFromQuantiles,
+  dieboldMarianoHln,
+  directionalAccuracy,
+  mae,
+  mape,
+  mase,
+  me,
+  neweyWestVariance,
+  pctBias,
+  pesaranTimmermann,
+  pinball,
+  pitKs,
+  rmse,
+  rmsse,
+  rrmse,
+  skill,
+  smape,
+  theilU2,
+  trackingSignal,
+  wape,
+  winkler,
+}
+
+/** Undo the fixture encoding: '@name' → the case's vector, the marker strings → the non-finite numbers. */
+function decodeParity(v: unknown, vectors: Record<string, unknown>): unknown {
+  if (typeof v === 'string') {
+    if (v.startsWith('@')) return decodeParity(vectors[v.slice(1)], vectors)
+    if (v === 'NaN') return NaN
+    if (v === 'Infinity') return Infinity
+    if (v === '-Infinity') return -Infinity
+    return v
+  }
+  if (Array.isArray(v)) return v.map((x) => decodeParity(x, vectors))
+  if (v !== null && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, decodeParity(x, vectors)]))
+  return v
+}
+
+const rmsOf = (x: number[]): number => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length)
+
+/** The bootstrap statistics the fixture names (gen_fixtures.py make_statistic). */
+function parityStatistic(name: string | undefined, args: Record<string, unknown> | undefined): (sample: number[]) => number | null {
+  switch (name) {
+    case 'mean':
+      return (s) => s.reduce((a, v) => a + v, 0) / s.length
+    case 'rmse':
+      return rmsOf
+    case 'rmseRatio': {
+      const e1 = args?.e1 as number[]
+      const e2 = args?.e2 as number[]
+      return (s) => {
+        const den = rmsOf(s.map((i) => e2[i]))
+        return den > 0 ? rmsOf(s.map((i) => e1[i])) / den : null
+      }
+    }
+    case 'null':
+      return () => null
+    case 'nan':
+      return () => NaN
+    default:
+      throw new Error(`unknown parity statistic ${String(name)}`)
+  }
+}
+
+/** |TS − Python| ≤ tol × max(1, |Python|): absolute up to 1, relative above. */
+function expectParityNumber(actual: unknown, expected: number, tol: number, label: string): void {
+  expect(typeof actual, label).toBe('number')
+  const a = actual as number
+  expect(Math.abs(a - expected), `${label}: TS ${a} vs Python ${expected}`).toBeLessThanOrEqual(tol * Math.max(1, Math.abs(expected)))
+}
+
+describe('parity with ml/procurement/metrics.py (__fixtures__/metrics_parity.json)', () => {
+  it('covers every export of metrics.ts', () => {
+    const exportsHere = Object.keys(PARITY_FNS).sort()
+    expect([...parity.functions].sort()).toEqual(exportsHere)
+    expect([...new Set(parity.cases.flatMap((c) => c.calls.map((k) => k.fn)))].sort()).toEqual(exportsHere)
+  })
+
+  for (const c of parity.cases) {
+    it(`agrees with Python on case ${c.id} (${c.calls.length} calls)`, () => {
+      c.calls.forEach((call, i) => {
+        const label = `${c.id}#${i} ${call.fn}`
+        const fn = PARITY_FNS[call.fn] as unknown as (...args: unknown[]) => unknown
+        const args = decodeParity(call.args, c.vectors) as unknown[]
+        if (call.fn === 'blockBootstrapCi') args.push(parityStatistic(call.statistic, decodeParity(call.statisticArgs, c.vectors) as Record<string, unknown> | undefined))
+        const expected = call.expected
+        if (expected !== null && typeof expected === 'object' && 'throws' in expected) {
+          expect(() => fn(...args), label).toThrow(/positive/)
+          return
+        }
+        const actual = fn(...args)
+        if (expected === null) {
+          expect(actual, label).toBeNull()
+          return
+        }
+        if (typeof expected === 'number') {
+          expectParityNumber(actual, expected, parity.tolerance, label)
+          return
+        }
+        const exp = expected as Record<string, number>
+        expect(actual, label).not.toBeNull()
+        const act = actual as Record<string, number>
+        expect(Object.keys(act).sort(), label).toEqual(Object.keys(exp).sort())
+        if (call.fn === 'blockBootstrapCi') {
+          expectParityNumber(act.estimate, exp.estimate, parity.tolerance, `${label} estimate`)
+          const band = parity.bootstrapTolerance * Math.abs(exp.estimate)
+          expect(Math.abs(act.lo - exp.lo), `${label} lo: TS ${act.lo} vs Python ${exp.lo}`).toBeLessThanOrEqual(band)
+          expect(Math.abs(act.hi - exp.hi), `${label} hi: TS ${act.hi} vs Python ${exp.hi}`).toBeLessThanOrEqual(band)
+        } else {
+          for (const k of Object.keys(exp)) expectParityNumber(act[k], exp[k], parity.tolerance, `${label} ${k}`)
+        }
+      })
+    })
+  }
 })

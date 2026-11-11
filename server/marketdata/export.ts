@@ -7,10 +7,20 @@ import { csvRow } from './csv.js'
 // Dataset exporter. Table names come ONLY from the whitelist in
 // shared/marketdata.ts, and column names from PRAGMA table_info, so nothing
 // user-supplied is ever interpolated into SQL.
+//
+// Procurement tables (migration 085): proc_releases is a typed dataset — `symbol`
+// is its series key ('WASDE:Corn:United States:Ending Stocks', exact match),
+// `source` is wasde | psd | nass, and from/to bound pub_timestamp, the column the
+// freshness view reports as coverage: "what was published between these days",
+// every vintage included (a revision is a row, never an overwrite). proc_documents
+// and proc_release_calendar are generic tables, exported verbatim on published_at
+// and release_at; the documents carry their full extracted text.
 
 export interface ExportFilters {
+  /** The dataset's key: a symbol, a futures root, a series id, a COT market or a release series key. */
   symbol?: string
   source?: string
+  /** Inclusive calendar dates on the dataset's date column (a bare `to` covers its whole day, also on an instant column). */
   from?: string
   to?: string
 }
@@ -31,7 +41,26 @@ export function tableColumns(name: string): string[] {
   return (getDb().prepare(`PRAGMA table_info("${name.replace(/"/g, '""')}")`).all() as { name: string }[]).map((c) => c.name)
 }
 
-const DATE_COLUMNS = ['date', 'as_of', 'asof', 'report_date', 'trade_date', 'snapshot_date', 'created_at', 'generated_at', 'recorded_at', 'timestamp', 'ts']
+// The first name a table has wins. The last four were appended for the procurement tables
+// (proc_documents → published_at, proc_release_calendar → release_at): a table that already
+// matched an earlier name keeps it (cot_positions has published_at too and stays on report_date).
+const DATE_COLUMNS = [
+  'date',
+  'as_of',
+  'asof',
+  'report_date',
+  'trade_date',
+  'snapshot_date',
+  'created_at',
+  'generated_at',
+  'recorded_at',
+  'timestamp',
+  'ts',
+  'published_at',
+  'release_at',
+  'effective_date',
+  'fetched_at',
+]
 
 /** The column generic exports filter and sort on, if the table has one. */
 export function dateColumn(columns: string[]): string | null {
@@ -102,6 +131,18 @@ export function buildExportQuery(dataset: string, f: ExportFilters): ExportQuery
       sql = `SELECT * FROM cot_reports`
       sql += where.length ? ` WHERE ${where.join(' AND ')}` : ''
       sql += ' ORDER BY market, report_date'
+      break
+    case 'proc_releases':
+      if (f.symbol) add('series_key = ?', f.symbol)
+      if (f.source) add('source = ?', f.source)
+      range('pub_timestamp')
+      sql = `SELECT source, report, series_key, effective_date, pub_timestamp, vintage, value, unit, meta FROM proc_releases`
+      sql += where.length ? ` WHERE ${where.join(' AND ')}` : ''
+      // Exactly the primary key: a page (LIMIT/OFFSET) is a slice of its index and nothing is
+      // sorted, which matters once the store holds years of monthly PSD vintages. The vintages of
+      // one effective date therefore read in label order — the WASDE number, 'YYYY-MM', the NASS
+      // load date: publication order for the labels in use; pub_timestamp is exported for the rest.
+      sql += ' ORDER BY source, series_key, effective_date, vintage'
       break
     default: {
       // Generic whitelisted table owned by another domain: export verbatim.

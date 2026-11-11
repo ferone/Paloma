@@ -114,13 +114,18 @@ export interface DatabentoSpend {
 // ── Freshness ───────────────────────────────────────────────────────────────
 
 export interface FreshnessRow {
-  /** Table name (prices_daily, contract_bars, …). */
+  /** Table name (prices_daily, contract_bars, proc_releases, …). */
   dataset: string
-  /** Data source within the table ('yahoo', 'databento', 'fred', …) or '—'. */
+  /** Data source within the table ('yahoo', 'databento', 'fred', 'psa', 'wasde', …) or '—'. */
   source: string
   exists: boolean
   rows: number
   symbols: number
+  /**
+   * Earliest and latest value of the dataset's date column: an observation date for the market
+   * tables, the publication instant ('YYYY-MM-DDTHH:MM:SSZ') for proc_releases — when its vintages
+   * were published, not the marketing years they describe.
+   */
   from: string | null
   to: string | null
   /** Most recent successful job that writes this dataset. */
@@ -128,7 +133,11 @@ export interface FreshnessRow {
   /** Days between `to` and today. */
   ageDays: number | null
   stale: boolean
-  /** Max acceptable age in days for this dataset (null = not tracked). */
+  /**
+   * Max acceptable age in days of THIS row (null = not tracked). A table shared by publishers of
+   * different cadence carries one tolerance per source: in macro_series a daily rate is stale after
+   * 7 days, NOAA's seasonal index after 110.
+   */
   maxAgeDays: number | null
 }
 
@@ -201,10 +210,31 @@ export interface SymbolListRow {
 
 // ── Export ─────────────────────────────────────────────────────────────────
 
-/** Market tables with typed filters. */
-export const MARKET_EXPORT_DATASETS = ['prices_daily', 'contracts', 'contract_bars', 'macro_series', 'cot_reports'] as const
-/** Tables owned by other domains, exported verbatim if they exist. */
-export const GENERIC_EXPORT_TABLES = ['pf_transactions', 'pf_nav_snapshots', 'pf_physical_items', 'pf_fund_units', 'cot_positions', 'ai_reports', 'ml_predictions', 'ml_runs'] as const
+/**
+ * Tables with typed filters, each one a first-class dataset of the freshness view (one row per
+ * source). `proc_releases` is the procurement vintage store (WASDE, FAS PSD, NASS): filtered by
+ * series key, source and publication date. New names are appended, so the order of the rows that
+ * already existed never moves.
+ */
+export const MARKET_EXPORT_DATASETS = ['prices_daily', 'contracts', 'contract_bars', 'macro_series', 'cot_reports', 'proc_releases'] as const
+/**
+ * Tables owned by other domains, exported verbatim if they exist (one freshness row per table).
+ * `proc_documents` (GAIN reports and SRA bulletins with their extracted text) and
+ * `proc_release_calendar` are the procurement data layer's; a table is listed here OR above, never
+ * in both (it would be reported twice).
+ */
+export const GENERIC_EXPORT_TABLES = [
+  'pf_transactions',
+  'pf_nav_snapshots',
+  'pf_physical_items',
+  'pf_fund_units',
+  'cot_positions',
+  'ai_reports',
+  'ml_predictions',
+  'ml_runs',
+  'proc_documents',
+  'proc_release_calendar',
+] as const
 export const EXPORT_DATASETS = [...MARKET_EXPORT_DATASETS, ...GENERIC_EXPORT_TABLES] as const
 export type ExportDataset = (typeof EXPORT_DATASETS)[number]
 export type ExportFormat = 'csv' | 'json'

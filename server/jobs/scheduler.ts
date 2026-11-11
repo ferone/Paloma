@@ -12,6 +12,23 @@ import { JobBusyError, UnknownJobError, jobStatus, listJobs, runJob } from './re
 // run in `scheduler.lastRun` so a restart never double-runs a day. Paid pulls
 // stay bounded: marketdata.databento.incremental is capped by DATABENTO_BUDGET
 // and INCREMENTAL_CAP, and skips itself when Databento is not configured.
+//
+// The order is ingestion first, then everything that reads it, the NAV snapshot
+// last. procurement.data.refresh (the Commodity Procurement data layer: IMF /
+// FRED prices, freight, FX, PSA, ENSO, SRA, the WASDE / PSD / NASS vintages and
+// the GAIN reports; free sources, cadence-gated per source) runs after
+// macro.refresh (FRED, COT), so the macro-owned series the module reads are
+// current, and before quant.recompute. It skips itself when its module is
+// switched off. The other procurement jobs are not in the default list.
+// - Only an install that never saved a schedule runs this list. A SAVED schedule
+//   keeps the jobs it was saved with and does not gain one added here: tick it
+//   under Data Center → Jobs → Daily schedule (Settings → Daily refresh links
+//   there). A newly ticked job goes to the END of the saved list.
+// - Settings → Daily refresh states this list in one sentence
+//   (src/features/settings/SchedulerPanel.tsx): a job added here is named there.
+// - A name no domain has registered (this one, in a process that never loaded
+//   the procurement router) is skipped and reported: 'skipped (not registered)'
+//   in the run, ScheduleStatus.unknownJobs in the status. Never fatal.
 
 export const SCHEDULE_KEY = 'scheduler'
 const LAST_RUN_KEY = 'scheduler.lastRun'
@@ -20,7 +37,7 @@ export const DEFAULT_SCHEDULE: ScheduleConfig = {
   enabled: true,
   timeUtc: '22:30',
   skipWeekends: true,
-  jobs: ['marketdata.yahoo', 'marketdata.databento.incremental', 'macro.refresh', 'quant.recompute', 'ml.infer', 'portfolio.nav'],
+  jobs: ['marketdata.yahoo', 'marketdata.databento.incremental', 'macro.refresh', 'procurement.data.refresh', 'quant.recompute', 'ml.infer', 'portfolio.nav'],
 }
 
 export const scheduleSchema = z.object({

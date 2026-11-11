@@ -6,6 +6,21 @@ import { useFreshness } from '../api'
 import { DATASET_LABEL, datasetLabel, sourceLabel } from '../labels'
 import { OpenInterestNote } from '../OpenInterestNote'
 
+/**
+ * Datasets whose coverage is when their vintages were PUBLISHED, not what was observed
+ * (FreshnessRow.from / to). A publication stamp is not "market data through" that day, and it can
+ * lie ahead of today: a PSD vintage carries the 13th of its month until the calendar verifies that
+ * month's WASDE. server/marketdata/freshness.test.ts pins which datasets these are.
+ */
+const PUBLICATION_DATED = new Set(['proc_releases'])
+
+/**
+ * Rows the app seeds itself, not a refresh: the release calendar is written on the first request to
+ * the Procurement API. An install that holds nothing else has stored no market data yet.
+ * server/marketdata/freshness.test.ts pins that nothing else is seeded.
+ */
+const SEEDED_REFERENCE = new Set(['proc_release_calendar'])
+
 function StatusChip({ row }: { row: FreshnessRow }) {
   if (!row.rows) return <Chip tone="neutral">Empty</Chip>
   if (row.maxAgeDays == null) return <Chip tone="neutral">Reference</Chip>
@@ -81,7 +96,14 @@ export default function DatasetsPage() {
   const withData = present.filter((r) => r.rows > 0)
   const stale = withData.filter((r) => r.stale)
   const totalRows = withData.reduce((s, r) => s + r.rows, 0)
-  const latest = withData.filter((r) => r.maxAgeDays != null && r.to).map((r) => r.to!).sort().at(-1) ?? null
+  // The newest OBSERVATION among the tracked datasets, as a calendar date.
+  const latest =
+    withData
+      .filter((r) => r.maxAgeDays != null && r.to && !PUBLICATION_DATED.has(r.dataset))
+      .map((r) => r.to!.slice(0, 10))
+      .sort()
+      .at(-1) ?? null
+  const nothingStored = !withData.some((r) => !SEEDED_REFERENCE.has(r.dataset))
 
   return (
     <div className="space-y-4">
@@ -102,7 +124,7 @@ export default function DatasetsPage() {
         density="dense"
         provenance={{ source: 'Local SQLite store', asOf: latest, note: `checked ${fmtAge(q.data!.generatedAt)}` }}
       >
-        {withData.length === 0 ? (
+        {nothingStored ? (
           <EmptyState
             title="No market data stored yet"
             action={
@@ -128,8 +150,13 @@ export default function DatasetsPage() {
 
       <Explainer>
         <p>
-          <strong className="text-foreground">Data age</strong> is days between the latest stored observation and today. Daily market data is
-          stale after 4 days (a weekend plus a holiday), macro series after 7, CFTC reports after 10.
+          <strong className="text-foreground">Data age</strong> is days between the latest stored observation and today, read against the
+          tolerance of its source. Daily market data is stale after 4 days (a weekend plus a holiday), macro series after 7, CFTC reports
+          after 10. Slower publishers have their own figure: USDA agtransport 14 (weekly batches), SRA 30, PSA 105, NOAA 110.
+        </p>
+        <p>
+          <strong className="text-foreground">Procurement releases</strong> are dated by publication: coverage is when their vintages
+          came out, and data age is days since the latest one. WASDE and FAS PSD are stale after 45 days, NASS after 120.
         </p>
         <p>
           <strong className="text-foreground">Last refresh</strong> is the most recent successful job that writes the dataset. A fresh job with

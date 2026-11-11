@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { useTestDb } from '../db/client.js'
-import { registerJob } from './registry.js'
+import { listJobs, registerJob } from './registry.js'
 import { setSetting } from '../db/repo.js'
 import {
   DEFAULT_SCHEDULE,
@@ -45,7 +45,10 @@ describe('scheduler defaults', () => {
     const c = getScheduleConfig()
     expect(c).toMatchObject({ enabled: true, timeUtc: '22:30', skipWeekends: true })
     // Ingestion first, then everything that reads it; the NAV snapshot last.
-    expect(c.jobs).toEqual(['marketdata.yahoo', 'marketdata.databento.incremental', 'macro.refresh', 'quant.recompute', 'ml.infer', 'portfolio.nav'])
+    expect(c.jobs).toEqual(['marketdata.yahoo', 'marketdata.databento.incremental', 'macro.refresh', 'procurement.data.refresh', 'quant.recompute', 'ml.infer', 'portfolio.nav'])
+    // The procurement data refresh runs after the macro refresh (FRED, COT) and before the engine that reads both.
+    expect(c.jobs.indexOf('macro.refresh')).toBeLessThan(c.jobs.indexOf('procurement.data.refresh'))
+    expect(c.jobs.indexOf('procurement.data.refresh')).toBeLessThan(c.jobs.indexOf('quant.recompute'))
     const s = getScheduleStatus(at('2026-09-30T10:00:00Z'))
     expect(s.isDefault).toBe(true)
     expect(s.nextRunAt).toBe('2026-09-30T22:30:00.000Z')
@@ -64,6 +67,18 @@ describe('scheduler defaults', () => {
   it('a saved config from before the default flipped keeps its explicit enabled flag', () => {
     setSetting(SCHEDULE_KEY, { enabled: false, timeUtc: '22:30', skipWeekends: true, jobs: ['marketdata.yahoo'] })
     expect(getScheduleConfig().enabled).toBe(false)
+  })
+
+  it('a schedule saved before a job joined the default list does not gain it', () => {
+    // The six jobs an install saved before the procurement data refresh existed.
+    const saved = ['marketdata.yahoo', 'marketdata.databento.incremental', 'macro.refresh', 'quant.recompute', 'ml.infer', 'portfolio.nav']
+    setSetting(SCHEDULE_KEY, { enabled: true, timeUtc: '22:30', skipWeekends: true, jobs: saved })
+    expect(isDefaultSchedule()).toBe(false)
+    expect(getScheduleConfig().jobs).toEqual(saved)
+    expect(getScheduleStatus(at('2026-09-30T10:00:00Z')).jobs).toEqual(saved)
+    // Saving only the on/off switch (Settings → Daily refresh sends the list it was given) keeps it that way.
+    setScheduleConfig({ ...getScheduleConfig(), enabled: false })
+    expect(getScheduleConfig().jobs).toEqual(saved)
   })
 
   it('never runs in OFFLINE or SCHEDULER=0 processes', () => {
@@ -101,6 +116,28 @@ describe('scheduler runs', () => {
       { job: 'macro.not-yet', outcome: 'skipped (not registered)' },
       { job: 't.sched.two', outcome: 'failed' },
     ])
+    expect(run.finishedAt).not.toBeNull()
+  })
+
+  it('runs the default list in a process where the procurement data refresh is not registered: skipped and reported, never fatal', async () => {
+    // No domain router is loaded here, so no default job is registered; one stand-in proves the run goes on past the gap.
+    const STAND_IN = 'quant.recompute'
+    const order: string[] = []
+    registerJob(STAND_IN, 'test stand-in', async () => {
+      order.push(STAND_IN)
+    })
+    // GUARD, before anything runs: this test hands the PRODUCTION list to the runner. It may only do
+    // so while the stand-in is the one name of that list this process has registered — a domain
+    // module imported here one day would otherwise have its real job (a download, a paid pull) started.
+    const notRegistered = DEFAULT_SCHEDULE.jobs.filter((j) => j !== STAND_IN)
+    expect(listJobs().map((j) => j.name).filter((n) => DEFAULT_SCHEDULE.jobs.includes(n))).toEqual([STAND_IN])
+    expect(getScheduleStatus(at('2026-09-30T10:00:00Z')).unknownJobs).toEqual(notRegistered)
+    expect(notRegistered).toContain('procurement.data.refresh')
+
+    const run = await runScheduledJobs(DEFAULT_SCHEDULE, { pollMs: 1 })
+    // Every name of the list has an outcome, in order: the stand-in ran, all the others were skipped.
+    expect(run.results).toEqual(DEFAULT_SCHEDULE.jobs.map((job) => ({ job, outcome: job === STAND_IN ? 'succeeded' : 'skipped (not registered)' })))
+    expect(order).toEqual([STAND_IN])
     expect(run.finishedAt).not.toBeNull()
   })
 

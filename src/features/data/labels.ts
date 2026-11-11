@@ -5,8 +5,13 @@ export const DATASET_LABEL: Record<string, { label: string; detail: string }> = 
   prices_daily: { label: 'Daily prices', detail: 'Futures fronts, ETFs, miners, macro references; Databento continuous front months; FRED cash series (barley)' },
   contracts: { label: 'Futures contracts', detail: `${DATABENTO_ROOTS.join(' · ')} contract months with last-trade and first-notice dates` },
   contract_bars: { label: 'Contract bars', detail: 'Daily OHLCV per contract month; open interest only from when the daily job began collecting it' },
-  macro_series: { label: 'Macro series', detail: 'FRED and derived series (real yields, dollar, ratios)' },
+  macro_series: {
+    label: 'Macro series',
+    detail:
+      'FRED and derived series (real yields, dollar, ratios); procurement series: IMF cash prices, ocean freight and bunker, USD/PHP (BSP, ECB), PSA farmgate prices and inventories, ENSO, SRA millsite sugar, Gulf basis',
+  },
   cot_reports: { label: 'CFTC positioning', detail: 'Commitments of Traders (disaggregated, or TFF for financial futures), weekly' },
+  proc_releases: { label: 'Procurement releases', detail: 'WASDE, FAS PSD and NASS vintages with publication stamps; coverage is when they were published' },
   pf_transactions: { label: 'Transactions', detail: 'Portfolio ledger' },
   pf_nav_snapshots: { label: 'NAV snapshots', detail: 'Daily fund NAV' },
   pf_physical_items: { label: 'Physical holdings', detail: 'Allocated bullion items' },
@@ -15,6 +20,8 @@ export const DATASET_LABEL: Record<string, { label: string; detail: string }> = 
   ai_reports: { label: 'AI reports', detail: 'Generated briefs and commentary' },
   ml_predictions: { label: 'ML predictions', detail: 'Model outputs per instrument' },
   ml_runs: { label: 'ML runs', detail: 'Training and validation runs' },
+  proc_documents: { label: 'Procurement documents', detail: 'GAIN reports and SRA bulletins, extracted text' },
+  proc_release_calendar: { label: 'Release calendar', detail: 'Scheduled publications (WASDE, Crop Production, COT, ENSO, Pink Sheet, FAO index); tentative dates are flagged' },
 }
 
 export function datasetLabel(name: string): string {
@@ -27,6 +34,17 @@ export const SOURCE_LABEL: Record<string, string> = {
   fred: 'FRED',
   cftc: 'CFTC',
   derived: 'Derived',
+  // Commodity Procurement data layer: macro_series sources, then release and document sources.
+  agtransport: 'USDA agtransport',
+  bsp: 'BSP (daily rate)',
+  frankfurter: 'ECB via Frankfurter',
+  psa: 'PSA OpenSTAT',
+  noaa: 'NOAA CPC',
+  sra: 'SRA (bulletin PDF)',
+  wasde: 'USDA WASDE',
+  psd: 'USDA FAS PSD',
+  nass: 'USDA NASS Quick Stats',
+  gain: 'USDA FAS GAIN',
 }
 
 export function sourceLabel(s: string): string {

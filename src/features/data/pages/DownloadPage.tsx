@@ -12,9 +12,17 @@ const SYMBOL_HINT: Partial<Record<ExportDataset, string>> = {
   contract_bars: 'Root (all months) or contract, e.g. GCZ26',
   macro_series: 'Series id, e.g. DFII10',
   cot_reports: `Market: ${COT_MARKETS.join(', ')}`,
+  proc_releases: 'Series key, e.g. WASDE:Corn:United States:Ending Stocks',
 }
-const HAS_SOURCE: ExportDataset[] = ['prices_daily', 'contract_bars', 'macro_series']
+const HAS_SOURCE: ExportDataset[] = ['prices_daily', 'contract_bars', 'macro_series', 'proc_releases']
 const HAS_DATES = (d: ExportDataset) => d !== 'contracts'
+/**
+ * What From / To bound when it is not the observation date. The release store is filtered on
+ * pub_timestamp: the vintages published in the range, whatever marketing year they describe.
+ */
+const DATE_BOUND: Partial<Record<ExportDataset, string>> = {
+  proc_releases: 'Publication date, inclusive',
+}
 
 const linkButton =
   'inline-flex h-9 items-center justify-center gap-1.5 rounded-md bg-foreground px-3.5 text-sm font-medium text-background transition-colors hover:bg-foreground/85'
@@ -84,7 +92,7 @@ export default function DownloadPage() {
                       </option>
                     ))}
                   </optgroup>
-                  <optgroup label="Fund & research tables">
+                  <optgroup label="Fund, research and procurement tables">
                     {GENERIC_EXPORT_TABLES.map((d) => (
                       <option key={d} value={d}>
                         {datasetLabel(d)}
@@ -128,10 +136,10 @@ export default function DownloadPage() {
               </div>
               {HAS_DATES(dataset) && (
                 <>
-                  <Field label="From" hint="Inclusive; blank = earliest">
+                  <Field label="From" hint={`${DATE_BOUND[dataset] ?? 'Inclusive'}; blank = earliest`}>
                     <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="num" />
                   </Field>
-                  <Field label="To" error={badRange ? '“To” is before “From”' : undefined} hint="Inclusive; blank = latest">
+                  <Field label="To" error={badRange ? '“To” is before “From”' : undefined} hint={`${DATE_BOUND[dataset] ?? 'Inclusive'}; blank = latest`}>
                     <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="num" />
                   </Field>
                 </>

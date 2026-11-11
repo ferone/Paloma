@@ -1,5 +1,7 @@
 // Repositories of the Commodity Procurement module: the ONLY place that reads or writes the
-// proc_* tables (migrations 080–084). Row ↔ type mappers parse the JSON columns and translate
+// proc_* tables of migrations 080–084 (the 085 data tables — proc_releases, proc_release_calendar,
+// proc_documents — are owned by data/repo.ts; ensureProcurement() calls its ensureCalendar()).
+// Row ↔ type mappers parse the JSON columns and translate
 // snake_case ↔ camelCase; every function uses getDb(). Decisions a reader must know:
 // - The audit log is a hash chain: row_hash = sha256((prev_hash ?? '') + '|' + canonical JSON of
 //   the row's fields). The before/after/context columns store the SAME canonical JSON that was
@@ -79,6 +81,7 @@ import {
   type coefficientPatchSchema,
 } from '../../shared/procurement.js'
 import type { AssetId } from '../../shared/universe.js'
+import { ensureCalendar } from './data/repo.js'
 import { FREIGHT_ROUTES, FX_FORWARDS, LANDED_PARAMS, POLICY_EVENTS, TARIFF_ROWS, type FxForwardRow, type PolicyEvent, type PolicyEventKind } from './reference-data.js'
 
 export type ProcTag = 'live' | 'DEMO'
@@ -234,6 +237,7 @@ export function ensureProcurement(): void {
   ensureCoefficients()
   ensurePolicy()
   ensureReferenceData()
+  ensureCalendar()
   if (!db.inTransaction) ensuredDb = db
 }
 

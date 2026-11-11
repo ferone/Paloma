@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { useTestDb } from '../db/client.js'
 import { PROC_COMMODITY_IDS } from '../../shared/procurement.js'
 
-describe('procurement migrations 080–084', () => {
-  it('applies the five files, seeds the eight requirement lines and keeps foreign keys clean', () => {
+describe('procurement migrations 080–085', () => {
+  it('applies the six files, seeds the eight requirement lines and keeps foreign keys clean', () => {
     const db = useTestDb()
     const applied = (db.prepare('SELECT name FROM _migrations').all() as { name: string }[]).map((r) => r.name)
-    for (const f of ['080_procurement_core.sql', '081_procurement_book.sql', '082_procurement_landed_cost.sql', '083_procurement_governance.sql', '084_procurement_decisions_alerts.sql']) expect(applied).toContain(f)
+    for (const f of ['080_procurement_core.sql', '081_procurement_book.sql', '082_procurement_landed_cost.sql', '083_procurement_governance.sql', '084_procurement_decisions_alerts.sql', '085_procurement_data.sql']) expect(applied).toContain(f)
     const lines = (db.prepare('SELECT id FROM proc_commodities ORDER BY sort').all() as { id: string }[]).map((r) => r.id)
     expect(lines).toEqual([...PROC_COMMODITY_IDS])
     expect(db.pragma('foreign_key_check')).toEqual([])

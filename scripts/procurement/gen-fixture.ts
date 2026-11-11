@@ -5,7 +5,10 @@
 // the requirement model (annual tonnes per line, the business-unit split, the seasonal indices,
 // the scale priors), the demo book (suppliers, stock on hand, contracts with their fixations,
 // hedges) and the 2026-11-06 snapshot prices — come from shared/procurement/demo-book.ts, so the
-// demo database and this fixture never diverge. Hand-written HERE are the page-only inputs: the
+// demo database and this fixture agree on every shared input. Hand-written HERE are the page-only
+// inputs (they are the fixture's own and differ from the seed's: seven approvals with their own
+// titles against the seed's six, `req_<line>_12m` derivation ids against the server's
+// `sum:line:…` / `req:<line>:<bu>:<month>` anchors): the
 // research anchors, the approvals and audit events as the pages show them, the policy
 // (DEFAULT_POLICY as version 1), the forward strip, the regime flags, the forecast skill table and
 // the purchase-price-variance matrix. Everything else is DERIVED by the hub engines so the fixture
@@ -87,6 +90,7 @@ import {
   DEMO_FX,
   DEMO_HEDGES,
   DEMO_INVENTORY,
+  DEMO_KE_HEDGE,
   DEMO_OPTION,
   DEMO_OPTION_DELTA,
   DEMO_PLAN,
@@ -154,6 +158,8 @@ const N_PATHS = 2000
 const MONTHS12 = monthRange('2026-12', 12)
 /** The requirement model spans the as-of month (ahead 0) and the twelve forward months. */
 const MODEL_MONTHS = [ASOF_MONTH, ...MONTHS12]
+/** The 12-month figures of the overview: the as-of month and eleven more (server/procurement/views.ts SUMMARY_MONTHS). */
+const SUMMARY_WINDOW = MODEL_MONTHS.slice(0, 12)
 /**
  * Served ladder horizon per line (months ahead of the as-of month, inclusive): corn to the Sep-2027
  * 'wait' month, feed wheat through Jan-2027 for the pool view, the rest the as-of month and December
@@ -246,11 +252,13 @@ const fixedTonnes = (c: Contract) => (c.priceType === 'fixed' ? c.quantityT : su
 
 /** The milling-wheat call's Black-76 mark on the shared inputs (its delta rides on the hedge row). */
 const OPTION_MARK = black76Call(DEMO_OPTION.F, DEMO_OPTION.K, DEMO_OPTION.sigma, DEMO_OPTION.T, DEMO_OPTION.r)
-const HEDGE_INPUTS = DEMO_HEDGES
+/** The seed's book: the shared hedges plus the KE strip hedge (server/procurement/seed-demo.ts DEMO_BOOK). */
+const HEDGE_INPUTS = [...DEMO_HEDGES, DEMO_KE_HEDGE]
+const KE_H27 = DEMO_SETTLES.KE?.['2027-03'] ?? fail('the demo book has no KEH27 settle')
 /** Snapshot marks per hedge: the futures settle, the Black-76 premium of the call, nothing for the draft forward. */
-const MARK: Record<string, number | null> = { 'DEMO-HG-0001': ZC_SETTLES['2027-03'], 'DEMO-HG-0002': ZM_N27, 'DEMO-HG-0003': OPTION_MARK, 'DEMO-HG-0004': null }
+const MARK: Record<string, number | null> = { 'DEMO-HG-0001': ZC_SETTLES['2027-03'], 'DEMO-HG-0002': ZM_N27, 'DEMO-HG-0003': OPTION_MARK, 'DEMO-HG-0004': null, 'DEMO-HG-0005': KE_H27 }
 /** Mark of the underlying (quote unit) for notional sizing: the call's underlying is the ZWH27 future, not its premium. */
-const UNDERLYING_MARK: Record<string, number> = { 'DEMO-HG-0001': ZC_SETTLES['2027-03'], 'DEMO-HG-0002': ZM_N27, 'DEMO-HG-0003': ZW_H27 }
+const UNDERLYING_MARK: Record<string, number> = { 'DEMO-HG-0001': ZC_SETTLES['2027-03'], 'DEMO-HG-0002': ZM_N27, 'DEMO-HG-0003': ZW_H27, 'DEMO-HG-0005': KE_H27 }
 
 // ── Landed cost (inputs → landedCost()) ──────────────────────────────────────
 const BASIS_CORN = POLICY.defaultBasis.corn ?? fail('no corn basis in the policy')
@@ -857,13 +865,19 @@ const NEXT_ACTION: Partial<Record<AssetId, { text: string; recommendationId: num
 const OVERVIEW_ROWS: ProcOverviewRow[] = (['corn', 'wheat', 'soymeal', 'sugar', 'barley'] as AssetId[]).map((asset) => {
   const lines = commoditiesForAsset(asset).map(overviewLine)
   const own = commoditiesForAsset(asset).filter((id) => ANNUAL[id] != null)
+  // The P10–P90 of the 12-month figure is the horizon-shaped band summed over the window's cells
+  // (contract.md §3.4c: the band, never the scale prior); a line without cells keeps its prior.
+  const bandSum = (id: ProcCommodityId, k: 'p10' | 'p90'): number => {
+    const cells = (CELLS[id] ?? []).filter((c) => SUMMARY_WINDOW.includes(c.month))
+    return cells.length ? sum(cells.map((c) => c[k])) : SCALE_PRIOR[id]![k === 'p10' ? 'low' : 'high']
+  }
   return {
     asset,
     lines,
     requirement12m: {
-      p10: sum(own.map((id) => SCALE_PRIOR[id]!.low)),
+      p10: sum(own.map((id) => bandSum(id, 'p10'))),
       p50: sum(own.map((id) => ANNUAL[id]!)),
-      p90: sum(own.map((id) => SCALE_PRIOR[id]!.high)),
+      p90: sum(own.map((id) => bandSum(id, 'p90'))),
       derivationId: own.length === 1 ? `req_${own[0]}_12m` : null,
       state: lines.some((l) => l.state === 'client') ? 'client' : 'modeled',
     },

@@ -337,7 +337,8 @@ describe('smc-demo fixture', () => {
 
   it('keeps the corn requirement at 760 / 1,080 / 1,490 kt with its derivation anchors and scale prior', () => {
     const corn = overview.rows.find((r) => r.asset === 'corn')!
-    expect(corn.requirement12m).toMatchObject({ p10: 760_000, p50: 1_080_000, p90: 1_490_000, derivationId: 'req_corn_12m', state: 'modeled' })
+    // the horizon-shaped band summed over the window's cells (contract.md §3.4c), never the 760 kt – 1.49 Mt scale prior
+    expect(corn.requirement12m).toMatchObject({ p10: 903_685, p50: 1_080_000, p90: 1_201_906, derivationId: 'req_corn_12m', state: 'modeled' })
     expect(reqCorn).toMatchObject({ value: 1_080_000, unit: 't', confidence: 'C', askSmc: true, override: null })
     expect(reqCorn.scalePrior).toMatchObject({ low: 760_000, high: 1_490_000 })
     expect(reqCorn.horizonBand).toEqual(DEFAULT_HORIZON_BAND)

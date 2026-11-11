@@ -199,7 +199,8 @@ describe('mounting and gates', () => {
     expect(policy.body).toMatchObject({ version: 2, setBy: 'admin', provenance: { source: expect.stringMatching(/proc_policy_versions/) } })
     expect(policy.body.limits).toHaveLength(10)
     expect(policy.body.limits.find((l) => l.ladder === 'physical' && l.persona === 'head_procurement')).toMatchObject({ limitPhp: 320_000_000 })
-    expect(policy.body.limits.find((l) => l.ladder === 'derivative' && l.persona === 'treasury')?.limitUsd).toBeCloseTo(320_000_000 / policy.body.fxRate, 4)
+    expect(policy.body.fxRate).not.toBeNull() // the seeded strip gives the budget rate; null only names the fix on an empty install
+    expect(policy.body.limits.find((l) => l.ladder === 'derivative' && l.persona === 'treasury')?.limitUsd).toBeCloseTo(320_000_000 / policy.body.fxRate!, 4)
     expect(policy.body.limits.find((l) => l.ladder === 'derivative' && l.persona === 'risk_committee')).toMatchObject({ limitPhp: null, limitUsd: null })
     expect(policy.body.policy.doa.chains.physical).toEqual(['head_procurement', 'cfo', 'risk_committee'])
     expect((await call<Rows<{ version: number }>>('GET', `${P}/policy/versions`)).body.rows.map((r) => r.version)).toEqual([1, 2])

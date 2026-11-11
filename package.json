@@ -36,6 +36,7 @@
     "portfolio:seed-demo": "tsx server/portfolio/seed-demo.ts",
     "portfolio:clear-demo": "tsx server/portfolio/seed-demo.ts --clear",
     "proc:fixture": "tsx scripts/procurement/gen-fixture.ts",
+    "proc:test": "vitest run server/procurement shared/procurement src/features/procurement src/charts src/features/assistant/summaries-procurement.test.ts",
     "proc:seed-demo": "tsx server/procurement/seed-demo.ts",
     "proc:clear-demo": "tsx server/procurement/seed-demo.ts --clear",
     "quant:recompute": "tsx server/quant/cli.ts",

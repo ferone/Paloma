@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<!--
+  TEST FIXTURE for parseBspDay99 (server/procurement/data/fx.ts): the shape of the BSP
+  "Daily Peso per US Dollar Rate" page, https://www.bsp.gov.ph/statistics/external/day99_data.aspx,
+  as research 13 §8 describes it — one table whose header row names the months of the trailing
+  window ('Mon-YY') and whose rows are the days 1..31, '-' on non-trading days, blank for days
+  not yet reached, an 'Average' footer row. The live page shows 13 months; this copy is trimmed
+  to three (Sep-26 .. Nov-26). The 27–30 Oct and 3–6 Nov 2026 cells are the BSP daily weighted
+  averages recorded in research 22 (63.859 · 63.991 · 64.061 · 63.852 · 63.672 · 63.491 · 63.488 ·
+  63.143); every other cell is synthetic. The layout itself is UNVERIFIED against the live page.
+-->
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Daily Peso per US Dollar Rate</title>
+</head>
+<body>
+<div id="header">
+  <table class="nav">
+    <tr><td><a href="/">Home</a></td><td><a href="/statistics">Statistics</a></td></tr>
+  </table>
+</div>
+<div id="content">
+  <h2>Daily Philippine Peso per US Dollar Rate</h2>
+  <p>Weighted average rate, for the period <b>Sep-26</b> to <b>Nov-26</b></p>
+  <table id="tblData" class="data" cellpadding="2" cellspacing="0">
+    <tr><th>Day</th><th>Sep-26</th><th>Oct-26</th><th>Nov-26</th></tr>
+    <tr><td>1</td><td>57.012</td><td>58.104</td><td>&nbsp;-&nbsp;</td></tr>
+    <tr><td>2</td><td>57.085</td><td>58.230</td><td>-</td></tr>
+    <tr><td>3</td><td>57.140</td><td>-</td><td>63.672</td></tr>
+    <tr><td>4</td><td>57.096</td><td>-</td><td>63.491</td></tr>
+    <tr><td>5</td><td>57.201</td><td>58.455</td><td>63.488</td></tr>
+    <tr><td>6</td><td>-</td><td>58.512</td><td><span class="num">63.143</span></td></tr>
+    <tr><td>7</td><td>-</td><td>58.608</td><td></td></tr>
+    <tr><td>8</td><td>57.330</td><td>58.713</td><td></td></tr>
+    <tr><td>9</td><td>57.402</td><td>58.802</td><td></td></tr>
+    <tr><td>10</td><td>57.455</td><td>-</td><td></td></tr>
+    <tr><td>11</td><td>57.510</td><td>-</td><td></td></tr>
+    <tr><td>12</td><td>57.498</td><td>59.015</td><td></td></tr>
+    <tr><td>13</td><td>-</td><td>59.220</td><td></td></tr>
+    <tr><td>14</td><td>-</td><td>59.384</td><td></td></tr>
+    <tr><td>15</td><td>57.610</td><td>59.501</td><td></td></tr>
+    <tr><td>16</td><td>57.655</td><td>59.733</td><td></td></tr>
+    <tr><td>17</td><td>57.702</td><td>-</td><td></td></tr>
+    <tr><td>18</td><td>57.748</td><td>-</td><td></td></tr>
+    <tr><td>19</td><td>57.800</td><td>60.012</td><td></td></tr>
+    <tr><td>20</td><td>-</td><td>60.455</td><td></td></tr>
+    <tr><td>21</td><td>-</td><td>61.020</td><td></td></tr>
+    <tr><td>22</td><td>57.851</td><td>61.588</td><td></td></tr>
+    <tr><td>23</td><td>57.903</td><td>62.104</td><td></td></tr>
+    <tr><td>24</td><td>57.960</td><td>-</td><td></td></tr>
+    <tr><td>25</td><td>58.011</td><td>-</td><td></td></tr>
+    <tr><td>26</td><td>58.047</td><td>62.950</td><td></td></tr>
+    <tr><td>27</td><td>-</td><td>63.859</td><td></td></tr>
+    <tr><td>28</td><td>-</td><td>63.991</td><td></td></tr>
+    <tr><td>29</td><td>58.090</td><td>64.061</td><td></td></tr>
+    <tr><td>30</td><td>58.102</td><td>63.852</td><td></td></tr>
+    <tr><td>31</td><td>-</td><td>-</td><td></td></tr>
+    <tr><td>Average</td><td>57.598</td><td>60.581</td><td>63.449</td></tr>
+  </table>
+  <p class="note">Source: Bangko Sentral ng Pilipinas, Treasury Department. Daily weighted average rate.</p>
+</div>
+</body>
+</html>

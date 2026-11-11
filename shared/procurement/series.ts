@@ -92,14 +92,18 @@ export const PROC_SERIES: ProcSeriesSpec[] = [
   fred('PCU483111483111', 'PPI deep-sea freight', 'index', 'Producer price index, deep sea freight transportation (BLS)', 45),
   fred('DDFUELUSGULF', 'US Gulf diesel', 'USD/gal', 'No. 2 diesel, US Gulf Coast spot (EIA)', 1, 'high', { frequency: 'daily' }),
   fred('WPU012', 'PPI grains', 'index', 'Producer price index, grains (BLS); optional driver', 45, 'medium'),
-  // USDA agtransport (Socrata): ocean freight and bunker
+  // USDA agtransport (Socrata): ocean freight and bunker. Field names verified against the
+  // datasets' Socrata metadata (/api/views/<id>.json) on 2026-11-11: every date column is a
+  // calendar_date ('1996-01-01T00:00:00.000'), every value arrives as a numeric string, and the
+  // VLSFO column is absent from rows before the IMO 2020 grade existed (server/procurement/data/
+  // __fixtures__/socrata/<id>.json holds the $limit=1 answers; series.test.ts pins the names).
   socrata('FRT_GULF_JAPAN', 'Ocean freight, US Gulf → Japan', 'kuwq-7w23', 'gulf_to_japan', 'yearmonth', 'monthly', 'USD/t', 'Grain ocean freight rate, US Gulf to Japan (USDA AMS)', 7),
   socrata('FRT_PNW_JAPAN', 'Ocean freight, PNW → Japan', 'kuwq-7w23', 'pnw_to_japan', 'yearmonth', 'monthly', 'USD/t', 'Grain ocean freight rate, Pacific Northwest to Japan (USDA AMS)', 7),
-  socrata('FRT_IDX_GULF_VESSEL', 'Gulf vessel rate index', '8uye-ieij', 'gulf_vessel_rate', 'week_ending', 'weekly', 'index', 'Weekly grain vessel rate index, Gulf (USDA AMS)', 3),
-  socrata('FRT_IDX_PACIFIC_VESSEL', 'Pacific vessel rate index', '8uye-ieij', 'pacific_vessel_rate', 'week_ending', 'weekly', 'index', 'Weekly grain vessel rate index, Pacific (USDA AMS)', 3),
-  socrata('FRT_IDX_BARGE', 'Barge rate index', '8uye-ieij', 'barge_rate', 'week_ending', 'weekly', 'index', 'Weekly barge rate index, Illinois River (USDA AMS)', 3),
-  socrata('BUNKER_VLSFO', 'Bunker VLSFO', '4v3x-mj86', 'vlsfo', 'date', 'daily', 'USD/t', 'Very-low-sulphur fuel oil bunker price (USDA AMS)', 1),
-  socrata('BUNKER_MGO', 'Bunker MGO', '4v3x-mj86', 'mgo', 'date', 'daily', 'USD/t', 'Marine gasoil bunker price (USDA AMS)', 1),
+  socrata('FRT_IDX_GULF_VESSEL', 'Gulf vessel rate index', '8uye-ieij', 'gulf_vessel', 'date', 'weekly', 'index', 'Weekly grain vessel rate index, Gulf (USDA AMS)', 3),
+  socrata('FRT_IDX_PACIFIC_VESSEL', 'Pacific vessel rate index', '8uye-ieij', 'pacific_vessel', 'date', 'weekly', 'index', 'Weekly grain vessel rate index, Pacific (USDA AMS)', 3),
+  socrata('FRT_IDX_BARGE', 'Barge rate index', '8uye-ieij', 'barge', 'date', 'weekly', 'index', 'Weekly barge rate index, Illinois River (USDA AMS)', 3),
+  socrata('BUNKER_VLSFO', 'Bunker VLSFO', '4v3x-mj86', 'vlsfo_fuel_oil_imo_2020_grade_0_5', 'day', 'daily', 'USD/t', 'Very-low-sulphur fuel oil bunker price (USDA AMS)', 1),
+  socrata('BUNKER_MGO', 'Bunker MGO', '4v3x-mj86', 'marine_gas_oil', 'day', 'daily', 'USD/t', 'Marine gasoil bunker price (USDA AMS)', 1),
   // FX
   {
     id: 'USDPHP_BSP',
@@ -134,7 +138,11 @@ export const PROC_SERIES: ProcSeriesSpec[] = [
   pxweb('PH_LAYER_INV', 'PH layer inventory', 'DB/2E/LP/INV/NEW/0042E4FINC2.px', { 'Animal Type': ['2'], Classification: ['0'], Geolocation: ['608'] }, 'quarterly', 'heads', 'Layer chicken inventory (PSA)', 45),
   pxweb('PH_HOG_FARMGATE', 'PH hog farmgate', 'DB/2M/NFG/0032M4AFN12.px', { Type: ['3'], Geolocation: ['608'] }, 'monthly', 'PHP/kg', 'Farmgate price of hogs upgraded, liveweight (PSA)', 35),
   pxweb('PH_BROILER_FARMGATE', 'PH broiler farmgate', 'DB/2M/NFG/0032M4AFN12.px', { Type: ['4'], Geolocation: ['608'] }, 'monthly', 'PHP/kg', 'Farmgate price of broiler chicken, liveweight (PSA)', 35),
-  // NOAA ENSO
+  // NOAA ENSO. A three-month season is stored on the FIRST of its CENTRE month ('ASO 2026' →
+  // 2026-09-01), so the lag is measured from there: ~60 days until the season's last month closes
+  // (CPC can only compute the Aug–Oct mean once October is over) plus ~10 days of posting (ASO 2026
+  // appeared in early November). 70 days → ASO 2026 is usable from 2026-11-10, never inside its
+  // own window; the forecast layer's covariate gate reads this same availableAt().
   {
     id: 'ENSO_ONI',
     label: 'ENSO ONI',
@@ -143,7 +151,7 @@ export const PROC_SERIES: ProcSeriesSpec[] = [
     unit: '°C',
     description: 'Oceanic Niño Index, 3-month running mean (NOAA CPC)',
     url: 'https://www.cpc.ncep.noaa.gov/data/indices/oni.ascii.txt',
-    publicationLagDays: 10,
+    publicationLagDays: 70,
     confidence: 'high',
     fetch: { kind: 'noaa', file: 'oni' },
   },
@@ -155,7 +163,7 @@ export const PROC_SERIES: ProcSeriesSpec[] = [
     unit: '°C',
     description: 'Relative Oceanic Niño Index (NOAA CPC)',
     url: 'https://www.cpc.ncep.noaa.gov/data/indices/RONI.ascii.txt',
-    publicationLagDays: 10,
+    publicationLagDays: 70,
     confidence: 'high',
     fetch: { kind: 'noaa', file: 'roni' },
   },

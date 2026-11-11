@@ -52,16 +52,24 @@ function Sentence({ text }: { text: string }) {
 }
 
 /** The view's own notes (the lite-mode sentence among them), every one visible. */
+/** The run's notes: one inline, several behind a disclosure (the Book page's pattern), so the fan leads the page; the gate's finding is restated under the fan. */
 function ServerNotes({ notes }: { notes: string[] }) {
   if (notes.length === 0) return null
-  return (
-    <ul aria-label="Run notes" className="basis-full space-y-0.5 text-2xs">
+  const list = (
+    <ul aria-label="Run notes" className="space-y-0.5">
       {notes.map((n, i) => (
         <li key={i}>
           <Sentence text={n} />
         </li>
       ))}
     </ul>
+  )
+  if (notes.length === 1) return <div className="basis-full text-2xs">{list}</div>
+  return (
+    <details className="basis-full text-2xs">
+      <summary className="cursor-pointer hover:text-foreground">Run notes ({notes.length})</summary>
+      <div className="mt-1">{list}</div>
+    </details>
   )
 }
 
@@ -118,7 +126,11 @@ function OutlookStrip({ view }: { view: OutlookView }) {
       </span>
       <span>{contract ?? 'No listed future'}</span>
       {view.runId != null && <span className="num">{`run #${view.runId}`}</span>}
-      {view.ensembleVersion && <span className="num">{`ensemble ${view.ensembleVersion}`}</span>}
+      {view.ensembleVersion && (
+        <span className="num break-all" title={view.ensembleVersion}>
+          {h.ensembleVersionLabel(view.ensembleVersion)}
+        </span>
+      )}
       {shared.length > 0 && <span>{`${shared.map(h.lineLabel).join(', ')} ${shared.length === 1 ? 'reads' : 'read'} the same run`}</span>}
       {forecast && <GateChip status={view.validation} bucket={OUTLOOK_HEADLINE_BUCKET} />}
       <ServerNotes notes={[...provenanceNotes(view.provenance.note), ...(stray ? [stray] : [])]} />

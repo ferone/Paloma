@@ -150,6 +150,18 @@ export function codeSpans(s: string): { text: string; code: boolean }[] {
 /** The sentence with its backticks removed (the summary and the e2e read the words, not the markup). */
 export const plainSentence = (s: string): string => s.replace(/`/g, '')
 
+/**
+ * The header's label of the ensemble's version. A live vintage's modelVersion ('<method>@lite(<library
+ * versions>)#<hash>', forecast/service.ts) loses its library list — 'ensemble@lite #d54f37c44d72' — and the
+ * full string goes in the title (the unbroken list overflowed a phone screen); a version that does not name
+ * the method itself is prefixed with it ('ensemble ens-2026.11-r12').
+ */
+export function ensembleVersionLabel(v: string): string {
+  const m = /^([^@(\s]+@[^(\s#]+)\([^)]*\)(#[0-9a-f]+)$/i.exec(v)
+  const short = m ? `${m[1]} ${m[2]}` : v
+  return short.startsWith('ensemble@') ? short : `ensemble ${short}`
+}
+
 // ---------------------------------------------------------------------------
 // The state of the line
 // ---------------------------------------------------------------------------

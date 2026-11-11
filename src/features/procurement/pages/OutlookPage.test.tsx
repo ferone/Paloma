@@ -416,6 +416,10 @@ describe('outlook helpers (PURE)', () => {
     expect(h.codeSpans(h.noLiveText(12, 'corn')).filter((p) => p.code)).toEqual([{ text: 'npm run proc:forecast -- line=corn', code: true }])
     expect(h.codeSpans('plain')).toEqual([{ text: 'plain', code: false }])
     expect(h.plainSentence(h.backtestCommand('corn'))).toBe('From the command line: npm run proc:backtest -- line=corn.')
+    // the header shows a live vintage's version without its library list (the full one is the title)
+    expect(h.ensembleVersionLabel('ensemble@lite(python=3.13.3,numpy=2.4.4,xgboost=3.1.3)#d54f37c44d72')).toBe('ensemble@lite #d54f37c44d72')
+    expect(h.ensembleVersionLabel('ensemble@lite#p7')).toBe('ensemble@lite#p7')
+    expect(h.ensembleVersionLabel('ens-2026.11-r12')).toBe('ensemble ens-2026.11-r12')
   })
 
   it('finds the skill grids and the value-added buckets, and orders the leaderboard with the rows under 24 origins last', () => {

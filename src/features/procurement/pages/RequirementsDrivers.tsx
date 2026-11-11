@@ -222,10 +222,10 @@ export function RequirementsDrivers({ view }: { view: RequirementsView }) {
         <DataTable dense columns={COEFFICIENT_COLUMNS} rows={view.coefficients} rowKey={(c) => c.id} caption="Technical coefficients" empty="No coefficient applies to this commodity's lines." />
       </Panel>
 
-      <Panel density="dense" title="Demand forecast scorecard" eyebrow="Against the seasonal naive, by quarter ahead" provenance={{ source: 'Demand forecasts scored by procurement.score', asOf }}>
+      <Panel density="dense" title="Demand forecast scorecard" eyebrow="Against the seasonal naive, by quarter ahead" provenance={{ source: 'Stored demand forecast vintages against recorded actual offtake', asOf }}>
         {view.scoredQuarters < SCORECARD_MIN_QUARTERS ? (
           <EmptyState compact title={`Track record building: ${view.scoredQuarters} of ${SCORECARD_MIN_QUARTERS} quarters scored`}>
-            No skill figure until then — each quarter the model's requirement forecasts are scored against the seasonal naive (npm run proc:score), and the WAPE, bias, MASE and band coverage appear here.
+            No skill figure yet. A quarter is scored only against the actual offtake the business records, from a demand forecast stored before that quarter, and none is backdated: no demand forecast vintage is stored yet (the forecast jobs store price forecasts). Once quarters are scored, the WAPE, bias, MASE against the seasonal naive and band coverage appear here.
           </EmptyState>
         ) : (
           <DataTable dense columns={SCORECARD_COLUMNS} rows={view.scorecard} rowKey={(r) => `${r.line}-${r.horizonQ}`} caption="Demand forecast scorecard" empty="No scored line yet." />

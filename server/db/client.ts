@@ -7,16 +7,29 @@ import { runMigrations } from './migrate.js'
 // WAL lets the dev server and CLI scripts read while a job writes).
 let db: Database.Database | null = null
 
+/**
+ * DB_PATH value that means "no file: an in-memory database". The test suite runs with it
+ * (vite.config.ts test.env), so a module that touches the database at import time — or a test
+ * that forgets useTestDb() — can never open, migrate or write the real database file.
+ */
+export const MEMORY_DB = ':memory:'
+
 export function dbPath(): string {
-  return resolve(process.env.DB_PATH || 'data/gold.db')
+  const raw = process.env.DB_PATH
+  if (raw === MEMORY_DB) return MEMORY_DB
+  return resolve(raw || 'data/gold.db')
 }
 
 export function getDb(): Database.Database {
   if (db) return db
   const file = dbPath()
-  mkdirSync(dirname(file), { recursive: true })
-  db = new Database(file)
-  db.pragma('journal_mode = WAL')
+  if (file === MEMORY_DB) {
+    db = new Database(MEMORY_DB)
+  } else {
+    mkdirSync(dirname(file), { recursive: true })
+    db = new Database(file)
+    db.pragma('journal_mode = WAL')
+  }
   db.pragma('foreign_keys = ON')
   runMigrations(db)
   return db

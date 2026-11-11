@@ -37,5 +37,10 @@ export default defineConfig({
     setupFiles: ['./vitest.setup.ts'],
     // Page render tests (jsdom + large fixtures) can exceed 5 s on a busy machine.
     testTimeout: 30_000,
+    // No test may open a database file. Some modules touch the database at import time (the
+    // routers mark interrupted runs), and without this a test run opened data/gold.db, applied
+    // whatever migration files existed in the tree — a draft included — and wrote to it.
+    // ':memory:' gives every worker its own throwaway database (server/db/client.ts).
+    env: { DB_PATH: ':memory:' },
   },
 })

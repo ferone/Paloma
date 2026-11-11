@@ -76,6 +76,7 @@ import {
   MIN_SCORED_ORIGINS,
   MIN_TRAIN_MONTHS,
   RELIABILITY_HORIZON,
+  noOriginWarning,
   priceRunLine,
   type ForecastParams,
   type ForecastResultFile,
@@ -801,7 +802,7 @@ export function lineForecastState(line: ProcCommodityId): LineForecastState {
   const backtest = latestRun('backtest', line, FORECAST_TARGET)
   if (!backtest) return { line, backtest: null, scored: false, scoredOrigins: 0, note: `no forecast backtest of ${line} yet` }
   const scored = readScores(backtest.id, { metric: 'rmse', window: 'expanding', horizon: RELIABILITY_HORIZON, regime: null }).length > 0
-  if (!scored) return { line, backtest, scored, scoredOrigins: 0, note: backtest.summary?.warnings[0] ?? `backtest run ${backtest.id} holds no scored origin` }
+  if (!scored) return { line, backtest, scored, scoredOrigins: 0, note: noOriginWarning(backtest.summary?.warnings) ?? `backtest run ${backtest.id} holds no scored origin` }
   return { line, backtest, scored, scoredOrigins: scoredOriginsAt(backtest.id), note: null }
 }
 

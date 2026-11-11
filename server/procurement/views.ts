@@ -153,6 +153,7 @@ import {
   MIN_TRAIN_MONTHS,
   OUTLOOK_HEADLINE_BUCKET,
   RELIABILITY_HORIZON,
+  noOriginWarning,
   priceRunLine,
   type ForecastPoint,
   type ForecastScore,
@@ -1379,9 +1380,6 @@ const SKILL_GRIDS: readonly Pick<SkillGrid, 'benchmark' | 'metric'>[] = [
 ]
 /** MethodFamilyLabel has no benchmark slot: the registry family of every non-benchmark method. */
 const FAMILY_OF: Record<ForecastFamily, MethodFamilyLabel> = { benchmark: 'naive', statistical: 'stat', ml: 'ml', foundation: 'tsfm', ensemble: 'ensemble', judgment: 'judgment' }
-
-/** How backtest.py's warning opens when the series reaches 96 months but no candidate origin can be scored yet (ml/procurement/backtest.py). */
-const OUTLOOK_NO_ORIGIN_HEAD = 'no backtest origin yet'
 /** Opens the note that names a run newer than a pinned as-of day (header). */
 const OUTLOOK_UNPINNED_HEAD = 'the forecast runs are the latest stored, not pinned to the as-of'
 
@@ -1541,8 +1539,7 @@ function echoedManifest(run: ForecastRunRecord): { lastMonth: string | null; ori
 
 /** The note of a succeeded backtest that stored no score: its hand-off's last month and the warning that says why (backtest.py's no-origin sentence first, else the first warning). */
 function noScoresNote(run: ForecastRunRecord, lastMonth: string | null): string {
-  const warnings = run.summary?.warnings ?? []
-  const why = warnings.find((w) => w.startsWith(OUTLOOK_NO_ORIGIN_HEAD)) ?? warnings[0]
+  const why = noOriginWarning(run.summary?.warnings)
   return `the latest backtest #${run.id}${lastMonth ? ` (series through ${lastMonth})` : ''} stored no scores${why ? `: ${quoted(why)}` : ''}`
 }
 

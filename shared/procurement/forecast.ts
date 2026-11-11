@@ -298,6 +298,15 @@ export const RELIABILITY_HORIZON = 6
 /** Backtest vintages the Outlook hedgehog draws at most (the latest ones), beside every live vintage — the view's cap and the page's wording. */
 export const HEDGEHOG_BACKTEST_VINTAGES = 60
 
+/** How ml/procurement/backtest.py opens the warning of a run that scored no origin; it need not be the run's first warning. */
+export const NO_BACKTEST_ORIGIN_HEAD = 'no backtest origin yet'
+
+/** The warning that explains a backtest which scored no origin: the one backtest.py opens with NO_BACKTEST_ORIGIN_HEAD, else the first. */
+export function noOriginWarning(warnings: readonly string[] | null | undefined): string | null {
+  if (!warnings?.length) return null
+  return warnings.find((w) => w.startsWith(NO_BACKTEST_ORIGIN_HEAD)) ?? warnings[0]
+}
+
 /**
  * Daily closes a target month needs from its covering contract. Not the blueprint's 10: a contract
  * trades only 9–10 sessions in its own expiry month, so 10 would delete a third of the months.

@@ -14,7 +14,7 @@ import { horizonBucketOf, type HorizonBucket } from '../../../shared/procurement
 import { contractSymbol } from '../prices.js'
 import { __resetProcPythonForTests, resolveProcPython } from '../python.js'
 import { FORECAST_FILES, type ForecastExport, type ForecastInputManifest } from './export.js'
-import { gateByHorizon, getRun, listRuns, readActuals, readFva, readLive, readLiveScores, readPoints, readScores, readTests, validationByHorizon } from './repo.js'
+import { createRun, gateByHorizon, getRun, listRuns, readActuals, readFva, readLive, readLiveScores, readPoints, readScores, readTests, storeResult, validationByHorizon } from './repo.js'
 import {
   CALIBRATION_FILE,
   FOLDER_LOCK_FILE,
@@ -24,6 +24,7 @@ import {
   dueOrigin,
   forecastSkillSummary,
   lastOriginKey,
+  lineForecastState,
   noOriginReason,
   requireRunLine,
   runBacktest,
@@ -673,6 +674,18 @@ describe('forecastSkillSummary', () => {
     await runBacktest(ctx, 'corn', { asOf: AS_OF, deps })
     expect(forecastSkillSummary()).toMatchObject({ scoredOrigins: 40, ready: true, note: expect.stringMatching(/^Origins scored 6 months ahead in the latest backtest of each line: corn 40 · /) })
     expect(gateByHorizon(listRuns({ kind: 'backtest', commodity: 'corn' })[0].id)[0].promoted).toBe('ets')
+  })
+
+  it('a no-origin run is explained by its "no backtest origin yet" warning even when backtest.py lists another warning first', () => {
+    const NO_ORIGIN = 'no backtest origin yet: the series has 96 months, and the first candidate origin is scored at h = 1 once the month after it is observed'
+    const env = { interpreter: 'C:/Python313/python.exe', mode: 'lite' as const, versions: {} }
+    const params = { horizons: 12, minTrainMonths: 96, fixedWindowMonths: 96, methods: ['futures' as const], refitEvery: 12, bootstrapDraws: 1000, budgetSec: 1800, seed: 7, lite: true }
+    const manifest = { targetSource: 'contract_settles' as const, firstOrigin: null, originCount: {}, series: [], releases: [], modeled: [], cleanWindowFrom: {} }
+    const id = createRun({ kind: 'backtest', commodity: 'corn', target: 'price_usd', params, manifest, env })
+    const warnings = ['methods: theta added to the configured set', NO_ORIGIN]
+    storeResult(id, { kind: 'backtest', commodity: 'corn', target: 'price_usd', params, env, dataThrough: '2026-10-30', manifest, points: [], scores: [], tests: [], fva: [], runtimeSec: 1, warnings }, { resultPath: 'data/procurement/test/corn/backtest_price_usd.json', summary: { methods: ['futures'], origins: 0, warnings, bestByBucket: {} } })
+    expect(lineForecastState('corn')).toMatchObject({ scored: false, scoredOrigins: 0, note: NO_ORIGIN })
+    expect(forecastSkillSummary().byLine[0]).toMatchObject({ line: 'corn', runId: id, scoredOrigins: 0, note: NO_ORIGIN })
   })
 })
 

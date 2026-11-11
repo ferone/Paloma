@@ -238,7 +238,7 @@ export interface ProcOverviewLine {
 export interface ProcOverviewRow {
   asset: AssetId
   lines: ProcOverviewLine[]
-  /** Sum of the asset's lines; `derivationId` is set only when one line owns the figure. */
+  /** Sum of the asset's lines; `derivationId` opens the window-sum derivation (`sum:line:…` when one line owns the figure, `sum:asset:…` over several); null without requirement rows. */
   requirement12m: { p10: number; p50: number; p90: number; derivationId: string | null; state: FigureState }
   policyStatus: CoverageStatus
   ppvYtdPhp: number | null

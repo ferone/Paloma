@@ -150,12 +150,12 @@ describe('seeded demo database', () => {
     expect(cornRow.requirement12m.p50).toBeCloseTo(1_080_000, 3)
     expect(cornRow.requirement12m.p10).toBeLessThan(cornRow.requirement12m.p50)
     expect(cornRow.requirement12m.p90).toBeGreaterThan(cornRow.requirement12m.p50)
-    expect(cornRow.requirement12m).toMatchObject({ state: 'modeled', derivationId: 'req:corn:bmeg:2026-11' })
+    expect(cornRow.requirement12m).toMatchObject({ state: 'modeled', derivationId: 'sum:line:corn:2026-11:2027-10' })
     expect(cornRow.nextAction).toBeNull()
     expect(cornRow.cfar95Php).toBeGreaterThan(0)
     expect(cornRow.ppvYtdPhp).toBeNull() // nothing delivered yet: never 0
     const line = cornRow.lines[0]
-    expect(line).toMatchObject({ line: 'corn', priceBasis: 'futures', state: 'modeled', derivationId: 'req:corn:bmeg:2026-11', emptyReason: null, policyStatus: 'below_min' })
+    expect(line).toMatchObject({ line: 'corn', priceBasis: 'futures', state: 'modeled', derivationId: 'sum:line:corn:2026-11:2027-10', emptyReason: null, policyStatus: 'below_min' })
     expect(line.p50T).toBeCloseTo(1_080_000, 3)
     expect(line.coverage).not.toBeNull()
     expect(line.coverage!.breaches).toBeGreaterThan(0)
@@ -177,7 +177,7 @@ describe('seeded demo database', () => {
     const sugar = overview.rows[3].lines[0]
     expect(sugar.landed).toBeNull()
     expect(overview.provenance.note).toMatch(/Sugar \(domestic, SRA-regulated\) PH 2026-12: landed cost missing millsite, domestic — no SRA millsite point/)
-    expect(overview.rows[1].requirement12m.derivationId).toBeNull() // two wheat lines own the figure
+    expect(overview.rows[1].requirement12m.derivationId).toBe('sum:asset:wheat:2026-11:2027-10') // two wheat lines own the figure: the asset-level sum
     expect(overview.fx).toMatchObject({ bspRate: BSP, bspDate: SNAP, bspSeries: 'weighted_avg', budgetDerivationId: 'fx_budget_rate', forward12m: 64.111 })
     expect(overview.fx.budgetRate).toBeCloseTo(BUDGET_FX, 5)
     expect(overview.fx.source).toMatch(/^snapshot:BSP weighted average; budget = 12M forward-strip average \(Modeled\)$/)
@@ -247,6 +247,32 @@ describe('seeded demo database', () => {
     expect(d!.scalePrior).toMatchObject({ low: 760_000 * 0.75, high: 1_490_000 * 0.75 })
     expect(d!.value).toBe(corn.cells.find((c) => c.bu === 'bmeg' && c.month === '2027-03')!.p50)
     expect(d!.inputs.length).toBeGreaterThan(0)
+  })
+
+  it('derivationView of a 12-month figure returns the window sum: the clicked value, one input per line and month, the weakest tier behind them, no override form', () => {
+    const cornRow = overview.rows[0]
+    const d = derivationView(cornRow.requirement12m.derivationId!, AS_OF)!
+    expect(d).toMatchObject({ id: 'sum:line:corn:2026-11:2027-10', unit: 't', confidence: 'C', override: null, askSmc: false, horizonBand: { h1Pct: 0.05, h12Pct: 0.2, h24Pct: 0.3 } })
+    expect(d.label).toBe('Yellow corn · 12-month requirement (Nov-2026 – Oct-2027)')
+    expect(d.value).toBe(cornRow.requirement12m.p50)
+    expect(d.low).toBe(cornRow.requirement12m.p10)
+    expect(d.high).toBe(cornRow.requirement12m.p90)
+    expect(d.inputs).toHaveLength(12)
+    expect(d.inputs[0]).toMatchObject({ anchorId: 'corn:2026-11', label: 'Nov-2026', unit: 't', tier: 'C' })
+    expect(d.inputs.reduce((s, i) => s + Number(i.value), 0)).toBeCloseTo(d.value, 6)
+    expect(d.formula).toMatch(/^Σ P50 of Yellow corn over Nov-2026…Oct-2027 across the business units \(1 plan, 11 modeled month rows\) = 1,080,000 t/) // the seed's CFO override is the plan month
+    expect(d.scalePrior).toMatchObject({ low: 760_000, high: 1_490_000, unit: 't' })
+    expect(d.sources[0].name).toMatch(/^proc_requirements, resolved actual > plan > modeled/)
+    expect(d.sources.length).toBeGreaterThan(1) // the public anchors behind the model travel with the sum
+    const wheat = derivationView(overview.rows[1].requirement12m.derivationId!, AS_OF)!
+    expect(wheat.label).toBe('Milling wheat + Feed wheat · 12-month requirement (Nov-2026 – Oct-2027)')
+    expect(wheat.inputs).toHaveLength(24)
+    expect(wheat.inputs[0].label).toBe('Milling wheat · Nov-2026')
+    expect(wheat.value).toBeCloseTo(overview.rows[1].requirement12m.p50, 6) // the overview sums per line, the derivation the flattened months
+    expect(wheat).toMatchObject({ scalePrior: null, horizonBand: null })
+    expect(derivationView('sum:line:nope:2026-11:2027-10', AS_OF)).toBeNull()
+    expect(derivationView('sum:asset:corn:2027-10:2026-11', AS_OF)).toBeNull()
+    expect(derivationView('sum:line:ethanol:2026-11:2027-10', AS_OF)).toBeNull() // no requirement rows
   })
 
   it('bookView: contracts and hedges as rows valued off the snapshot, suppliers with their counts and shares, every ladder with 25 cells and the corn ladder capped and breached', () => {
@@ -449,9 +475,14 @@ describe('plan-only requirements (the client figures, no model behind them)', ()
     expect(r.cells.every((c) => c.source === 'plan' && c.state === 'client' && c.derivationId === null)).toBe(true)
     expect(r.provenance.modeled).toBe(false)
     const o = overviewView(desk())
-    expect(o.rows[0].lines[0]).toMatchObject({ line: 'corn', state: 'client', p50T: 6 * 80_000, derivationId: null, emptyReason: null })
-    expect(o.rows[0].requirement12m).toMatchObject({ state: 'client', p50: 6 * 80_000, derivationId: null })
+    expect(o.rows[0].lines[0]).toMatchObject({ line: 'corn', state: 'client', p50T: 6 * 80_000, derivationId: 'sum:line:corn:2026-11:2027-10', emptyReason: null })
+    expect(o.rows[0].requirement12m).toMatchObject({ state: 'client', p50: 6 * 80_000, derivationId: 'sum:line:corn:2026-11:2027-10' })
     expect(o.provenance.note).toMatch(/Yellow corn: the 12-month figure is Σ of 6 of 12 stored months — extend the requirement horizon/)
+    const sum = derivationView('sum:line:corn:2026-11:2027-10', AS_OF)!
+    expect(sum).toMatchObject({ value: 6 * 80_000, confidence: 'A', askSmc: false, override: null, scalePrior: null, horizonBand: null })
+    expect(sum.inputs).toHaveLength(6)
+    expect(sum.inputs.every((i) => i.tier === 'A' && i.source.name.startsWith('proc_requirements · plan'))).toBe(true)
+    expect(sum.formula).toMatch(/\(6 plan month rows; 6 of 12 stored\) = 480,000 t/)
     writePlan({ entries: entries(12), scenario: 'base' }, 'admin', { asOf: AS_OF })
     const full = overviewView(desk())
     expect(full.rows[0].lines[0]).toMatchObject({ state: 'client', p50T: 12 * 80_000 })

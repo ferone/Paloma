@@ -25,7 +25,11 @@
 //   force on any of its months flips it to 'client' — the override is the one client hand on the
 //   figure and the chip follows it; an asset row applies the same rule over its lines. A window
 //   holding fewer than 12 stored months is served as the stored sum and named in the note (the
-//   national-share panel annualises instead).
+//   national-share panel annualises instead). The 12-month figures (a line's, an asset's) anchor a
+//   window-sum derivation of their own (sumDerivation: Σ of the resolved months with one input per
+//   line and month), so the drawer opens on the number that was clicked, never on one business
+//   unit's month; the national-share panel keeps the first modeled cell as its anchor because the
+//   scale prior lives there.
 // - Policy status of a line (ProcOverviewLine's rule): over the next 12 cells a breach beats a
 //   binding cap beats in band — a capped cell is read through its breaches (below_min under its
 //   lowered floor, above_max over the cap or the P10 cap) — unlike the cell precedence
@@ -67,6 +71,7 @@ import {
   doaLimitPhp,
   figureState,
   isFxHedge,
+  isProcCommodity,
   lotTonnes,
   monthOf,
   monthRange,
@@ -79,6 +84,7 @@ import {
   type Coefficient,
   type Contract,
   type CoverageCell,
+  type ConfidenceTier,
   type CoverageStatus,
   type Currency,
   type Derivation,
@@ -301,10 +307,85 @@ export function fxBudgetDerivation(asOf: string = today()): Derivation | null {
   }
 }
 
-/** GET /derivations/:id: a stored requirement or coefficient derivation (requirements.ts derivationDetail), or the budget FX rate derived from the strip; null when nothing matches. */
+/** GET /derivations/:id: a stored requirement or coefficient derivation (requirements.ts derivationDetail), the budget FX rate derived from the strip, or a window sum (sumDerivation); null when nothing matches. */
 export function derivationView(id: string, asOf: string = today()): Derivation | null {
   if (id === FX_BUDGET_ID) return fxBudgetDerivation(asOf)
+  if (id.startsWith(SUM_PREFIX)) return sumDerivation(id, asOf)
   return derivationDetail(id)
+}
+
+// ---------------------------------------------------------------------------
+// Window sums: the 12-month figures of the Overview open a derivation of their own
+// ---------------------------------------------------------------------------
+
+const SUM_PREFIX = 'sum:'
+const SUM_RE = /^sum:(line|asset):([a-z_]+):(\d{4}-\d{2}):(\d{4}-\d{2})$/
+const TIER_RANK: Record<ConfidenceTier, number> = { A: 0, B: 1, C: 2 }
+const weakestTier = (tiers: readonly ConfidenceTier[]): ConfidenceTier => tiers.reduce<ConfidenceTier>((w, t) => (TIER_RANK[t] > TIER_RANK[w] ? t : w), 'A')
+
+/** The drawer id of a window sum: one line (`sum:line:corn:2026-11:2027-10`) or an asset's lines together (`sum:asset:wheat:…`). */
+export function sumDerivationId(scope: 'line' | 'asset', id: ProcCommodityId | AssetId, from: string, to: string): string {
+  return `${SUM_PREFIX}${scope}:${id}:${from}:${to}`
+}
+
+/**
+ * The derivation behind a window sum (header): Σ P50 of the resolved months (entity 'all',
+ * actual > plan > modeled per business unit and month) over the lines in scope, with one input
+ * per line and month carrying its resolved source and the weakest confidence of the modeled rows
+ * behind it. It is a derived figure — no override form (the drawer's footer says so; the inputs'
+ * own anchors take the client figures) — so `override` is null and the state the page shows is the
+ * line's weakest-source rule, not this derivation's. Null for an unknown scope, a reversed window
+ * or a window with no resolved month.
+ */
+export function sumDerivation(id: string, asOf: string = today()): Derivation | null {
+  const m = SUM_RE.exec(id)
+  if (!m) return null
+  const [, scope, key, from, to] = m
+  if (from > to) return null
+  const lines: ProcCommodityId[] = scope === 'line' ? (isProcCommodity(key) ? [key] : []) : (PROC_ASSETS as readonly string[]).includes(key) ? commoditiesForAsset(key as AssetId) : []
+  if (lines.length === 0) return null
+  const resolved = lines.flatMap((line) => resolveRequirements({ commodity: line, entityId: 'all', from, to }).map((r) => ({ line, ...r })))
+  if (resolved.length === 0) return null
+  const modeled = lines.flatMap((line) => repo.listRequirements({ commodity: line, scenario: 'base', source: 'modeled', from, to })).sort(byMonthEntity)
+  const tierOf = (line: ProcCommodityId, month: string): ConfidenceTier => {
+    const tiers = modeled.filter((r) => r.commodity === line && r.month === month && r.derivation).map((r) => r.derivation!.confidence)
+    return tiers.length ? weakestTier(tiers) : 'B'
+  }
+  const inputs: DerivationInput[] = resolved.map((r) => ({
+    anchorId: `${r.line}:${r.month}`,
+    label: `${lines.length > 1 ? `${label(r.line)} · ` : ''}${monthLabel(r.month)}`,
+    value: r.p50,
+    unit: 't',
+    source: { name: `proc_requirements · ${r.sourceUsed} (${r.lineIds.length} business-unit row${r.lineIds.length === 1 ? '' : 's'})`, url: null, date: asOf },
+    tier: r.sourceUsed === 'modeled' ? tierOf(r.line, r.month) : 'A',
+  }))
+  const sum = (k: 'p10' | 'p50' | 'p90'): number => resolved.reduce((s, r) => s + r[k], 0)
+  const counts = (['actual', 'plan', 'modeled'] as const).map((s) => [s, resolved.filter((r) => r.sourceUsed === s).length] as const).filter(([, n]) => n > 0)
+  const expected = lines.length * ((Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(to.slice(5, 7)) - Number(from.slice(5, 7)) + 1)
+  const names = lines.map(label).join(' + ')
+  const seen = new Set<string>()
+  const sources: SourceRef[] = [
+    { name: 'proc_requirements, resolved actual > plan > modeled per business unit and month (requirements.ts resolveRequirements)', url: null, date: asOf },
+    ...modeled.flatMap((r) => r.derivation?.sources ?? []).filter((s) => (seen.has(`${s.name}|${s.url}`) ? false : (seen.add(`${s.name}|${s.url}`), true))).slice(0, 6),
+  ]
+  const ask = modeled.find((r) => r.derivation?.askSmc)?.derivation ?? null
+  return {
+    id,
+    label: `${names} · ${expected / lines.length}-month requirement (${monthLabel(from)} – ${monthLabel(to)})`,
+    value: sum('p50'),
+    unit: 't',
+    low: sum('p10'),
+    high: sum('p90'),
+    formula: `Σ P50 of ${names} over ${monthLabel(from)}…${monthLabel(to)} across the business units (${counts.map(([s, n]) => `${n} ${s}`).join(', ')} month rows${resolved.length < expected ? `; ${resolved.length} of ${expected} stored` : ''}) = ${grp(sum('p50'))} t; P10 and P90 summed the same way`,
+    inputs,
+    sources,
+    confidence: weakestTier(inputs.map((i) => i.tier)),
+    askSmc: ask != null,
+    askSmcQuestion: ask?.askSmcQuestion ?? null,
+    override: null,
+    scalePrior: lines.length === 1 ? linePrior(modeled) : null,
+    horizonBand: lines.length === 1 ? (modeled[0]?.derivation?.horizonBand ?? null) : null,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -447,7 +528,7 @@ function regimeStrip(asOf: string): RegimeStrip {
   }
 }
 
-/** The resolved 12-month requirement of a line: the sums, the first modeled derivation (the line's drawer anchor), the sources behind the state and the state itself. */
+/** The resolved 12-month requirement of a line: the sums, the window-sum derivation id (the line's drawer anchor: the figure clicked is the figure shown), the sources behind the state and the state itself. */
 interface LineRequirement {
   /** Resolved months (entity 'all'); empty for a line without requirement rows. */
   months: number
@@ -489,7 +570,7 @@ function lineRequirement(line: ProcCommodityId, from: string, to: string): LineR
     p10: sum('p10'),
     p50: sum('p50'),
     p90: sum('p90'),
-    derivationId: modeled[0]?.derivation?.id ?? null,
+    derivationId: months > 0 ? sumDerivationId('line', line, from, to) : null,
     ...sources,
     state: months === 0 ? 'modeled' : sourcesState(sources),
     note: months > 0 && months < SUMMARY_MONTHS ? `${label(line)}: the 12-month figure is Σ of ${months} of ${SUMMARY_MONTHS} stored months — extend the requirement horizon (the national-share panel annualises)` : null,
@@ -595,7 +676,7 @@ export function overviewView(opts: ViewOptions): ProcOverview {
         p10: reqs.reduce((s, r) => s + r.p10, 0),
         p50: reqs.reduce((s, r) => s + r.p50, 0),
         p90: reqs.reduce((s, r) => s + r.p90, 0),
-        derivationId: reqs.length === 1 ? reqs[0].derivationId : null,
+        derivationId: reqs.length === 0 ? null : reqs.length === 1 ? reqs[0].derivationId : sumDerivationId('asset', asset, asOfMonth, to),
         state: reqs.length === 0 ? 'modeled' : sourcesState({ stamped: reqs.some((r) => r.stamped), modeledMonths: reqs.some((r) => r.modeledMonths), actual: reqs.every((r) => r.actual) }),
       },
       policyStatus: worstLineStatus(lines.map((l) => l.policyStatus)),

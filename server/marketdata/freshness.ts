@@ -42,6 +42,13 @@ interface DatasetSpec {
 }
 
 const DAILY_TOLERANCE = 4 // covers a weekend plus a holiday
+/**
+ * A monthly IMF price stamped on the first of its month (the barley cash series in prices_daily).
+ * The first live pull (2026-11-11) found September the newest at 71 days and October not out after
+ * 41, so the newest value peaks between 73 and 102 days old before the next one lands: 105, the
+ * figure PSA's monthly farmgate prices use for the same shape.
+ */
+const MONTHLY_CASH_TOLERANCE = 105
 const MACRO_TOLERANCE = 7
 
 /** The procurement data refresh (server/procurement/jobs.ts registers 'procurement.data.refresh'). */
@@ -109,7 +116,9 @@ export const DATASETS: DatasetSpec[] = [
     dateCol: 'date',
     symbolCol: 'symbol',
     sourceCol: 'source',
-    maxAgeDays: DAILY_TOLERANCE,
+    // The FRED rows are the monthly US feed barley cash price (PBARLUSDM): aged as a monthly IMF
+    // series (MONTHLY_CASH_TOLERANCE), never against the 4 days of a daily close.
+    maxAgeDays: (s) => (s === 'fred' ? MONTHLY_CASH_TOLERANCE : DAILY_TOLERANCE),
     jobs: (s) => (s === 'yahoo' ? ['marketdata.yahoo'] : s === 'databento' ? ['marketdata.databento.%'] : [`%${s}%`]),
   },
   { table: 'contracts', dateCol: 'last_trade', symbolCol: 'symbol', sourceCol: null, maxAgeDays: Infinity, jobs: () => ['marketdata.%'] },
@@ -152,6 +161,18 @@ const tracked = (maxAgeDays: number): number | null => (Number.isFinite(maxAgeDa
 function domainOf(table: string): string {
   return table.startsWith('ml_') ? 'ml' : table.startsWith('ai_') ? 'ai' : table.startsWith('proc_') ? 'procurement' : 'portfolio'
 }
+
+/**
+ * Generic tables whose writer is one job of their domain, named by that job rather than by the
+ * domain's latest one: the GAIN reports and SRA bulletins are fetched by the data refresh, and the
+ * release calendar belongs to the data layer — the daily mark, which runs after it, writes neither.
+ */
+const GENERIC_TABLE_JOBS = new Map<string, string[]>([
+  ['proc_documents', [PROCUREMENT_DATA_JOBS]],
+  ['proc_release_calendar', [PROCUREMENT_DATA_JOBS]],
+])
+
+const genericJobs = (table: string): string[] => GENERIC_TABLE_JOBS.get(table) ?? [`${domainOf(table)}.%`]
 
 export function daysBetween(fromIso: string, toIso: string): number {
   return Math.floor((Date.parse(`${toIso.slice(0, 10)}T00:00:00Z`) - Date.parse(`${fromIso.slice(0, 10)}T00:00:00Z`)) / 86_400_000)
@@ -233,7 +254,7 @@ export function freshness(today = new Date().toISOString().slice(0, 10)): Freshn
       symbols: 0,
       from: r.from ?? null,
       to: r.to ?? null,
-      lastJob: lastSuccessfulJob([`${domainOf(t)}.%`]),
+      lastJob: lastSuccessfulJob(genericJobs(t)),
       ageDays: r.to ? Math.max(0, daysBetween(r.to, today)) : null,
       stale: false,
       maxAgeDays: null,

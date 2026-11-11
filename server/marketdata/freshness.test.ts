@@ -209,9 +209,15 @@ describe('freshness: rows that existed before Stage 7 part B are byte-identical'
     expect(jsonLines(frozenRows(freshness('2026-10-01').rows))).toBe(BEFORE_MISSING)
   })
 
-  it('on the seeded database, with the procurement rows and job runs stored beside them', () => {
+  it('on the seeded database, with the procurement rows and job runs stored beside them — except the one row changed on purpose', () => {
     seedFrozenDatabase()
-    expect(jsonLines(frozenRows(freshness('2026-10-01').rows))).toBe(BEFORE_SEEDED)
+    // The monthly FRED barley price in prices_daily is aged as a monthly series since the Stage 7
+    // gate (105 days): before, a 61-day-old monthly value read stale against the 4 days of a daily
+    // close. Every other byte of every other row is as it was.
+    const before = String.raw`"lastJob":{"name":"macro.fred","finishedAt":"2026-09-28T22:00:40Z"},"ageDays":61,"stale":true,"maxAgeDays":4}`
+    const after = String.raw`"lastJob":{"name":"macro.fred","finishedAt":"2026-09-28T22:00:40Z"},"ageDays":61,"stale":false,"maxAgeDays":105}`
+    expect(BEFORE_SEEDED.split(before)).toHaveLength(2)
+    expect(jsonLines(frozenRows(freshness('2026-10-01').rows))).toBe(BEFORE_SEEDED.replace(before, after))
   })
 
   it('and none of them moves when the procurement data and its job runs arrive', () => {
@@ -243,7 +249,6 @@ function rowOf(dataset: string, source: string, today: string): FreshnessRow {
 }
 
 const DATA_REFRESH = { name: 'procurement.data.refresh', finishedAt: '2026-09-30T22:38:00Z' }
-const MARK = { name: 'procurement.mark', finishedAt: '2026-09-30T23:10:20Z' }
 
 describe('freshness: the procurement data layer', () => {
   beforeEach(() => {
@@ -417,9 +422,9 @@ describe('freshness: the procurement data layer', () => {
       { dataset: 'proc_release_calendar', source: '—', exists: true, ...scheduled, symbols: 0, lastJob: DATA_REFRESH, ageDays: 0, stale: false, maxAgeDays: null },
     ])
 
-    // The domain pattern is procurement.%: the latest succeeded job of the module, the mark included.
+    // Both belong to the data layer: the mark, which runs after the refresh and writes neither, is never named.
     jobRun('procurement.mark', 'succeeded', '2026-09-30 23:10:20')
-    expect(generic().map((r) => r.lastJob)).toEqual([MARK, MARK])
+    expect(generic().map((r) => r.lastJob)).toEqual([DATA_REFRESH, DATA_REFRESH])
   })
 
   it('shows what part B changes on the seeded database: the adapters’ sources and the three new datasets', () => {
@@ -443,8 +448,8 @@ describe('freshness: the procurement data layer', () => {
       ['proc_releases', 'nass', 1, 'procurement.data.refresh'],
       ['proc_releases', 'psd', 1, 'procurement.data.refresh'],
       ['proc_releases', 'wasde', 3, 'procurement.data.refresh'],
-      ['proc_documents', '—', 2, 'procurement.mark'],
-      ['proc_release_calendar', '—', RELEASE_CALENDAR_ROWS.length, 'procurement.mark'],
+      ['proc_documents', '—', 2, 'procurement.data.refresh'],
+      ['proc_release_calendar', '—', RELEASE_CALENDAR_ROWS.length, 'procurement.data.refresh'],
     ])
   })
 })

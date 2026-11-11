@@ -92,7 +92,7 @@ describe('Data Center pages', () => {
     // The explainer quotes the tolerances the rows above carry (the server's figures, pinned in freshness.test.ts).
     const tolerance = (dataset: string, source: string) => procurementFreshness.rows.find((r) => r.dataset === dataset && r.source === source)!.maxAgeDays
     expect(screen.getByText(/macro series after 7, CFTC reports after 10/)).toHaveTextContent(
-      `USDA agtransport ${tolerance('macro_series', 'agtransport')} (weekly batches), SRA 30, PSA ${tolerance('macro_series', 'psa')}, NOAA ${tolerance('macro_series', 'noaa')}.`,
+      `USDA agtransport ${tolerance('macro_series', 'agtransport')} (weekly batches), SRA 30, PSA ${tolerance('macro_series', 'psa')}, NOAA ${tolerance('macro_series', 'noaa')}, and the monthly FRED barley price 105.`,
     )
     expect(screen.getByText(/are dated by publication/)).toHaveTextContent(
       `WASDE and FAS PSD are stale after ${tolerance('proc_releases', 'wasde')} days, NASS after ${tolerance('proc_releases', 'nass')}.`,

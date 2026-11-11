@@ -152,7 +152,7 @@ export default function DatasetsPage() {
         <p>
           <strong className="text-foreground">Data age</strong> is days between the latest stored observation and today, read against the
           tolerance of its source. Daily market data is stale after 4 days (a weekend plus a holiday), macro series after 7, CFTC reports
-          after 10. Slower publishers have their own figure: USDA agtransport 14 (weekly batches), SRA 30, PSA 105, NOAA 110.
+          after 10. Slower publishers have their own figure: USDA agtransport 14 (weekly batches), SRA 30, PSA 105, NOAA 110, and the monthly FRED barley price 105.
         </p>
         <p>
           <strong className="text-foreground">Procurement releases</strong> are dated by publication: coverage is when their vintages

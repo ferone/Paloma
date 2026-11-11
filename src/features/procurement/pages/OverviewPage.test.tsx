@@ -28,6 +28,8 @@ const get = vi.fn()
 vi.mock('../../../api/client', () => ({ api: { get: (...a: unknown[]) => get(...a), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }))
 
 const base = fixture['/views/overview'] as unknown as ProcOverview
+/** Stage 9 decision 16: the next-action cell of an asset the BFF answers `nextAction: null` for (no strategy run stored) names the job and the command. */
+const NO_RUN = 'No strategy run yet: run procurement.strategy (Data Center → Jobs) or npm run proc:strategy'
 /** What GET /views/overview answers; a test swaps it for another view, a refusal or an unconfigured body. */
 let serve: () => Promise<{ data: unknown }> = async () => ({ data: base })
 // 3- to 8-digit hex: colours come from CSS variables only
@@ -195,8 +197,10 @@ describe('OverviewPage · cockpit', () => {
   })
 
   it('names every link by the item it opens: alerts, regime sources and the next action', async () => {
-    // the sugar row loses its next action, so the Stage 9 placeholder renders beside a linked and a text-only next action
-    serve = async () => ({ data: { ...base, rows: base.rows.map((r) => (r.asset === 'sugar' ? { ...r, nextAction: null } : r)) } })
+    // the sugar row loses its next action, so the no-run sentence (decision 16) renders beside a linked and a text-only next action;
+    // barley's run proposes nothing: the BFF sends a sentence for it (never null, which reads as no run), shown as text alone
+    const insidePolicy = 'Inside policy: no purchase proposed (strategy run of 2026-11-12)'
+    serve = async () => ({ data: { ...base, rows: base.rows.map((r) => (r.asset === 'sugar' ? { ...r, nextAction: null } : r.asset === 'barley' ? { ...r, nextAction: { text: insidePolicy, recommendationId: null } } : r)) } })
     renderPage()
     const table = await cockpit()
     const alerts = screen.getAllByRole('link', { name: /^Open: / })
@@ -207,9 +211,11 @@ describe('OverviewPage · cockpit', () => {
     expect(screen.getAllByRole('link', { name: / source$/ })).toHaveLength(4)
     expect(screen.getByRole('link', { name: 'EO 129 source' })).toHaveAttribute('href', 'https://www.officialgazette.gov.ph/')
     expect(screen.getByRole('link', { name: 'Open Layer 12,000 t for Mar-2027 in 3 tranches after WASDE-677 (cover 71.8 % → 85 % target)' })).toHaveAttribute('href', '/procurement/strategy#rec-101')
-    // a next action without a recommendation is text alone; a row without one shows the placeholder
+    // a next action without a recommendation is text alone; a row without one names the job and the command that fill it
     expect(screen.getByText('Hold: milling wheat Apr-2027 purchase awaits the escalation decision').closest('a')).toBeNull()
-    expect(within(bodyRows(table)[5]).getByText('Strategy arrives in Stage 9')).toBeInTheDocument()
+    expect(within(bodyRows(table)[5]).getByText(NO_RUN)).toBeInTheDocument()
+    expect(screen.getAllByText(NO_RUN)).toHaveLength(1)
+    expect(screen.getByText(insidePolicy).closest('a')).toBeNull()
     for (const name of ['Open', 'Open →', 'source']) expect(screen.queryByRole('link', { name })).toBeNull()
   })
 })
@@ -259,7 +265,7 @@ describe('OverviewPage · panels', () => {
     expect(within(panel).getAllByText('Breach')).toHaveLength(5)
     expect(provenance(panel)).toBe('proc_alerts · data through 06 Nov 2026')
     cleanup()
-    const note = 'Strategy arrives in Stage 9: no next action is served yet · Alerts are the live open set the latest procurement.mark raised, not filtered to the as-of'
+    const note = `${NO_RUN} · Alerts are the live open set the latest procurement.mark raised, not filtered to the as-of`
     serve = async () => ({ data: { ...base, provenance: { ...base.provenance, note } } })
     renderPage()
     await cockpit()
@@ -331,7 +337,7 @@ describe('OverviewPage · honest states', () => {
     expect(within(corn).queryByText('Modeled')).toBeNull()
     expect(within(corn).queryByText(/P10–P90/)).toBeNull()
     expect(within(corn).getByText('No requirement')).toBeInTheDocument()
-    expect(within(corn).getByText('Strategy arrives in Stage 9')).toBeInTheDocument()
+    expect(within(corn).getByText(NO_RUN)).toBeInTheDocument()
     // the other assets still carry their figures and the group total
     expect(screen.getByText('Volumes modeled')).toBeInTheDocument()
     expect(footerCells(table)[0]).toHaveTextContent('3,160.0 kt')

@@ -3,13 +3,13 @@ import { ANALYST_LIMITS, summaryDigest } from '@shared/analyst'
 import { DRIVER_POINTS_MAX, driverIdsFor, driverNotes, driverOf } from '@shared/procurement/drivers'
 import { procSeries } from '@shared/procurement/series'
 import type { ProcCommodityId } from '@shared/procurement'
-import type { BookView, FanView, LeaderboardRow, OutlookView, ProcOverview, RequirementsView, SkillGrid } from '@shared/procurement-views'
+import type { BookView, FanView, LeaderboardRow, OutlookView, ProcOverview, RecommendationView, RequirementsView, SkillGrid, StrategyView } from '@shared/procurement-views'
 import { fmtKt, fmtNum, fmtPct, fmtPerTonne } from '../../design/format'
 import fixture from '../procurement/__fixtures__/smc-demo.json'
-import { BOOK_TABS, OUTLOOK_TABS } from '../procurement/tabs'
+import { BOOK_TABS, OUTLOOK_TABS, STRATEGY_TABS } from '../procurement/tabs'
 import { resolveContext, type RegistryEntry } from './context'
 import { SUMMARY_MAX_CHARS } from './summaries'
-import { LAYOUT_RESERVE_BYTES, PAGE_SUMMARY_MAX_BYTES, bookSummary, outlookSummary, procurementOverviewSummary, requirementsSummary, type SummaryScope } from './summaries-procurement'
+import { LAYOUT_RESERVE_BYTES, PAGE_SUMMARY_MAX_BYTES, bookSummary, outlookSummary, procurementOverviewSummary, requirementsSummary, strategySummary, type SummaryScope } from './summaries-procurement'
 
 // The three builders over the generated page fixture (what a page receives from the BFF): the
 // contract's prefixes, the figures as the page formats them, digest stability, 'n/a' on a
@@ -1058,5 +1058,269 @@ describe('price outlook summary on server-shaped views', () => {
         }
       }
     }
+  })
+})
+
+// The Strategy builder (Stage 9) over the fixture's strategy view (a run whose forecast passes at
+// h1–h4: a layer card and a wait card the release blackout clips) and hand-made variants shaped as
+// the engine answers on the demo database — no run (decision 16), the gated forecast beside the
+// strategy-backtest validation (decision 2), the substitution not judged and no budget (§5a,
+// decision 14), the sugar lines without a decision backtest — plus digest stability, a null-heavy
+// view and a live-sized one (twelve cards on screen, a 3 KB note) that must fit the asset budget uncut.
+describe('strategy summary (pure)', () => {
+  const strategy = fixture['/views/strategy?asset=corn'] as unknown as StrategyView
+  const [layer, wait] = strategy.recommendations
+  const noTilt = (hh: number) => ({ kind: 'forecast' as const, label: `No forecast tilt: futures wins at h${hh}`, value: 'Futures-implied (model not promoted)', asOf: '2026-10-31', stance: 'absent' as const, modeled: false, source: 'proc_forecast_scores backtest #3' })
+  const failedBacktest: StrategyView['backtest'] = {
+    ...strategy.backtest!,
+    results: strategy.backtest!.results.map((r) => (r.strategy === 'ladder_model' ? { ...r, savingPhpPerT: { mean: 120, ciLo: -110, ciHi: 950 }, permutation: { pValue: 40 / 128, nullMean: 30, null95: 610, nShifts: 127 } } : r)),
+    permutationP: 40 / 128,
+    regimeRobust: false,
+  }
+  const demo: StrategyView = {
+    ...strategy,
+    asOf: '2026-11-12',
+    runId: 7,
+    calendar: {
+      ...strategy.calendar,
+      components: strategy.calendar.components.map((c) => (c.key === 'forecast' || c.key === 'seasonal' ? { ...c, gated: true, scores: c.scores.map(() => null), gateReason: c.key === 'forecast' ? 'futures wins at h5: theta rRMSE 1.14, DM p 0.016, 97 origins' : 'ZC instrument walk-forward (seasonal-window strategy) failed: winRate 64 %, avg $27.95, t = 0.13 — no window counts' } : c)),
+    },
+    recommendations: [{ ...layer, runId: 7, validation: 'failed', evidence: [...layer.evidence.filter((e) => e.kind !== 'forecast'), noTilt(5)] }, { ...wait, runId: 7, validation: 'failed', evidence: [noTilt(11)] }],
+    backtest: failedBacktest,
+  }
+  /** recommend.ts's chips: the validation chip (kind 'forecast', its value the run's read) and decision 20's awaiting chip, after the coverage chip that counts the same tonnes. */
+  const validationChip = (value: string) => ({ kind: 'forecast' as const, label: 'Strategy backtest (ladder_model vs ratable)', value, asOf: '2026-11-12', stance: 'neutral' as const, modeled: true, source: 'proc_strategy_backtests run #5 (2014-06 → 2026-10)' })
+  const netted = { kind: 'coverage' as const, label: 'Mar ’27 price-protected', value: '85.2 % of P50 83,600 t (target 85 %, min 70 %, max 90.9 %, 60,000 t awaiting approval counted)', asOf: '2026-11-12', stance: 'neutral' as const, modeled: false, source: 'coverage ladder v1' }
+  const awaiting = { kind: 'coverage' as const, label: 'Awaiting approval', value: '60,000 t (approval #12)', asOf: '2026-11-12', stance: 'neutral' as const, modeled: false, source: 'proc_contracts and proc_hedges in state submitted: counted as covered for this month (decision 20)' }
+  const unfixed = { kind: 'coverage' as const, label: 'On basis, futures not fixed', value: '7,500 t (DEMO-CT-0003): counted as covered — fix their futures, do not buy the volume again', asOf: '2026-11-12', stance: 'neutral' as const, modeled: false, source: 'proc_contracts priced on basis or to be fixed, counted by the ladder, less their proc_fixations' }
+
+  it('Windows & actions: the prefixes, the run, the window score with its gated signal, the attractiveness and every card with its validation and forecast lines as the page prints them, then the gap and the seasonal windows', () => {
+    const s = strategySummary(strategy, 'windows')
+    const rows = s.summary.split('\n')
+    expect(s.label).toBe('Strategy — Corn · Windows & actions')
+    expect(rows[0]).toBe("MODELED recommendations sized inside the policy; a card's validation is its line's strategy backtest unless a forecast tilt applies.")
+    expect(rows[1]).toBe('DEMO PERSONA: Desk (buyer), not authenticated.')
+    expect(rows[2]).toBe('Strategy for Corn: lines Yellow corn; as of 2026-11-06; run #14; policy v1; tab Windows & actions.')
+    expect(s.summary).toContain('gated: Positioning (COT) — COT delayed to Mon 16-Nov (CFTC backlog).')
+    // the calendar's total row, as WindowCalendar prints it (fmtSigned at 2 dp)
+    expect(s.summary).toContain('Attractiveness by month: Dec ’26 +0.33, Jan ’27 +0.39, Feb ’27 +0.42, Mar ’27 +0.38, Apr ’27 +0.20, May ’27 +0.07, Jun ’27 −0.06, Jul ’27 −0.15, Aug ’27 −0.18, Sep ’27 −0.12, Oct ’27 −0.01, Nov ’27 +0.11.')
+    expect(s.summary).toContain('Carry (Yellow corn): Curve carry +$3.4 /t vs physical carry $4.9 /t')
+    expect(s.summary).toContain('Recommendations, Yellow corn (run #14): 2 cards on screen, 0 months inside policy (folded).')
+    // the card's figures in the card's own formats (fmtKt, fmtPhpCompactSigned, the coverage at 1 and 0 dp)
+    const mar = lineStarting(s.summary, '- Mar ’27: ')!
+    expect(mar).toMatch(/^- Mar ’27: Layer in 12\.0 kt \(8\.0 kt – 16\.0 kt\), CFR basis contract, fix futures, medium confidence; validation: Forecast gate passed at h4: the model tilt is applied; forecast: Ensemble h4 vs futures: P50 /)
+    expect(mar).toContain('; cover 71.8% → target 85%; saving vs ratable +₱9.6M [−₱4.8M, +₱24M]; 3 tranches every 10 d, complete by 15 Dec 2026; requires Head of Procurement; actions: Send to committee; against: The curve carries $3.4/t to May')
+    const sep = lineStarting(s.summary, '- Sep ’27: ')!
+    expect(sep).toContain('- Sep ’27: Wait, low confidence; validation: Strategy backtest: saving vs ratable ₱460 /t, CI ₱110 … ₱810, p 0.08; forecast: No forecast tilt: futures wins at h10;')
+    expect(sep).toContain('no action: No tonnes to submit: the recommendation is to wait; clipped: release blackout 15.0 kt → 0.0 kt;')
+    // every gap month in the table's figures (cover/target, the reachable gap, the cap where it binds, the status off band)
+    const gap = lineStarting(s.summary, 'Coverage gap to the reachable target (Yellow corn, as booked')!
+    expect(gap).toMatch(/: Nov ’26 93\.5%\/100% gap 1\.5 kt cap 95%; Dec ’26 /)
+    expect(gap).toMatch(/; Jan ’27 51\.5%\/100% gap 36\.7 kt cap 94% below minimum; /)
+    expect(gap).toMatch(/; Jul ’27 10\.0%\/45% gap 13\.5 kt cap 25% capped at P10; /)
+    expect(gap).toMatch(/; Sep ’27 15\.9%\/30% gap 13\.4 kt\.$/)
+    expect(s.summary).toContain('Seasonal windows (Index (1 Jan = 100), ZC continuous front; mean price move, its own sign): Jul ’27 → Oct ’27 −6.2 %, won 69% of 16; Feb ’27 → Apr ’27 +4.1 %, won 63% of 16; instrument walk-forward passed')
+    expect(s.summary).not.toMatch(/buy before|defer until/i)
+    noClock(s.summary)
+    noHoles(s.summary)
+  })
+
+  it('Landed cost and Evidence: each tab adds its own detail beside the common block — the build-up, origins and substitution; the backtest per line and the cost at risk', () => {
+    const l = strategySummary(strategy, 'landed-cost')
+    expect(l.label).toBe('Strategy — Corn · Landed cost')
+    expect(l.summary).toContain('Landed cost of Yellow corn from United States: ₱21,968 /t (15 legs, 9 MODELED); budget ₱21,400 /t. Priced at Spot USD/PHP 63.143 (BSP weighted average, 06 Nov 2026) · budget rate 63.650.')
+    expect(l.summary).toContain('By origin (landed, duty): United States ₱21,968 /t (MFN 5% · in-quota); Brazil ₱21,927 /t (MFN 5%);')
+    expect(l.summary).toContain('Philippines (domestic) ₱18,300 /t (Domestic: no duty).')
+    expect(l.summary).toContain('Substitution (feed wheat ÷ corn landed): 0.832 at 2026-11-06: Feed wheat cheaper per unit of energy; switches poultry 0.933, swine 0.959; with corn at ₱20,640 /t feed wheat wins below ₱19,257 /t (poultry), ₱19,794 /t (swine). Least-cost ration LP not run:')
+    expect(l.summary).not.toContain('Coverage gap to the reachable target')
+    const e = strategySummary(strategy, 'evidence')
+    expect(e.summary).toContain('Decision backtest of Yellow corn 2018-06 → 2026-10 (8.4 years, saving vs ratable [95% CI]): Ratable (buy evenly) ₱0 /t [₱0, ₱0]; Budget lock (fix at budget) −₱280 /t [−₱610, ₱50];')
+    expect(e.summary).toContain('Policy ladder + validated model tilt ₱460 /t [₱110, ₱810]; Perfect foresight (ceiling) ₱1,690 /t [₱1,420, ₱1,960]; permutation p 0.08 over 78 circular shifts; survives regimes.')
+    expect(e.summary).toMatch(/Cost at risk, 11 months \(MODELED, 2,000 paths, seed 20261108\): before expected ₱11\.1B, P95 ₱14\.4B, CFaR95 ₱3\.\dB, P\(cost > budget\) 56%; after the proposed actions expected ₱[\d.]+B, .*; budget ₱10\.7B\./)
+    for (const s of [l.summary, e.summary]) {
+      expect(s).toContain('Recommendations, Yellow corn (run #14)')
+      noClock(s)
+      noHoles(s)
+    }
+  })
+
+  it('the demo database’s run: the gated forecast and seasonal signals with their reasons, and each card’s strategy-backtest validation kept apart from its forecast line (decision 2)', () => {
+    const s = strategySummary(demo, 'windows').summary
+    expect(s).toContain('gated: Seasonal window — ZC instrument walk-forward (seasonal-window strategy) failed: winRate 64 %, avg $27.95, t = 0.13 — no window counts; Validated model tilt — futures wins at h5: theta rRMSE 1.14, DM p 0.016, 97 origins; Positioning (COT) — COT delayed')
+    expect(lineStarting(s, '- Mar ’27: ')).toContain('validation: Strategy backtest: no significant saving vs ratable (p 0.31); forecast: No forecast tilt: futures wins at h5;')
+    expect(lineStarting(s, '- Sep ’27: ')).toContain('validation: Strategy backtest: no significant saving vs ratable (p 0.31); forecast: No forecast tilt: futures wins at h11;')
+    expect(strategySummary(demo, 'evidence').summary).toContain('permutation p 0.31 over 127 circular shifts; not regime-robust.')
+  })
+
+  it('cards in recommend.ts’s shape: the validation the run read (verbatim, whichever kind-forecast chip comes first), the tonnes awaiting approval a month counts, the tranches and a release blackout holding them, each line under its own run', () => {
+    const read = 'Strategy backtest: no significant saving vs ratable (CI −50…900, p 0.06)'
+    const blackout = 'WASDE-678 is due 2026-11-13T17:00:00Z (verified, during or within 24 h of the as-of day): tranches start from 2026-11-14, after the release'
+    const jan: RecommendationView = {
+      ...layer,
+      id: 301,
+      runId: 7,
+      deliveryMonth: '2027-01',
+      validation: 'failed',
+      evidence: [...layer.evidence.filter((e) => e.kind !== 'forecast'), noTilt(3), unfixed, validationChip(read)],
+      tranches: { count: 1, cadenceDays: 7, completeBy: '2026-11-20' },
+      clips: [
+        { rule: 'liquidity', before: 12_000, after: 12_000, reason: 'not judged: no margin facility recorded (CFR basis contract, fix futures carries an exchange leg)' },
+        { rule: 'release_blackout', before: 12_000, after: 12_000, reason: blackout },
+      ],
+    }
+    // the validation chip ahead of the gated forecast chip: still no tilt, still the run's read
+    const feb: RecommendationView = { ...jan, id: 302, deliveryMonth: '2027-02', evidence: [validationChip(read), noTilt(4)], clips: [], tranches: { count: 0, cadenceDays: 0, completeBy: '2026-11-12' } }
+    // the next month counts 60,000 t awaiting approval: 0 t, folded
+    const mar: RecommendationView = { ...jan, id: 303, deliveryMonth: '2027-03', action: 'wait', sizeT: 0, sizeRangeT: [0, 0], instrument: 'none', tranches: { count: 0, cadenceDays: 0, completeBy: '2026-11-12' }, clips: [], allowedActions: [], blockedReason: 'No tonnes to submit: the recommendation is to wait', evidence: [noTilt(5), netted, awaiting, validationChip(read)] }
+    const v: StrategyView = { ...demo, recommendations: [jan, feb, mar] }
+    const s = strategySummary(v, 'windows').summary
+    const j = lineStarting(s, '- Jan ’27: ')!
+    expect(j).toContain(`validation: ${read}; forecast: No forecast tilt: futures wins at h3;`)
+    // the unfixed-basis chip, behind the card's three evidence rows on screen, is quoted beside the cover
+    expect(j).toContain('; cover 71.8% → target 85%; on basis, futures not fixed: 7,500 t (DEMO-CT-0003): counted as covered — fix their futures, do not buy the volume again; ')
+    expect(j).toContain('; 1 tranche, complete by 20 Nov 2026; ')
+    expect(j).toContain(`; release blackout: ${blackout}; against: `)
+    // a row that changes nothing is never 'clipped'
+    expect(j).not.toContain('clipped:')
+    expect(lineStarting(strategySummary({ ...v, recommendations: [feb] }, 'windows').summary, '- Feb ’27: ')).toContain(`validation: ${read}; forecast: No forecast tilt: futures wins at h4;`)
+    expect(s).toContain('Recommendations, Yellow corn (run #7): 2 cards on screen, 1 month inside policy (folded).')
+    expect(s).toContain('Inside policy: Mar ’27 Wait, awaiting approval: 60,000 t (approval #12).')
+    // on screen, a month counting tonnes awaiting approval says so beside its cover
+    const shown = strategySummary({ ...v, recommendations: [{ ...mar, allowedActions: ['withdraw'] }] }, 'windows').summary
+    expect(lineStarting(shown, '- Mar ’27: ')).toContain('; cover 71.8% → target 85%, counting awaiting approval: 60,000 t (approval #12); ')
+    // wheat: each line names its own run, in the head and over its cards
+    const wheat: StrategyView = { ...v, asset: 'wheat', line: 'milling_wheat', lines: ['milling_wheat', 'feed_wheat'], recommendations: [{ ...jan, line: 'milling_wheat' }, { ...jan, id: 402, runId: 8, line: 'feed_wheat' }] }
+    const w = strategySummary(wheat, 'windows').summary
+    expect(w).toContain('Strategy for Wheat: lines Milling wheat · Feed wheat; as of 2026-11-12; Milling wheat run #7 · Feed wheat run #8; policy v1;')
+    expect(w).toContain('Recommendations, Milling wheat (run #7): 1 card on screen')
+    expect(w).toContain('Recommendations, Feed wheat (run #8): 1 card on screen')
+    noHoles(w)
+    noClock(s)
+  })
+
+  it('no run, not judged, no budget and the lines without a decision backtest read as the page says them', () => {
+    const none = strategySummary({ ...strategy, runId: null, recommendations: [], calendar: { months: [], components: [], total: [] }, cfar: null, backtest: null }, 'evidence').summary
+    expect(none).toContain('as of 2026-11-06; no strategy run yet (run procurement.strategy (Data Center → Jobs) or npm run proc:strategy); policy v1')
+    expect(none).toContain('Recommendations: none. No strategy run yet: run procurement.strategy (Data Center → Jobs) or npm run proc:strategy.')
+    expect(none).toContain('Window score: not scored for Yellow corn yet (the strategy job writes it: npm run proc:strategy).')
+    expect(none).toContain('No decision backtest of Yellow corn yet: No strategy backtest is stored for Yellow corn: run procurement.backtest with kind strategy (Data Center → Jobs) or npm run proc:strategy -- backtest=yes.')
+    expect(none).toContain('Cost at risk: none. No strategy run yet: run procurement.strategy (Data Center → Jobs) or npm run proc:strategy.')
+    expect(none).not.toContain('`')
+    const notJudged = strategySummary({ ...strategy, substitution: { ...strategy.substitution!, current: { ratio: null, verdict: 'indifferent', asOf: null } }, landed: { ...strategy.landed!, budgetPhpT: null } }, 'landed-cost').summary
+    expect(notJudged).toContain('Substitution (feed wheat ÷ corn landed): Not judged (no landed price pair at the as-of); switches poultry 0.933, swine 0.959.')
+    expect(notJudged).not.toMatch(/Indifferent/)
+    expect(notJudged).toContain('(15 legs, 9 MODELED); No budget for Yellow corn.')
+    const noBudget = strategySummary({ ...strategy, cfar: { ...strategy.cfar!, budgetPhp: null, before: { ...strategy.cfar!.before, pOverBudget: null } } }, 'evidence').summary
+    expect(noBudget).toMatch(/before expected ₱11\.1B, P95 ₱14\.4B, CFaR95 ₱3\.\dB, P\(cost > budget\) n\/a; .*; No budget for Yellow corn over the horizon\./)
+    const sugar = strategySummary({ ...strategy, asset: 'sugar', line: 'sugar', lines: ['sugar', 'molasses', 'ethanol'], recommendations: [], backtest: null, substitution: null }, 'evidence').summary
+    expect(sugar).toContain('Sugar (domestic, SRA-regulated): no decision backtest: No decision backtest: sugar is an SRA-regulated domestic line with no FOB basis (the ICE No. 11 contract is a world reference only).')
+    expect(sugar).toContain('Molasses (Ginebra): no decision backtest: No decision backtest: cash-only / regulated line (molasses: SRA-regulated, no free price series).')
+    expect(sugar).toContain('Ethanol (bought-in, Ginebra): no decision backtest: No decision backtest: cash-only / regulated line (ethanol: bought-in, no reference price).')
+    expect(strategySummary({ ...strategy, asset: 'soymeal', line: 'soymeal', lines: ['soymeal'] }, 'landed-cost').summary).not.toContain('Substitution')
+  })
+
+  it('digests are stable for equal input and change with the tab on screen; a null-heavy view reads n/a, never NaN, undefined or null', () => {
+    for (const t of STRATEGY_TABS) expect(summaryDigest(strategySummary(strategy, t.tab).summary)).toBe(summaryDigest(strategySummary(structuredClone(strategy), t.tab).summary))
+    expect(new Set(STRATEGY_TABS.map((t) => strategySummary(strategy, t.tab).summary)).size).toBe(STRATEGY_TABS.length)
+    const holes: RecommendationView = { ...layer, expectedSavingVsRatablePhp: { value: null, ciLow: null, ciHigh: null }, worstCasePhp: null, evidence: [], allowedActions: [], blockedReason: null, state: null }
+    const empty: StrategyView = { ...strategy, seasonal: null, carry: null, substitution: null, landed: null, backtest: null, cfar: null, coverageGap: [], recommendations: [holes], calendar: { ...strategy.calendar, total: strategy.calendar.total.map(() => null) } }
+    for (const t of STRATEGY_TABS) {
+      const s = strategySummary(empty, t.tab).summary
+      noHoles(s)
+      noClock(s)
+    }
+    expect(strategySummary(empty, 'windows').summary).toContain('saving vs ratable n/a')
+    expect(strategySummary(empty, 'windows').summary).toContain('Attractiveness by month: Dec ’26 —')
+    expect(strategySummary(empty, 'landed-cost').summary).toContain('Landed cost: none for Yellow corn (no reference price).')
+  })
+
+  it('a live-sized run (twelve cards on screen with long sentences, a 3 KB note) fits the asset budget uncut on every tab: the cards take the room left, the rest are named', () => {
+    const months = ['2026-11', '2026-12', '2027-01', '2027-02', '2027-03', '2027-04', '2027-05', '2027-06', '2027-07', '2027-08', '2027-09', '2027-10']
+    const long = 'A long engine sentence about the window, the gap and the clips, as the strategy job words it for a committee reader, with every figure named. '.repeat(3)
+    const cards: RecommendationView[] = months.map((m, i) => ({ ...layer, id: 500 + i, runId: 7, deliveryMonth: m, text: long, counterArgument: long, evidence: [...layer.evidence, noTilt(i + 1)] }))
+    const big: StrategyView = { ...demo, recommendations: cards, provenance: { ...demo.provenance, note: LONG_NOTE } }
+    for (const t of STRATEGY_TABS) {
+      const s = strategySummary(big, t.tab)
+      expect(s.summary).not.toContain('[truncated]')
+      expect(utf8(s.summary)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset - 64)
+      expect(utf8(resolvedWith('asset', s))).toBeLessThanOrEqual(ANALYST_LIMITS.maxSummaryBytes)
+      expect(s.summary).toMatch(/\n\+\d+ more on screen: (\w{3} ’\d\d Layer in 12\.0 kt; )*\w{3} ’\d\d Layer in 12\.0 kt\./)
+      expect(lineStarting(s.summary, 'Notes: ')).toMatch(/ · \+\d+ more caveats$/)
+      noHoles(s.summary)
+    }
+    // a multi-line asset: the room never runs out before the second line is counted and its cards named
+    const wheat: StrategyView = { ...big, asset: 'wheat', line: 'milling_wheat', lines: ['milling_wheat', 'feed_wheat'], recommendations: [...cards.map((r) => ({ ...r, line: 'milling_wheat' as const })), ...cards.map((r) => ({ ...r, id: r.id + 100, runId: 8, line: 'feed_wheat' as const }))] }
+    const w = strategySummary(wheat, 'windows').summary
+    expect(w).not.toContain('[truncated]')
+    expect(w).toContain('Recommendations, Milling wheat (run #7): 12 cards on screen, 0 months inside policy (folded).')
+    expect(w).toContain('Recommendations, Feed wheat (run #8): 12 cards on screen, 0 months inside policy (folded).')
+    expect(w).toMatch(/\nOn screen: Nov ’26 Layer in 12\.0 kt; .*Oct ’27 Layer in 12\.0 kt\./)
+  })
+
+  it('worst-case live sets — twelve gap months off target, five windows, long gate reasons and twelve cards on each of two lines — stay within the budget uncut on every tab, a whole card kept for corn', () => {
+    const months = ['2026-11', '2026-12', '2027-01', '2027-02', '2027-03', '2027-04', '2027-05', '2027-06', '2027-07', '2027-08', '2027-09', '2027-10']
+    const long = 'A long engine sentence about the window, the gap and the clips, as the strategy job words it for a committee reader, with every figure named. '.repeat(2)
+    const gate = (label: string) => `${label}: ${'a gate reason the engine words with its figures, its run and the command that refreshes it; '.repeat(3)}`.slice(0, 150)
+    const gap = months.map((m, i) => ({ ...strategy.coverageGap[0], month: m, priceProtectedPct: 10 + i, targetPct: 85, maxPct: 100, p10CapPct: 60, effectiveMinPct: 50, effectiveMaxPct: 60, gapToTargetT: 20_000 + i * 1_000, gapToBandTargetT: 30_000 + i * 1_000, status: (i % 2 ? 'below_min' : 'capped') as 'below_min' | 'capped' }))
+    const calendar = { ...demo.calendar, months, components: demo.calendar.components.map((c) => ({ ...c, gated: true, scores: c.scores.map(() => null), gateReason: gate(c.label) })) }
+    const windows = [
+      { entryMonth: '2026-11', exitMonth: '2026-12', meanPct: 3.1, winRate: 0.81, years: 16, oos: 'failed' as const },
+      { entryMonth: '2027-01', exitMonth: '2027-03', meanPct: -1.46, winRate: 0.44, years: 16, oos: 'failed' as const },
+      { entryMonth: '2027-07', exitMonth: '2027-09', meanPct: 0.5, winRate: 0.56, years: 16, oos: 'failed' as const },
+      { entryMonth: '2027-02', exitMonth: '2027-04', meanPct: 1.2, winRate: 0.63, years: 16, oos: 'failed' as const },
+      { entryMonth: '2027-10', exitMonth: '2027-11', meanPct: -0.8, winRate: 0.5, years: 16, oos: 'failed' as const },
+    ]
+    const cards: RecommendationView[] = months.map((m, i) => ({ ...layer, id: 600 + i, runId: 7, deliveryMonth: m, text: long, counterArgument: long, evidence: [...layer.evidence, noTilt(i + 1)] }))
+    const corn: StrategyView = { ...demo, calendar, coverageGap: gap, seasonal: { ...strategy.seasonal!, windows }, recommendations: cards, provenance: { ...demo.provenance, note: LONG_NOTE } }
+    const wheat: StrategyView = { ...corn, asset: 'wheat', line: 'milling_wheat', lines: ['milling_wheat', 'feed_wheat'], recommendations: [...cards.map((r) => ({ ...r, line: 'milling_wheat' as const })), ...cards.map((r) => ({ ...r, id: r.id + 100, runId: 8, line: 'feed_wheat' as const }))] }
+    for (const v of [corn, wheat]) {
+      for (const t of STRATEGY_TABS) {
+        const s = strategySummary(v, t.tab)
+        expect(s.summary, `${v.asset} ${t.tab}`).not.toContain('[truncated]')
+        expect(utf8(s.summary)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset - 64)
+        expect(utf8(resolvedWith('asset', s))).toBeLessThanOrEqual(ANALYST_LIMITS.maxSummaryBytes)
+        noHoles(s.summary)
+      }
+    }
+    // corn on Windows & actions: a card quoted whole, the gap budgeted to whole months and a count, the seasonal line kept
+    const w = strategySummary(corn, 'windows').summary
+    expect(w.split('\n').filter((l) => l.startsWith('- ')).length).toBeGreaterThanOrEqual(1)
+    expect(lineStarting(w, 'Coverage gap to the reachable target')).toMatch(/; \+\d+ more months\.$/)
+    expect(lineStarting(w, 'Window score of Yellow corn')).toMatch(/; \+\d+ more gated signals\.$/)
+    expect(w).toContain('Seasonal windows (')
+    // wheat: both lines counted and their cards named, the names shortened to fit
+    const ww = strategySummary(wheat, 'windows').summary
+    expect(ww).toContain('Recommendations, Milling wheat (run #7): 12 cards on screen')
+    expect(ww).toContain('Recommendations, Feed wheat (run #8): 12 cards on screen')
+    expect(ww.split('\n').filter((l) => /^(\+\d+ more on screen|On screen): /.test(l))).toHaveLength(2)
+    // the longest card shapes recommend.ts writes: every card counting tonnes awaiting approval and basis futures to fix, its
+    // tranches held by a release blackout; half the months folded, so the brief names grow too — still uncut on every tab
+    const blackout = 'WASDE-678 is due 2026-11-13T17:00:00Z (verified, during or within 24 h of the as-of day): tranches start from 2026-11-14, after the release'
+    const heavy = (rs: RecommendationView[]): RecommendationView[] =>
+      rs.map((r, i) => ({
+        ...r,
+        evidence: [...r.evidence, awaiting, unfixed],
+        ...(i % 2
+          ? { action: 'wait' as const, sizeT: 0, instrument: 'none' as const, clips: [], allowedActions: [], tranches: { count: 0, cadenceDays: 0, completeBy: '2026-11-12' } }
+          : { clips: [{ rule: 'release_blackout' as const, before: r.sizeT, after: r.sizeT, reason: blackout }], tranches: { count: 3, cadenceDays: 7, completeBy: '2026-12-05' } }),
+      }))
+    const heavyCorn: StrategyView = { ...corn, recommendations: heavy(cards) }
+    const heavyWheat: StrategyView = { ...wheat, recommendations: heavy(wheat.recommendations) }
+    for (const v of [heavyCorn, heavyWheat]) {
+      for (const t of STRATEGY_TABS) {
+        const s = strategySummary(v, t.tab)
+        expect(s.summary, `heavy ${v.asset} ${t.tab}`).not.toContain('[truncated]')
+        expect(utf8(s.summary)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset - 64)
+        expect(utf8(resolvedWith('asset', s))).toBeLessThanOrEqual(ANALYST_LIMITS.maxSummaryBytes)
+        noHoles(s.summary)
+      }
+    }
+    // every line still counted and its months named, the folded ones with what they count
+    const hw = strategySummary(heavyWheat, 'windows').summary
+    expect(hw).toContain('Recommendations, Milling wheat (run #7): 6 cards on screen, 6 months inside policy (folded).')
+    expect(hw).toContain('Recommendations, Feed wheat (run #8): 6 cards on screen, 6 months inside policy (folded).')
+    expect(hw.split('\n').filter((l) => l.startsWith('Inside policy: '))).toHaveLength(2)
+    const hc = strategySummary(heavyCorn, 'windows').summary
+    expect(lineStarting(hc, 'Inside policy: ')).toMatch(/^Inside policy: Dec ’26 Wait, awaiting approval: 60,000 t \(approval #12\), basis futures to fix; /)
   })
 })

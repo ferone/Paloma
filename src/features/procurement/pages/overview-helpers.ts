@@ -3,6 +3,7 @@ import { coverageTone, type FxTile, type ProcAlert, type ProcOverview, type Proc
 import type { AssetId } from '@shared/universe'
 import { fmtNum, fmtPct, fmtPhpCompact } from '../../../design/format'
 import type { ChipTone, ProvenanceProps } from '../../../ui'
+import { NO_RUN_SENTENCE } from './strategy-helpers'
 
 // PURE helpers of the procurement Overview (the CFO cockpit): the row flattening the table
 // renders, the wording and tone of every chip, the caveat sentences, the variance arithmetic and
@@ -21,8 +22,8 @@ export const SEED_COMMAND = 'DB_PATH=data/demo.db npm run proc:seed-demo'
 export const DEMO_CAVEAT = 'fictional, never a statement about the client’s positions'
 /** The same caveat as a standalone sentence, for a note no chip precedes (the fund overview slot). */
 export const DEMO_NOTE = `Demo book · ${DEMO_CAVEAT}`
-/** Shown in the next-action column while the strategy engine (Stage 9) serves nothing (the BFF answers `nextAction: null`). */
-export const NEXT_ACTION_PENDING = 'Strategy arrives in Stage 9'
+/** Shown in the next-action column when the BFF answers `nextAction: null`: no strategy run is stored for the asset (Stage 9 decision 16's sentence, naming the job and the command). */
+export const NEXT_ACTION_PENDING = NO_RUN_SENTENCE
 
 export type CockpitRow =
   | { kind: 'asset'; key: string; asset: AssetId; row: ProcOverviewRow; /** The asset's only line, merged into this row; null when the asset has several lines (then they follow as sub-rows). */ line: ProcOverviewLine | null }

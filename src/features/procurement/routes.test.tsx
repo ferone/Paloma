@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 // Smoke test of the section wiring: the real route objects mount the layout (header, commodity
-// switch, section tabs), the pages with their tab prop (the Stage 6 pages read the fixture served
-// by API path; Strategy and the report are still their stage's placeholders), the report outside
-// the layout and the module gate.
+// switch, section tabs), the pages with their tab prop (the pages read the fixture served by API
+// path; Strategy reads its view by asset and shows its no-run state here; the report is still its
+// stage's placeholder), the report outside the layout and the module gate.
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
@@ -71,9 +71,22 @@ describe('procurement routes', () => {
     // the layout's section tabs come first in the document, the Book page's own tabs after them (both are labelled "Section")
     expect(screen.getAllByRole('navigation', { name: 'Section' })[0].querySelector('[aria-current="page"]')).toHaveTextContent('Book')
     cleanup()
+    // the Strategy view is read by asset; here the database holds no strategy run (decision 16), the landed cost still renders
+    const strategy = fixture['/views/strategy?asset=corn']
+    get.mockImplementation(async (path: string, config?: { params?: { asset?: string } }) => {
+      const key = path.replace(/^\/procurement/, '')
+      if (key === '/views/strategy') return { data: { ...strategy, asset: config?.params?.asset ?? 'corn', runId: null, recommendations: [], backtest: null, cfar: null } }
+      return { data: (fixture as Record<string, unknown>)[key] ?? {} }
+    })
     renderAt('/procurement/strategy/landed-cost')
-    expect(await screen.findByText('Strategy arrives with Stage 9')).toBeInTheDocument()
-    expect(screen.getByText(/landed-cost waterfall per origin/)).toBeInTheDocument()
+    expect(await screen.findByText('No strategy run yet')).toBeInTheDocument()
+    expect(screen.getByText(/run procurement\.strategy \(Data Center → Jobs\) or/)).toBeInTheDocument()
+    expect(screen.getByText('npm run proc:strategy', { selector: 'code' })).toBeInTheDocument()
+    expect(get).toHaveBeenCalledWith('/procurement/views/strategy', { params: { asset: 'corn', origin: undefined, fx: 'spot' } })
+    const [section, pageTabs] = screen.getAllByRole('navigation', { name: 'Section' })
+    expect(section.querySelector('[aria-current="page"]')).toHaveTextContent('Strategy')
+    expect(pageTabs.querySelector('[aria-current="page"]')).toHaveTextContent('Landed cost')
+    expect(screen.getByRole('heading', { name: 'Landed cost build-up — CFR Manila to mill' })).toBeInTheDocument()
   })
 
   it('renders the committee report outside the layout: its own header, no section tabs, no commodity switch', async () => {

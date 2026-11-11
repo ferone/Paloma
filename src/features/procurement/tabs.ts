@@ -29,7 +29,7 @@ export const OUTLOOK_TABS: readonly TabSpec<OutlookTab>[] = [
 ]
 
 export const STRATEGY_TABS: readonly TabSpec<StrategyTab>[] = [
-  { tab: 'windows', path: '', label: 'Windows' },
+  { tab: 'windows', path: '', label: 'Windows & actions' },
   { tab: 'landed-cost', path: 'landed-cost', label: 'Landed cost' },
   { tab: 'evidence', path: 'evidence', label: 'Evidence' },
 ]

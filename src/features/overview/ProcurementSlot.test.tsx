@@ -32,7 +32,7 @@ const UNSEEDED: ProcOverview = {
   totals: { requirementT: 0, spendPhp: null, ppvYtdPhp: null, cfar95Php: null, earningsAtRiskPhp: null },
   alerts: [],
   demo: { db: 'data/gold.db', seeded: false },
-  provenance: { source: 'proc_requirements', asOf: null, modeled: false, note: 'No procurement requirements loaded: run DB_PATH=data/demo.db npm run proc:seed-demo · Strategy arrives in Stage 9' },
+  provenance: { source: 'proc_requirements', asOf: null, modeled: false, note: 'No procurement requirements loaded: run DB_PATH=data/demo.db npm run proc:seed-demo · No strategy run yet: run procurement.strategy (Data Center → Jobs) or npm run proc:strategy' },
 }
 
 /** The fixture with one line patched (a CFO override flips milling wheat to a client figure). */
@@ -103,7 +103,7 @@ describe('procurement-slot (PURE)', () => {
     expect(ppvReading(-412_000_000, null)).toEqual({ text: '−₱412M', word: 'below budget', signValue: 412_000_000, hint: null })
     expect(ppvReading(9_000_000, null)).toEqual({ text: '+₱9M', word: 'above budget', signValue: -9_000_000, hint: null })
     expect(ppvReading(0, null)).toMatchObject({ text: '₱0', word: 'on budget', signValue: -0 })
-    const note = 'Strategy arrives in Stage 9 · PPV YTD withheld: Yellow corn has delivered contracts that could not be priced (see the exposure note) · Alerts are the live open set'
+    const note = 'No strategy run yet: run procurement.strategy (Data Center → Jobs) or npm run proc:strategy · PPV YTD withheld: Yellow corn has delivered contracts that could not be priced (see the exposure note) · Alerts are the live open set'
     expect(ppvReading(null, note)).toEqual({ text: '—', word: null, signValue: null, hint: 'PPV YTD withheld: Yellow corn has delivered contracts that could not be priced (see the exposure note)' })
     expect(ppvReading(null, undefined).hint).toBe('No purchases priced against budget yet')
     expect(ppvReading(Number.NaN, 'PPV YTD withheld: x').hint).toBe('PPV YTD withheld: x')

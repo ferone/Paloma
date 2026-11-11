@@ -1,10 +1,12 @@
 import { ANALYST_LIMITS } from '@shared/analyst'
 import { BUSINESS_UNITS, FIGURE_STATE_LABEL, PERSONA_LABEL, PROC_COMMODITIES, isPersona, type Actor, type BusinessUnitId, type CoverageBreach, type CoverageStatus, type FigureState, type Persona, type ProcCommodityId } from '@shared/procurement'
 import { FVA_STEPS, OUTLOOK_HEADLINE_BUCKET, type LeaderboardRow } from '@shared/procurement/forecast'
-import type { ApprovalRow, AssetId, BookView, DoaLimitView, HedgeRow, LadderView, OutlookView, PolicyView, ProcOverview, ProcOverviewLine, ProcOverviewRow, RequirementCell, RequirementsView } from '@shared/procurement-views'
+import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL } from '@shared/procurement/strategy'
+import type { ApprovalRow, AssetId, BookView, CfarSide, DoaLimitView, HedgeRow, LadderView, OutlookView, PolicyView, ProcOverview, ProcOverviewLine, ProcOverviewRow, RecommendationView, RequirementCell, RequirementsView, StrategyView } from '@shared/procurement-views'
 import { UNIVERSE } from '@shared/universe'
+import { monthLabel } from '../../charts/procurement-util'
 import { fmtKt, fmtNum, fmtPct, fmtPctPoints, fmtPctSigned, fmtPerTonne, fmtPhpCompact, fmtPhpCompactSigned, fmtQuote, fmtSigned, fmtTonnes, fmtUsdCompact } from '../../design/format'
-import { fmtByUnit } from '../procurement/components/units'
+import { ACTION_LABEL, fmtByUnit } from '../procurement/components/units'
 import {
   BUCKET_LABEL,
   FAN_UNIT_LABEL,
@@ -37,11 +39,12 @@ import {
   type FanUnit,
 } from '../procurement/pages/outlook-helpers'
 import { driverNotesOf } from '../procurement/pages/requirements-helpers'
-import { BOOK_TABS, OUTLOOK_TABS } from '../procurement/tabs'
+import * as sh from '../procurement/pages/strategy-helpers'
+import { BOOK_TABS, OUTLOOK_TABS, STRATEGY_TABS } from '../procurement/tabs'
 import type { PageContextValue } from './context'
 
 // Page summaries of the Commodity Procurement pages for the assistant (Ctrl+J) and the AI
-// Analyst: Overview, Requirements and Book (Stage 6), Price outlook (Stage 8). PURE like summaries-pages.ts: built only
+// Analyst: Overview, Requirements and Book (Stage 6), Price outlook (Stage 8), Strategy (Stage 9). PURE like summaries-pages.ts: built only
 // from the view a page rendered, no wall-clock text, every figure through the same
 // src/design/format.ts call the page makes (fmtPct over the fraction at 0 dp for a coverage level,
 // fmtKt at its 1-dp default for tonnage the page shows in kt) so a reading's figure chips match
@@ -757,5 +760,229 @@ export function outlookSummary(d: OutlookView, unit: FanUnit, tab: string): Page
   return {
     label: `Price outlook — ${assetLabel(d.asset)} · ${tabLabel}`,
     summary: lines('asset', ...head, outlookNotesLine(d.provenance.note, room), ...rest),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Strategy
+// ---------------------------------------------------------------------------
+
+/** Bytes the strategy summary keeps free under its budget once the recommendations take the room left. */
+const STRATEGY_HEADROOM = 64
+/** A card's counter-argument is quoted to this many characters (the card prints it whole). */
+const AGAINST_CHARS = 120
+/** A release blackout's reason is quoted to this many characters (the page prints it whole; the engine's sentence runs about 140). */
+const BLACKOUT_CHARS = 180
+/** Budgets (characters) of the strategy sets whose length the view does not bound: the gap months, the gate reasons, the origins. */
+const GAP_CHARS = 480
+const GATE_CHARS = 300
+const ORIGIN_CHARS = 420
+
+const cut = (s: string, n: number): string => (s.length <= n ? s : `${s.slice(0, n - 1)}…`)
+/** The server's sentence as plain text: backticks dropped, closed with one full stop. */
+const plain = (s: string): string => `${plainSentence(s).trim().replace(/[.;:,\s]+$/, '')}.`
+
+/** 'Value 1, Seasonal window 1, …; gated: Positioning (COT) — COT delayed …': the calendar's signals as the calendar prints them. */
+function strategySignalsText(d: StrategyView): string {
+  const cal = d.calendar
+  if (cal.months.length === 0 || cal.components.length === 0) return `Window score: not scored for ${lineLabel(d.line)} yet (the strategy job writes it: npm run proc:strategy).`
+  const weights = cal.components.map((c) => `${c.label} w ${fmtNum(c.weight, 1)}`).join(', ')
+  const gated = sh.gatedComponents(cal)
+  return `Window score of ${lineLabel(d.line)} (per signal −1 … +1): ${weights}; ${gated.length ? `gated: ${within(gated.map((g) => `${g.label} — ${g.reason}`), GATE_CHARS, '; ', 'gated signal')}` : 'no signal gated'}.`
+}
+
+/** 'Attractiveness by month: Dec ’26 +0.33, …' — the calendar's total row, as printed. */
+function strategyTotalsText(d: StrategyView): string {
+  const cal = d.calendar
+  if (cal.months.length === 0) return ''
+  return `Attractiveness by month: ${cal.months.map((m, i) => `${monthLabel(m)} ${sh.scoreText(cal.total[i])}`).join(', ')}.`
+}
+
+const lowerFirst = (s: string): string => `${s.charAt(0).toLowerCase()}${s.slice(1)}`
+/** 'awaiting approval: 60,000 t (approval #12)' — decision 20's line as a clause; null when nothing awaits. */
+const awaitingClause = (r: RecommendationView): string | null => {
+  const a = sh.awaitingText(r)
+  return a ? lowerFirst(a) : null
+}
+
+/**
+ * One card in the page's figures: action and size, instrument, confidence, the validation and forecast lines,
+ * cover with the tonnes awaiting approval it counts (decision 20), saving, the tranches and when they complete,
+ * authority and actions, the clips that changed the tonnes, a release blackout holding the tranches (a row that
+ * changes nothing, decision 10) and the counter-argument.
+ */
+function strategyCardText(r: RecommendationView, backtest: StrategyView['backtest']): string {
+  const saving = r.expectedSavingVsRatablePhp
+  const forecast = sh.forecastNote(r)
+  const awaiting = awaitingClause(r)
+  const unfixed = sh.unfixedText(r)
+  const tranches = sh.tranchesText(r)
+  const binding = r.clips.filter(sh.bindingClip)
+  const blackout = sh.policyNotes(r).find((p) => p.rule === 'release_blackout')
+  const parts = [
+    `- ${monthLabel(r.deliveryMonth)}: ${RECOMMENDATION_ACTION_LABEL[r.action]}${r.sizeT > 0 ? ` ${fmtKt(r.sizeT)} (${fmtKt(r.sizeRangeT[0])} – ${fmtKt(r.sizeRangeT[1])})` : ''}${r.instrument !== 'none' ? `, ${STRATEGY_INSTRUMENT_LABEL[r.instrument]}` : ''}, ${r.confidence} confidence`,
+    `validation: ${plainSentence(sh.validationNote(r, backtest))}`,
+    forecast ? `forecast: ${forecast}` : '',
+    `cover ${sh.pctText(r.coverage.current)} → target ${sh.pctText(r.coverage.target, 0)}${awaiting ? `, counting ${awaiting}` : ''}`,
+    unfixed ? lowerFirst(unfixed) : '',
+    saving.value != null ? `saving vs ratable ${phpSigned(saving.value)}${saving.ciLow != null && saving.ciHigh != null ? ` [${phpSigned(saving.ciLow)}, ${phpSigned(saving.ciHigh)}]` : ''}` : 'saving vs ratable n/a',
+    tranches ?? '',
+    `requires ${personaName(r.requiredTier)}`,
+    r.state ? `${r.state}${r.approvalId != null ? ` (approval #${r.approvalId})` : ''}` : '',
+    r.allowedActions.length ? `actions: ${r.allowedActions.map((a) => ACTION_LABEL[a]).join(', ')}` : r.blockedReason ? `no action: ${r.blockedReason}` : '',
+    binding.length ? `clipped: ${binding.map((c) => `${c.rule.replace('_', ' ')} ${fmtKt(c.before)} → ${fmtKt(c.after)}`).join(', ')}` : '',
+    blackout ? `release blackout: ${cut(blackout.reason, BLACKOUT_CHARS)}` : '',
+    `against: ${cut(r.counterArgument, AGAINST_CHARS)}`,
+  ]
+  return `${parts.filter(Boolean).join('; ')}`
+}
+
+/** 'Apr ’27 Layer in 9.0 kt' — a card named only; a month counting tonnes not booked yet says so ('Mar ’27 Wait, awaiting approval: 60,000 t (approval #12)', '…, basis futures to fix'). */
+const cardBrief = (r: RecommendationView): string => {
+  const awaiting = awaitingClause(r)
+  return `${monthLabel(r.deliveryMonth)} ${RECOMMENDATION_ACTION_LABEL[r.action]}${r.sizeT > 0 ? ` ${fmtKt(r.sizeT)}` : ''}${awaiting ? `, ${awaiting}` : ''}${sh.unfixedChipOf(r) ? ', basis futures to fix' : ''}`
+}
+
+/**
+ * The recommendations in the bytes the other lines leave. Every line of the asset always gets its count,
+ * its cards named and its folded months (decision 9) named; then the cards on screen are written whole, in
+ * order, while the whole block still fits — so a cut never hides a card or a line, it only shortens how
+ * much of each is quoted ('+3 more on screen: …'). Without a run, decision 16's sentence.
+ */
+function strategyCardsLines(d: StrategyView, maxBytes: number): string[] {
+  if (!sh.hasRun(d)) return [`Recommendations: none. ${sh.NO_RUN_SENTENCE}.`]
+  if (d.recommendations.length === 0) return [`Recommendations: run #${d.runId} holds none for ${sh.linesText(d)}.`]
+  const groups = sh.cardGroups(d)
+  const full = groups.map((g) => g.shown.map((r) => strategyCardText(r, d.backtest)))
+  // each line names the run of its own cards (one recommend run per line, facts §5a); a line without a card names none
+  const headerOf = (g: sh.CardGroup) => `Recommendations, ${g.label}${g.runId != null ? ` (run #${g.runId})` : ''}: ${plural(g.shown.length, 'card')} on screen, ${sh.foldTitle(g.folded.length)} (folded).`
+  // Every card is named while the names fit; when the names alone outgrow the room, each list of names shares it equally ('+N more months').
+  let namesChars = Infinity
+  const names = (rs: readonly RecommendationView[]) => (Number.isFinite(namesChars) ? within(rs.map(cardBrief), namesChars, '; ', 'month') : rs.map(cardBrief).join('; '))
+  const build = (whole: readonly number[]): string[] =>
+    groups.flatMap((g, k) => {
+      const rest = g.shown.slice(whole[k])
+      return [
+        headerOf(g),
+        ...full[k].slice(0, whole[k]),
+        ...(rest.length ? [`${whole[k] ? `+${rest.length} more on screen` : 'On screen'}: ${names(rest)}.`] : []),
+        ...(g.folded.length ? [`Inside policy: ${names(g.folded)}.`] : []),
+      ]
+    })
+  const fits = (whole: readonly number[]) => utf8(build(whole).join('\n')) + 1 <= maxBytes
+  const whole = groups.map(() => 0)
+  const lists = groups.reduce((n, g) => n + (g.shown.length ? 1 : 0) + (g.folded.length ? 1 : 0), 0)
+  if (!fits(whole) && lists > 0) {
+    // ~1.25 bytes per character in these names (’ is three bytes); each list keeps at least its first name
+    const headers = utf8(groups.map(headerOf).join('\n')) + lists * 24
+    namesChars = Math.max(32, Math.floor((maxBytes - headers) / lists / 1.25))
+  }
+  for (let k = 0; k < groups.length; k++) {
+    while (whole[k] < groups[k].shown.length) {
+      whole[k]++
+      if (!fits(whole)) {
+        whole[k]--
+        break
+      }
+    }
+  }
+  return build(whole)
+}
+
+/** The coverage gap to the reachable target per month (Windows & actions), as the gap table prints it. */
+function strategyGapText(d: StrategyView): string {
+  if (d.coverageGap.length === 0) return `Coverage gap (${lineLabel(d.line)}): no month served.`
+  const rows = d.coverageGap.map((g) => `${monthLabel(g.month)} ${sh.pctText(g.priceProtectedPct)}/${sh.pctText(g.targetPct, 0)} gap ${kt(g.gapToTargetT)}${sh.gapCapped(g) ? ` cap ${sh.pctText(g.p10CapPct, 0)}` : ''}${g.status !== 'in_band' ? ` ${statusWord(g.status)}` : ''}`)
+  return `Coverage gap to the reachable target (${lineLabel(d.line)}, as booked; cover/target, gap, P10 cap where it binds below the band maximum): ${within(rows, GAP_CHARS, '; ', 'month')}.`
+}
+
+/** The seasonal block (Windows & actions): the windows as the table lists them, their walk-forward status, or why there is none. */
+function strategySeasonalText(d: StrategyView): string {
+  const b = d.seasonal
+  if (!b) return plain(sh.noSeasonalText(d))
+  const { rows, hidden } = sh.seasonalWindows(b)
+  const status = sh.seasonalStatus(b)
+  const ws = rows.map((w) => `${w.span} ${w.move}, won ${w.won} of ${w.years}`).join('; ')
+  return `Seasonal windows (${b.unit}; mean price move, its own sign): ${ws || 'none listed'}${hidden ? `; +${hidden} more` : ''}; instrument walk-forward ${status ?? 'per window'} (a window feeds the signal only when it passed).`
+}
+
+/** The landed build-up at the served FX (Landed cost tab). */
+function strategyLandedText(d: StrategyView): string[] {
+  const l = d.landed
+  if (!l) return [`Landed cost: none for ${lineLabel(d.line)} (no reference price).`]
+  const fxLeg = sh.fxLegOf(l)
+  const modeled = l.legs.filter((x) => x.modeled).length
+  const budget = l.budgetPhpT != null ? `budget ${perTonne(l.budgetPhpT)}` : sh.noBudgetText(l.line)
+  const head = `Landed cost of ${lineLabel(l.line)} from ${sh.originName(l.origin)}: ${perTonne(l.totalPhpT)} (${l.legs.length} legs, ${modeled} MODELED); ${budget}. ${sh.fxRateText(l)}.${fxLeg ? ` ${fxLeg.label} ${perTonne(fxLeg.phpT)}.` : ''}`
+  const origins = l.byOrigin.map((o) => `${sh.originName(o.origin)} ${perTonne(o.landedPhpT)} (${sh.dutyText(o, l)})`)
+  return [head, origins.length ? `By origin (landed, duty): ${within(origins, ORIGIN_CHARS, '; ', 'origin')}.` : '']
+}
+
+/** The substitution monitor (Landed cost tab, corn and wheat): the ratio and verdict, or Not judged; the switches; the LP state. */
+function strategySubstitutionText(d: StrategyView): string {
+  if (!sh.substitutionApplies(d.asset)) return ''
+  const s = d.substitution
+  if (!s) return 'Substitution monitor: no view (not one date prices both a corn and a feed-wheat landed cost).'
+  const r = sh.substitutionRead(s)
+  const lp = sh.lpState(s)
+  const now = r.judged ? `${num(r.ratio, 3)} at ${s.current.asOf ?? 'n/a'}: ${r.verdict}` : `${sh.NOT_JUDGED} (no landed price pair at the as-of)`
+  const be = r.breakEven ? `; with corn at ${perTonne(r.breakEven.cornPhpT)} feed wheat wins below ${perTonne(r.breakEven.poultry)} (poultry), ${perTonne(r.breakEven.swine)} (swine)` : ''
+  return `Substitution (feed wheat ÷ corn landed): ${now}; switches poultry ${num(r.switches.poultry, 3)}, swine ${num(r.switches.swine, 3)}${be}. ${lp ? `${lp.title}: ${lp.text}` : 'LP shadow prices served.'}`
+}
+
+/** The decision backtest per line (Evidence tab): the strategies' savings, the permutation p with its shifts and the regime chip, or the line's explicit state. */
+function strategyBacktestText(d: StrategyView): string[] {
+  return sh.viewLines(d).map((line) => {
+    const st = sh.backtestState(d, line)
+    if (st.kind === 'none') return `${st.title}: ${plain(st.text)}`
+    const b = st.backtest
+    const savings = b.results.map((r) => `${sh.strategyLabel(r.strategy)} ${sh.savingText(r)}`).join('; ')
+    return `Decision backtest of ${lineLabel(line)} ${b.period.from} → ${b.period.to} (${num(b.nYears, 1)} years, saving vs ratable [95% CI]): ${savings}; permutation ${sh.permutationText(b)}; ${sh.regimeChip(b.regimeRobust).label.toLowerCase()}.`
+  })
+}
+
+/** Cost at risk before and after the proposed actions (Evidence tab), in the page's compact format. */
+function strategyCfarText(d: StrategyView): string {
+  const c = d.cfar
+  if (!c) return sh.hasRun(d) ? 'Cost at risk: not served for this run.' : `Cost at risk: none. ${sh.NO_RUN_SENTENCE}.`
+  const side = (label: string, s: CfarSide | null) => (s ? `${label} expected ${php(s.expectedPhp)}, P95 ${php(s.p95Php)}, CFaR95 ${php(s.cfar95Php)}, P(cost > budget) ${s.pOverBudget == null ? 'n/a' : fmtPct(s.pOverBudget, 0)}` : `${label}: not served (no tonnes proposed)`)
+  const budget = c.budgetPhp != null ? `budget ${php(c.budgetPhp)}` : `${sh.noBudgetText(d.line)} over the horizon`
+  return `Cost at risk, ${num(c.horizonMonths, 0)} months (MODELED, ${num(c.nPaths, 0)} paths, seed ${c.seed}): ${side('before', c.before)}; ${side('after the proposed actions', c.after)}; ${budget}.`
+}
+
+/**
+ * /procurement/strategy[/landed-cost|/evidence]: the run (each line's own when the lines' runs differ), the
+ * window score (weights, gated signals with their reasons, the attractiveness per month), the carry read and
+ * the recommendations per line under their own run — each card with decision 2's validation as the run read
+ * it, the server's forecast line, the tonnes awaiting approval it counts (decision 20), its tranches and a
+ * release blackout holding them, the folded months named — on every
+ * tab, then the tab's detail: the coverage gap and the seasonal windows on Windows & actions; the
+ * landed build-up, the origins and the substitution read on Landed cost; the decision backtest per line
+ * and the cost at risk on Evidence. Every figure takes the page's own format call (strategy-helpers);
+ * the recommendations take the bytes the other lines leave, so the summary fits its budget uncut.
+ */
+export function strategySummary(d: StrategyView, tab: string): PageContextValue {
+  const spec = STRATEGY_TABS.find((x) => x.tab === tab)
+  const tabLabel = spec?.label ?? tab
+  const run = sh.hasRun(d) ? sh.runsText(d) : `no strategy run yet (${sh.NO_RUN_SENTENCE.replace(/^No strategy run yet: /, '')})`
+  const head = [
+    "MODELED recommendations sized inside the policy; a card's validation is its line's strategy backtest unless a forecast tilt applies.",
+    personaLine(d.persona),
+    `Strategy for ${assetLabel(d.asset)}: lines ${sh.linesText(d)}; as of ${d.asOf}; ${run}; policy v${d.policyVersion}; tab ${tabLabel}.`,
+    notesLine(d.provenance.note),
+  ]
+  const carry = sh.carryText(d.carry)
+  const common = [strategySignalsText(d), strategyTotalsText(d), carry ? `Carry (${lineLabel(d.line)}): ${carry}.` : '']
+  const detail =
+    spec?.tab === 'landed-cost'
+      ? [...strategyLandedText(d), strategySubstitutionText(d)]
+      : spec?.tab === 'evidence'
+        ? [...strategyBacktestText(d), strategyCfarText(d)]
+        : [strategyGapText(d), strategySeasonalText(d)]
+  const others = [...head, ...common, ...detail].filter(Boolean)
+  const room = PAGE_SUMMARY_MAX_BYTES.asset - STRATEGY_HEADROOM - utf8(others.join('\n')) - 1
+  return {
+    label: `Strategy — ${assetLabel(d.asset)} · ${tabLabel}`,
+    summary: lines('asset', ...head, ...common, ...strategyCardsLines(d, room), ...detail),
   }
 }

@@ -25,7 +25,9 @@
 //     pOverBudget on one tonnage base: open tonnes × landed cost against open tonnes × budget;
 //   - the committee report's six numbers, its exposure block and the coverage alerts are read off
 //     the served ladders; one Diebold–Mariano p-value per (line, target, horizon) is copied to every
-//     surface (skill grid, leaderboard, scorecard, evidence chips, calendar gate reasons).
+//     surface (skill grid, leaderboard, scorecard, evidence chips, calendar gate reasons);
+//   - a recommendation reads the forecast cell at its ORIGIN-based horizon (Stage 9 decision 1) and its
+//     validation follows decision 2: the gate where a tilt is allowed, else the strategy backtest's status.
 // Deterministic by construction (no clock, no Math.random): running it twice yields a
 // byte-identical file. The JSON is sorted by API path and written with 2-space indentation for the
 // containers and one record per line (a cell, a contract, an approval: objects up to 1,000
@@ -589,7 +591,8 @@ const MC_CELLS: McCell[] = LADDERS.flatMap((l) =>
 )
 /** The layer recommendation: 12,000 t of Mar-2027 corn locked at today's CFR (USD legs fixed, FX still floating). */
 const LOCK = { month: '2027-03', tonnes: 12_000 }
-const LOCK_H = monthsAhead(ASOF_MONTH, LOCK.month)
+/** The lock's LEAD: months from the as-of month, the Monte Carlo's time axis (never the forecast horizon, which counts from the forecast origin: decision 1). */
+const LOCK_LEAD = monthsAhead(ASOF_MONTH, LOCK.month)
 /** Derivative book for the earnings-at-risk: notional USD × delta of every counted commodity hedge. */
 const DERIV_BOOK = HEDGE_INPUTS.filter((h) => (h.status === 'open' || h.status === 'approved') && HEDGE_ROOT_SPECS[h.root].kind === 'commodity').map((h) => ({
   factor: factorOf(HEDGE_ROOT_SPECS[h.root].asset),
@@ -607,7 +610,7 @@ interface McRun {
 function simulate(): McRun {
   const { L } = choleskyShrunk(CORR)
   const rand = mulberry32(SEED)
-  const H = Math.max(3, LOCK_H, ...MC_CELLS.map((c) => c.h))
+  const H = Math.max(3, LOCK_LEAD, ...MC_CELLS.map((c) => c.h))
   const dt = 1 / 12
   const byLine: Partial<Record<ProcCommodityId, number[]>> = {}
   const group: number[] = []
@@ -635,7 +638,7 @@ function simulate(): McRun {
       g += v
     }
     group.push(g)
-    cornAfter.push((lineCost.corn ?? 0) - LOCK.tonnes * CORN_LANDED_BY_MONTH[LOCK.month] * (Math.exp(X[cornFactor][LOCK_H] + X[FX_FACTOR][LOCK_H]) - Math.exp(X[FX_FACTOR][LOCK_H])))
+    cornAfter.push((lineCost.corn ?? 0) - LOCK.tonnes * CORN_LANDED_BY_MONTH[LOCK.month] * (Math.exp(X[cornFactor][LOCK_LEAD] + X[FX_FACTOR][LOCK_LEAD]) - Math.exp(X[FX_FACTOR][LOCK_LEAD])))
     let swingUsd = 0
     for (const d of DERIV_BOOK) swingUsd += d.notionalUsd * d.delta * d.sign * (Math.exp(X[d.factor][3]) - 1)
     derivativeLossPhp.push(-swingUsd * SPOT * Math.exp(X[FX_FACTOR][3]))
@@ -1159,6 +1162,15 @@ const OUTLOOK_BARLEY: OutlookView = {
 }
 
 // ── Strategy (corn) ──────────────────────────────────────────────────────────
+/**
+ * The live forecast origin the strategy reads (decision 1 of data/scratch/stage9/facts.md): the forecast
+ * cell of a delivery month is h = monthsAhead(origin month, delivery month), counted from the forecast's
+ * ORIGIN (target month = origin month + h), never from the as-of month. The fixture's live origin is the
+ * outlook's (OUTLOOK_CORN.origin), which sits in the as-of month here, so every h equals the month's lead:
+ * the rule moved, no number did.
+ */
+const FORECAST_ORIGIN_MONTH = OUTLOOK_CORN.origin.slice(0, 7)
+const forecastH = (month: string): number => monthsAhead(FORECAST_ORIGIN_MONTH, month)
 /** Window-score inputs per signal and forward month; the forecast tilt is served only where its horizon passes the gate. */
 const CAL_INPUT: Record<SignalKey, (number | null)[]> = {
   value: [0.6, 0.6, 0.55, 0.5, 0.45, 0.4, 0.35, 0.3, 0.3, 0.25, 0.2, 0.2],
@@ -1167,7 +1179,7 @@ const CAL_INPUT: Record<SignalKey, (number | null)[]> = {
   carry: [-0.3, -0.3, -0.35, -0.35, -0.3, -0.25, -0.2, -0.15, -0.1, -0.1, -0.05, -0.05],
   cot: Array<null>(12).fill(null),
 }
-const CAL_SCORES: Record<SignalKey, (number | null)[]> = { ...CAL_INPUT, forecast: CAL_INPUT.forecast.map((v, i) => (CORN_PASSED_H.includes(i + 1) ? v : null)) }
+const CAL_SCORES: Record<SignalKey, (number | null)[]> = { ...CAL_INPUT, forecast: CAL_INPUT.forecast.map((v, i) => (CORN_PASSED_H.includes(forecastH(MONTHS12[i])) ? v : null)) }
 const SIGNAL_KEYS = Object.keys(SIGNAL_WEIGHTS) as SignalKey[]
 const CAL_TOTAL = MONTHS12.map((_, i) => {
   const parts = SIGNAL_KEYS.map((k) => ({ w: SIGNAL_WEIGHTS[k], s: CAL_SCORES[k][i] })).filter((p) => p.s != null)
@@ -1179,11 +1191,70 @@ const FORECAST_GATE_REASON = `Validated at h1–h${Math.max(...CORN_PASSED_H)} (
 const CFR_MAR = r2(FOB_FUT + BASIS_CORN.US.usdT + FREIGHT_US_VALUE)
 const REC_LAYER_USD = r0(LOCK.tonnes * CFR_MAR)
 const REC_LAYER_PHP = r0(REC_LAYER_USD * BUDGET_FX)
+/**
+ * The forecast chip of a delivery month at its origin-based h (decisions 1 and 2): where the cell passes
+ * the gate, the model's tilt; elsewhere NO tilt — never a failed recommendation — in the engine's wording
+ * (server/procurement/strategy/skillGate.ts forecastSignal): 'No forecast tilt: futures wins at h<N>', the
+ * futures-implied value, stance absent, not modeled.
+ */
 const forecastChip = (h: number, stance: EvidenceChip['stance']): EvidenceChip => {
   const i = h - 1
   const gate = gateAt('corn', h)
-  return { kind: 'forecast', label: `Ensemble h${h} vs futures`, value: gate === 'passed' ? `P50 $${CORN_P50[i]}/t vs strip $${ZC_STRIP[i]}/t (${skillText('corn', h)})` : `Not validated (${skillText('corn', h)})`, asOf: ASOF, stance, modeled: true, source: 'proc_forecast_runs #12' }
+  if (gate === 'passed') return { kind: 'forecast', label: `Ensemble h${h} vs futures`, value: `P50 $${CORN_P50[i]}/t vs strip $${ZC_STRIP[i]}/t (${skillText('corn', h)})`, asOf: ASOF, stance, modeled: true, source: 'proc_forecast_runs #12' }
+  return { kind: 'forecast', label: `No forecast tilt: ${gate === 'failed' ? 'futures wins' : 'untested'} at h${h}`, value: 'Futures-implied (model not promoted)', asOf: ASOF, stance: 'absent', modeled: false, source: `proc_forecast_runs #12 · gate at h${h}: ${skillText('corn', h)}` }
 }
+const BT_PERIOD = { from: '2018-06', to: '2026-10' }
+/** Months of the backtest period: the monthly saving vector the permutation shifts. */
+const BT_MONTHS = monthsAhead(BT_PERIOD.from, BT_PERIOD.to) + 1
+/** Facts §4: circular shifts k ∈ [12, n − 12], every one of the n − 23 distinct shifts (the blueprint's 200 and the old 480 are impossible). */
+const N_SHIFTS = BT_MONTHS - 23
+/** p = (1 + #{null ≥ real}) / (1 + N): five shifted signals did at least as well as the real one. */
+const PERM_P = (1 + 5) / (1 + N_SHIFTS)
+const bt = (strategy: StrategyBacktestResult['strategy'], achieved: number, saving: number, lo: number, hi: number, pBeat: number | null, worst: number | null, cfar: number | null, turnover: number | null, perm: StrategyBacktestResult['permutation']): StrategyBacktestResult => ({
+  commodity: 'corn',
+  strategy,
+  periodFrom: BT_PERIOD.from,
+  periodTo: BT_PERIOD.to,
+  achievedPhpPerT: achieved,
+  ratablePhpPerT: 19_640,
+  savingPhpPerT: { mean: saving, ciLo: lo, ciHi: hi },
+  pBeatRatable: pBeat,
+  worst12m: worst,
+  cfar95: cfar,
+  turnover,
+  permutation: perm,
+  regimes: [{ name: 'El Niño', months: 22, savingExRegime: saving == 0 ? null : r0(saving * 0.9) }],
+  modeledComponents: ['freight proxy route', 'Gulf basis', 'budget FX strip'],
+  path: ['2026-09', '2026-10'].map((month, i) => ({ month, achieved: achieved + 40 * i, ratable: 19_640 + 35 * i, coverage: 0.55 + 0.05 * i })),
+})
+const BACKTEST: StrategyView['backtest'] = {
+  line: 'corn',
+  period: BT_PERIOD,
+  nYears: r1(BT_MONTHS / 12),
+  results: [
+    bt('ratable', 19_640, 0, 0, 0, null, 0, 2_310, 1, null),
+    bt('budget_lock', 19_920, -280, -610, 50, 0.41, -1_140, 1_880, 0.6, null),
+    bt('ladder_time', 19_410, 230, -90, 550, 0.62, -820, 2_050, 1.4, null),
+    bt('ladder_model', 19_180, 460, 110, 810, 0.71, -760, 2_120, 1.9, { pValue: PERM_P, nullMean: 40, null95: 410, nShifts: N_SHIFTS }),
+    bt('perfect_foresight', 17_950, 1_690, 1_420, 1_960, 1, 0, 1_640, 2.6, null),
+  ],
+  permutationP: PERM_P,
+  regimeRobust: true,
+}
+/**
+ * Decision 2: a recommendation without a forecast tilt is validated by its line's STRATEGY backtest —
+ * passed when the ladder_model saving vs ratable has a 95 % CI lower bound above 0 and a permutation p
+ * below 0.10, failed when a backtest exists without that, untested without one.
+ */
+function strategyBacktestStatus(b: StrategyView['backtest']): ValidationStatus {
+  const m = b?.results.find((r) => r.strategy === 'ladder_model')
+  if (!b || !m) return 'untested'
+  return m.savingPhpPerT.ciLo > 0 && m.permutation != null && m.permutation.pValue < 0.1 ? 'passed' : 'failed'
+}
+/** A recommendation's validation (decision 2): the forecast gate at its h where the tilt is allowed, else the strategy backtest's status. */
+const recValidation = (h: number): ValidationStatus => (gateAt('corn', h) === 'passed' ? 'passed' : strategyBacktestStatus(BACKTEST))
+/** The forecast horizon of the layer month (origin-based, decision 1). */
+const LOCK_H = forecastH(LOCK.month)
 const REC_LAYER: RecommendationView = {
   id: 101,
   runId: 14,
@@ -1197,7 +1268,7 @@ const REC_LAYER: RecommendationView = {
   window: { from: '2026-11-11', to: '2026-12-15' },
   tranches: { count: 3, cadenceDays: 10, completeBy: '2026-12-15' },
   confidence: 'medium',
-  validation: gateAt('corn', LOCK_H),
+  validation: recValidation(LOCK_H),
   evidence: [
     { kind: 'value', label: 'ZC 4-year inflation-adjusted percentile', value: '27th (buy below the 30th)', asOf: ASOF, stance: 'supports', modeled: true, source: 'contract_bars ZC front, CPIAUCSL' },
     { kind: 'seasonal', label: 'Nov → Mar seasonal move', value: '+4.1 % mean, 63 % of years (16 y)', asOf: ASOF, stance: 'supports', modeled: false, source: 'ZC continuous 2010–2026' },
@@ -1224,7 +1295,8 @@ const REC_LAYER: RecommendationView = {
   text: `Layer in ${LOCK.tonnes.toLocaleString('en-US')} t of ${shortMonth(LOCK.month)} corn as a CFR basis contract (fix the ZCH27 leg in three tranches) between 11-Nov and 15-Dec: value and seasonal signals agree, the ensemble is validated at h${LOCK_H}, and March sits ${pct1(MAR.band!.targetPct - MAR.pct.priceProtected!)} points below target. Carry contradicts.`,
   modeled: true,
 }
-const WAIT_H = monthsAhead(ASOF_MONTH, SEP.month)
+/** The forecast horizon of the wait month (origin-based, decision 1). */
+const WAIT_H = forecastH(SEP.month)
 const REC_WAIT: RecommendationView = {
   id: 102,
   runId: 14,
@@ -1238,7 +1310,7 @@ const REC_WAIT: RecommendationView = {
   window: { from: '2026-11-11', to: '2026-11-30' },
   tranches: { count: 0, cadenceDays: 0, completeBy: '2026-11-30' },
   confidence: 'low',
-  validation: gateAt('corn', WAIT_H),
+  validation: recValidation(WAIT_H),
   evidence: [
     { kind: 'seasonal', label: 'Jul → Oct harvest low', value: '−6.2 % mean, 69 % of years (16 y)', asOf: ASOF, stance: 'supports', modeled: false, source: 'ZC continuous 2010–2026' },
     { kind: 'value', label: 'ZC 4-year inflation-adjusted percentile', value: '27th (cover may go to the maximum)', asOf: ASOF, stance: 'contradicts', modeled: true, source: 'contract_bars ZC front, CPIAUCSL' },
@@ -1247,9 +1319,11 @@ const REC_WAIT: RecommendationView = {
   ],
   counterArgument: 'At the 27th percentile the value trigger says cover may go to the maximum; waiting for the harvest low has failed in 5 of 16 years, most recently 2020/21 when Chinese buying removed the dip.',
   agreementScore: 0.5,
+  // Decision 10's order (… liquidity → margin → value_restrict → release_blackout): liquidity and margin are not judged (before = after).
   clips: [
+    { rule: 'liquidity', before: 15_000, after: 15_000, reason: 'not judged: no margin facility recorded' },
+    { rule: 'margin', before: 15_000, after: 15_000, reason: 'not judged: no margin facility recorded' },
     { rule: 'release_blackout', before: 15_000, after: 0, reason: 'WASDE-677 due 01:00 PHT Wed 11-Nov: no new positions until the release' },
-    { rule: 'liquidity', before: 15_000, after: 0, reason: 'ZCU27 open interest 4,120 lots, below the 10,000-lot floor for a 118-lot layer' },
   ],
   coverage: { current: SEP.pct.priceProtected!, target: SEP.band!.targetPct, min: SEP.band!.minPct, max: SEP.effectiveMaxPct!, p10Cap: SEP.p10CapPct! },
   expectedSavingVsRatablePhp: { value: null, ciLow: null, ciHigh: null },
@@ -1264,7 +1338,7 @@ const REC_WAIT: RecommendationView = {
   allowedActions: [],
   blockedReason: 'No tonnes to submit: the recommendation is to wait',
   policyVersion: POLICY_VERSION,
-  text: `Wait on ${shortMonth(SEP.month)}: cover sits at the band minimum, the harvest-low window favours later buying, and both the release blackout and ZCU27 liquidity clip the 15 kt the model proposed to zero. Re-assess after WASDE-677 (11-Nov) and the COT (16-Nov).`,
+  text: `Wait on ${shortMonth(SEP.month)}: cover sits at the band minimum, the harvest-low window favours later buying, and the WASDE-677 release blackout clips the 15 kt the model proposed to zero. Re-assess after WASDE-677 (11-Nov) and the COT (16-Nov).`,
   modeled: true,
 }
 /** Gap to the reachable target (band target clipped by the effective maximum) and to the raw band target. */
@@ -1298,37 +1372,6 @@ const SUBSTITUTION: StrategyView['substitution'] = {
   shadowPrices: null,
   lpStatus: 'not_run',
 }
-const bt = (strategy: StrategyBacktestResult['strategy'], achieved: number, saving: number, lo: number, hi: number, pBeat: number | null, worst: number | null, cfar: number | null, turnover: number | null, perm: StrategyBacktestResult['permutation']): StrategyBacktestResult => ({
-  commodity: 'corn',
-  strategy,
-  periodFrom: '2018-06',
-  periodTo: '2026-10',
-  achievedPhpPerT: achieved,
-  ratablePhpPerT: 19_640,
-  savingPhpPerT: { mean: saving, ciLo: lo, ciHi: hi },
-  pBeatRatable: pBeat,
-  worst12m: worst,
-  cfar95: cfar,
-  turnover,
-  permutation: perm,
-  regimes: [{ name: 'El Niño', months: 22, savingExRegime: saving == 0 ? null : r0(saving * 0.9) }],
-  modeledComponents: ['freight proxy route', 'Gulf basis', 'budget FX strip'],
-  path: ['2026-09', '2026-10'].map((month, i) => ({ month, achieved: achieved + 40 * i, ratable: 19_640 + 35 * i, coverage: 0.55 + 0.05 * i })),
-})
-const BACKTEST: StrategyView['backtest'] = {
-  line: 'corn',
-  period: { from: '2018-06', to: '2026-10' },
-  nYears: 8.4,
-  results: [
-    bt('ratable', 19_640, 0, 0, 0, null, 0, 2_310, 1, null),
-    bt('budget_lock', 19_920, -280, -610, 50, 0.41, -1_140, 1_880, 0.6, null),
-    bt('ladder_time', 19_410, 230, -90, 550, 0.62, -820, 2_050, 1.4, null),
-    bt('ladder_model', 19_180, 460, 110, 810, 0.71, -760, 2_120, 1.9, { pValue: 0.08, nullMean: 40, null95: 410, nShifts: 480 }),
-    bt('perfect_foresight', 17_950, 1_690, 1_420, 1_960, 1, 0, 1_640, 2.6, null),
-  ],
-  permutationP: 0.08,
-  regimeRobust: true,
-}
 const CFAR: StrategyView['cfar'] = {
   horizonMonths: HORIZON.corn! + 1,
   before: CFAR_LINE.corn ?? fail('corn has no simulated cost'),
@@ -1349,9 +1392,10 @@ const SEASONAL: StrategyView['seasonal'] = {
   }),
   current: { year: 2026, points: Array.from({ length: 11 }, (_, i) => ({ doy: 1 + i * 30, value: r2(102 - i + (i % 3) * 0.8) })) },
   monthTicks: DOY_TICKS,
+  // Decision 3: ONE status for every window of the root — the instrument walk-forward of ZC.out (live in this fixture: the calendar scores the seasonal row).
   windows: [
     { entryMonth: '2027-07', exitMonth: '2027-10', meanPct: -6.2, winRate: 0.69, years: 16, oos: 'passed' },
-    { entryMonth: '2027-02', exitMonth: '2027-04', meanPct: 4.1, winRate: 0.63, years: 16, oos: 'failed' },
+    { entryMonth: '2027-02', exitMonth: '2027-04', meanPct: 4.1, winRate: 0.63, years: 16, oos: 'passed' },
   ],
   unit: 'Index (1 Jan = 100), ZC continuous front',
   provenance: { source: 'contract_bars ZC continuous, 2010–2026', asOf: ASOF },

@@ -589,17 +589,32 @@ describe('smc-demo fixture', () => {
     }
     expect(outlookCorn.validationByBucket).toMatchObject({ h1: 'passed', 'h1-3': 'passed', 'h4-6': 'failed', 'h7-12': 'failed', all: 'failed' })
     expect(outlookCorn.validation).toBe(outlookCorn.validationByBucket['h1-3'])
+    // Stage 9 decision 1: a recommendation's forecast cell is h = monthsAhead(month of the LIVE ORIGIN, delivery month) — the
+    // origin the outlook serves — never the distance from the as-of month. The fixture's origin sits in the as-of month, so the
+    // numbers coincide; the origin is read from the outlook so the two views can never disagree on it.
+    const origin = outlookCorn.origin.slice(0, 7)
+    const ladderModel = strategy.backtest!.results.find((r) => r.strategy === 'ladder_model')!
+    // Decision 2: the line's strategy backtest validates a month without a tilt (CI lower bound > 0 and permutation p < 0.10).
+    const strategyStatus = ladderModel.savingPhpPerT.ciLo > 0 && ladderModel.permutation!.pValue < 0.1 ? 'passed' : 'failed'
     for (const r of strategy.recommendations) {
-      const h = monthsAhead(strategy.asOf.slice(0, 7), r.deliveryMonth)
+      const h = monthsAhead(origin, r.deliveryMonth)
       const cell = skillOf('corn', h)
-      expect(r.validation).toBe(gateOf(cell))
       const chip = r.evidence.find((e) => e.kind === 'forecast')!
-      expect(chip.label).toBe(`Ensemble h${h} vs futures`)
-      expect(chip.value).toContain(`rRMSE ${cell.value}, DM p ${cell.dmP}`)
-      expect(chip.value.startsWith('Not validated')).toBe(r.validation !== 'passed')
+      if (gateOf(cell) === 'passed') {
+        // the tilt is allowed: the gate validates the recommendation and the chip names the cell
+        expect(r.validation).toBe('passed')
+        expect(chip.label).toBe(`Ensemble h${h} vs futures`)
+        expect(chip.value).toContain(`rRMSE ${cell.value}, DM p ${cell.dmP}`)
+        expect(chip.stance).not.toBe('absent')
+      } else {
+        // no tilt — never a failed recommendation: the chip says so and the strategy backtest validates
+        expect(chip).toMatchObject({ label: `No forecast tilt: futures wins at h${h}`, value: 'Futures-implied (model not promoted)', stance: 'absent', modeled: false })
+        expect(chip.source).toContain(`rRMSE ${cell.value}, DM p ${cell.dmP}`)
+        expect(r.validation).toBe(strategyStatus)
+      }
     }
     const tilt = strategy.calendar.components.find((c) => c.key === 'forecast')!
-    tilt.scores.forEach((s, i) => expect(s != null).toBe(gateOf(skillOf('corn', i + 1)) === 'passed'))
+    tilt.scores.forEach((s, i) => expect(s != null).toBe(gateOf(skillOf('corn', monthsAhead(origin, strategy.calendar.months[i]))) === 'passed'))
     expect(tilt.gateReason).toMatch(/Validated at h1–h4/)
     expect(outlookCorn.skill.find((g) => g.benchmark === 'naive')!.cells.every((c) => c.dmP === null)).toBe(true) // the DM test is run against futures only
     for (const r of outlookCorn.leaderboard) expect(r.licence).toBe(FORECAST_METHODS[r.method as ForecastMethodId].licence)
@@ -620,7 +635,7 @@ describe('smc-demo fixture', () => {
     expect(report.sixNumbers.skillVsFutures).toMatchObject({ scoredOrigins: 96, requiredOrigins: MIN_SCORED_ORIGINS })
   })
 
-  it('ships a layer recommendation with a contradicting chip and a wait with policy clips, sized off the March cell', () => {
+  it('ships a layer recommendation with a contradicting chip and a wait with policy clips in the frozen order, sized off the March cell', () => {
     const [layer, wait] = strategy.recommendations
     const mar = bookLadder('corn').cells.find((c) => c.month === '2027-03')!
     expect(layer).toMatchObject({ action: 'layer', line: 'corn', deliveryMonth: '2027-03', sizeT: 12_000, instrument: 'cfr_basis_fix_futures', validation: 'passed', modeled: true })
@@ -630,8 +645,15 @@ describe('smc-demo fixture', () => {
     expect(layer.counterArgument.length).toBeGreaterThan(40)
     expect(layer.notionalPhp).toBe(Math.round(layer.notionalUsd * layer.fxRate))
     expect(layer.requiredTier).toBe(requiredTier(layer.notionalPhp, 'physical', false))
-    expect(wait).toMatchObject({ action: 'wait', sizeT: 0, instrument: 'none', allowedActions: [], validation: 'failed' })
-    expect(wait.clips.map((c) => c.rule)).toEqual(['release_blackout', 'liquidity'])
+    // the wait month has no forecast tilt (h10 fails), so the strategy backtest validates it (decision 2)
+    expect(wait).toMatchObject({ action: 'wait', sizeT: 0, instrument: 'none', allowedActions: [], validation: 'passed' })
+    // decision 10: max → p10cap → min top-up → authority → liquidity → margin → value_restrict → release_blackout; liquidity and
+    // margin are not judged (before = after), the release blackout binds
+    const ORDER = ['max', 'p10cap', 'min', 'authority', 'liquidity', 'margin', 'value_restrict', 'release_blackout']
+    expect(wait.clips.map((c) => c.rule)).toEqual(['liquidity', 'margin', 'release_blackout'])
+    expect(wait.clips.map((c) => ORDER.indexOf(c.rule))).toEqual([...wait.clips.map((c) => ORDER.indexOf(c.rule))].sort((a, b) => a - b))
+    expect(wait.clips.filter((c) => c.after !== c.before).map((c) => c.rule)).toEqual(['release_blackout'])
+    for (const c of wait.clips.filter((x) => x.rule === 'liquidity' || x.rule === 'margin')) expect(c.reason).toBe('not judged: no margin facility recorded')
     expect(wait.blockedReason).toBeTruthy()
     expect(strategy.calendar.components.map((c) => c.key).sort()).toEqual(Object.keys(SIGNAL_WEIGHTS).sort())
     for (const c of strategy.calendar.components) expect(c.weight).toBe(SIGNAL_WEIGHTS[c.key as keyof typeof SIGNAL_WEIGHTS])
@@ -640,6 +662,20 @@ describe('smc-demo fixture', () => {
     expect(report.decisions.map((d) => d.id)).toEqual([101])
     expect(report.decisions[0]).toEqual(layer)
     expect(overview.rows.find((r) => r.asset === 'corn')!.nextAction).toMatchObject({ recommendationId: 101 })
+  })
+
+  it('serves a decision backtest whose permutation enumerates every distinct shift, and seasonal windows under one instrument status', () => {
+    const b = strategy.backtest!
+    const n = monthsAhead(b.period.from, b.period.to) + 1
+    const m = b.results.find((r) => r.strategy === 'ladder_model')!
+    // facts §4: circular shifts k ∈ [12, n − 12] — every one of the n − 23 distinct shifts; p = (1 + #{null ≥ real}) / (1 + N)
+    expect(m.permutation!.nShifts).toBe(n - 23)
+    const k = m.permutation!.pValue * (1 + m.permutation!.nShifts) - 1
+    expect(Math.abs(k - Math.round(k))).toBeLessThan(1e-6)
+    expect(b.permutationP).toBe(m.permutation!.pValue)
+    for (const r of b.results) expect([r.periodFrom, r.periodTo]).toEqual([b.period.from, b.period.to])
+    // decision 3: one walk-forward status (the instrument's) behind every window of the root
+    expect(new Set(strategy.seasonal!.windows.map((w) => w.oos)).size).toBe(1)
   })
 
   it('draws the CFaR block, the group cost-at-risk, the EaR and every pOverBudget from one Monte Carlo on the open tonnes of the served ladders', () => {

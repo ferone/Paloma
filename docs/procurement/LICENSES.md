@@ -29,8 +29,11 @@ are this repository's own code. The WASDE season-average price is USDA data (pub
 |---|---|---|---|
 | fflate | 0.8.3 | MIT | unzipping the USDA FAS PSD files (`server/procurement/data/zip.ts`) |
 | pdfjs-dist | 6.5.438 | Apache-2.0 | reading report PDFs (`server/procurement/data/pdf.ts`) |
-| lightweight-charts | 5.1.0 | Apache-2.0 | price charts (shared with the fund module) |
-| recharts | 3.7.0 | MIT | the fan, scorecard and other SVG charts |
+| lightweight-charts | 5.1.0 | Apache-2.0 | candlestick price charts of the shared Markets pages |
+| recharts | 3.7.0 | MIT | charts of the shared Markets and Macro pages |
+
+The procurement charts themselves (the fan, the skill heatmap, the FVA stairstep, the hedgehog, the
+waterfall, the coverage ladder) are this repository's own SVG components in `src/charts/`.
 
 lightweight-charts asks for its attribution notice and a link to tradingview.com on a page users can
 reach. The chart option `attributionLogo` (default `true`, never turned off in `src/`) draws the link on

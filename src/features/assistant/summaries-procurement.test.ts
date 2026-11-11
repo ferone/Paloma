@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ANALYST_LIMITS, summaryDigest } from '@shared/analyst'
+import { DRIVER_POINTS_MAX, driverIdsFor, driverNotes, driverOf } from '@shared/procurement/drivers'
+import { procSeries } from '@shared/procurement/series'
 import type { BookView, ProcOverview, RequirementsView } from '@shared/procurement-views'
 import { fmtKt, fmtNum, fmtPct } from '../../design/format'
 import fixture from '../procurement/__fixtures__/smc-demo.json'
@@ -110,11 +112,118 @@ describe('procurement page summaries (pure)', () => {
     expect(s.summary).toContain('Feed seasonality (monthly index) 12-point index tier C')
     expect(s.summary).toContain('Drivers: PH swine inventory, total 10,120,000 heads (2026-07-01), quarterly')
     expect(s.summary).toContain('PH yellow corn farmgate 17.20 PHP/kg (2026-09-01), monthly')
+    // two of the corn line's six series are served: the Drivers line ends with the view's own sentence for the other four
+    expect(lineStarting(s.summary, 'Drivers: ')).toMatch(/monthly; not shown: Not loaded yet: PH swine inventory, commercial; PH broiler inventory; PH layer inventory; ENSO ONI — run npm run proc:data \(Data Center → Jobs → procurement\.data\.refresh\)\.$/)
     expect(s.summary).toContain('Demand scorecard: track record building — 0 quarters scored, no WAPE, bias or MASE yet.')
     expect(s.summary).toContain('Overrides: 1 — Imported share of corn 0.300 share → 0.350 share by CFO on 2026-11-04 (Imports will carry 35 % with the El Niño harvest), FVA not scored.')
     expect(s.summary).toContain('Override: not allowed — Only the CFO or the Head of Procurement may override a modeled figure.')
     noClock(s.summary)
     noHoles(s.summary)
+  })
+
+  describe('requirements: the driver sentences of a BFF-shaped view', () => {
+    const FIX = 'run npm run proc:data (Data Center → Jobs → procurement.data.refresh)'
+    const SCORE = 'Track record building: no forecast origin scored yet'
+    const ANNUALISED = 'Yellow corn: Annualised from 9 of 12 months (798,300 t × 12/9; seasonality not corrected): extend the requirement horizon to 2027-07 for an exact share'
+    const MILLING = 'Milling wheat: no driver series — flour demand has no free monthly series'
+    const ETHANOL = 'Ethanol (bought-in, Ginebra): no driver series — bought-in alcohol has no public volume or price series'
+    const CORN_IDS = driverIdsFor(['corn'])
+    /** A panel as the BFF serves it: the catalog wording and the latest 120 points (Oct 2016 → Sep 2026), eight-digit values — the longest figure a stored series prints. */
+    const panel = (id: string) => driverOf(procSeries(id)!, Array.from({ length: DRIVER_POINTS_MAX }, (_, i) => ({ date: `${2016 + Math.floor((i + 9) / 12)}-${String(((i + 9) % 12) + 1).padStart(2, '0')}-01`, value: 78_695_523 + i })))
+    /** The view with its note joined the way the BFF joins it: the requirement caveats first, the driver sentences last. */
+    const bff = (v: RequirementsView, caveats: string[]): RequirementsView => ({ ...v, provenance: { ...v.provenance, note: [...caveats, ...v.driverNotes].join(' · ') } })
+    const count = (s: string, part: string) => s.split(part).length - 1
+
+    it('nothing loaded: "none served" carries the sentence with the fix, and a second sentence is no longer lost to the caveat budget', () => {
+      const notLoaded = driverNotes(['corn'], [])
+      const s = requirementsSummary(bff({ ...requirements, drivers: [], driverNotes: notLoaded }, [SCORE])).summary
+      expect(lineStarting(s, 'Drivers: ')).toBe(`Drivers: none served — Not loaded yet: PH swine inventory, total; PH swine inventory, commercial; PH broiler inventory; PH layer inventory; PH yellow corn farmgate; ENSO ONI — ${FIX}.`)
+      // the sentence is read once: the Notes line keeps the requirement caveats only
+      expect(lineStarting(s, 'Notes: ')).toBe(`Notes: ${SCORE}`)
+      expect(count(s, 'Not loaded yet')).toBe(1)
+      // the wheat view's two sentences (the second one used to become "+1 more caveat"), behind caveats that fill the Notes budget
+      const wheat = driverNotes(['milling_wheat', 'feed_wheat'], [])
+      expect(wheat).toHaveLength(2)
+      const w = requirementsSummary(bff({ ...requirements, drivers: [], driverNotes: wheat }, [SCORE, ANNUALISED, ANNUALISED.replace('Yellow corn', 'Feed wheat')])).summary
+      expect(lineStarting(w, 'Drivers: ')).toBe(`Drivers: none served — Not loaded yet: PH swine inventory, total; PH broiler inventory; PH layer inventory; PH yellow corn farmgate — ${FIX}; ${MILLING}.`)
+      expect(lineStarting(w, 'Notes: ')).toBe(`Notes: ${SCORE} · ${ANNUALISED} · +1 more caveat`)
+      expect(count(w, MILLING)).toBe(1)
+      // only driver sentences in the note: no Notes line at all
+      expect(lineStarting(requirementsSummary(bff({ ...requirements, drivers: [], driverNotes: wheat }, [])).summary, 'Notes: ')).toBeUndefined()
+    })
+
+    it('a refresh that ran and stored nothing reads as that run, beside the panels that are served', () => {
+      const served = CORN_IDS.filter((id) => id !== 'ENSO_ONI')
+      const ran = driverNotes(['corn'], served, undefined, [{ ids: ['ENSO_ONI'], at: '2026-11-10T22:30:12Z', summary: 'failed — HTTP 503 from the NOAA CPC index file · error: ENSO_ONI: no answer' }])
+      const s = requirementsSummary(bff({ ...requirements, drivers: served.map(panel), driverNotes: ran }, [SCORE])).summary
+      const line = lineStarting(s, 'Drivers: ')!
+      expect(line.startsWith('Drivers: PH swine inventory, total 78,695,642 heads (2026-09-01), quarterly; PH swine inventory, commercial 78,695,642 heads (2026-09-01), quarterly; ')).toBe(true)
+      expect(line.endsWith('PH yellow corn farmgate 78,695,642 PHP/kg (2026-09-01), monthly; not shown: Refresh ran, nothing stored: ENSO ONI (last run 2026-11-10: failed — HTTP 503 from the NOAA CPC index file; error: ENSO_ONI: no answer).')).toBe(true)
+      expect(s).not.toContain('proc:data')
+      expect(lineStarting(s, 'Notes: ')).toBe(`Notes: ${SCORE}`)
+      noHoles(s)
+      noClock(s)
+    })
+
+    it('a live-sized view — six panels of 120 points, then more sentences than any one commodity can be served — stays whole within the page budget', () => {
+      const six = requirementsSummary(bff({ ...requirements, drivers: CORN_IDS.map(panel), driverNotes: [] }, [SCORE, ANNUALISED])).summary
+      expect(lineStarting(six, 'Drivers: ')).toMatch(/^Drivers: PH swine inventory, total 78,695,642 heads \(2026-09-01\), quarterly; .*; ENSO ONI 78,695,642 °C \(2026-09-01\), monthly\.$/)
+      expect(six).not.toContain('not shown')
+      expect(six).not.toContain('[truncated]')
+      expect(utf8(six)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset)
+      // an upper bound no single commodity reaches (a served series is never named): six panels and three sentences, one quoting a run at its 120-character budget
+      const three = [
+        ...driverNotes(['soymeal'], CORN_IDS, undefined, [{ ids: ['PH_HOG_FARMGATE', 'PH_BROILER_FARMGATE'], at: '2026-11-10T22:30:41Z', summary: `failed — ${'PSA OpenSTAT did not answer; '.repeat(8)}` }]),
+        ...driverNotes(['milling_wheat', 'ethanol'], []),
+      ]
+      expect(three.slice(1)).toEqual([MILLING, ETHANOL])
+      expect(three[0]).toMatch(/^Refresh ran, nothing stored: PH hog farmgate; PH broiler farmgate \(last run 2026-11-10: failed — PSA OpenSTAT did not answer; .*…\)$/)
+      const s = requirementsSummary(bff({ ...requirements, drivers: CORN_IDS.map(panel), driverNotes: three }, [SCORE, ANNUALISED])).summary
+      expect(s).not.toContain('[truncated]')
+      expect(utf8(s)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset)
+      expect(lineStarting(s, 'Drivers: ')!.endsWith(`monthly; not shown: ${three.join('; ')}.`)).toBe(true)
+      for (const sentence of three) expect(count(s, sentence)).toBe(1)
+      expect(lineStarting(s, 'Notes: ')).toBe(`Notes: ${SCORE} · ${ANNUALISED}`)
+      // the lines after it survive
+      expect(s).toContain('Demand scorecard: track record building')
+      expect(s).toContain('Override: not allowed')
+    })
+
+    it('quotes the longest set a commodity can be served whole, budgets anything longer to whole sentences plus a count, and names them once when the view has no cells', () => {
+      // corn, nothing charted: two sources ran and stored nothing (each quoted at the 120-character budget) and two series are stored only after a pinned as-of
+      const said = 'did not answer; '.repeat(12)
+      const longest = driverNotes(['corn'], [], { ids: ['PH_LAYER_INV', 'PH_CORN_FARMGATE_YELLOW'], asOf: '2026-08-15' }, [
+        { ids: ['PH_SWINE_INV_TOTAL', 'PH_SWINE_INV_COMMERCIAL', 'PH_BROILER_INV'], at: '2026-11-10T22:30:41Z', summary: `failed — PSA OpenSTAT ${said}` },
+        { ids: ['ENSO_ONI'], at: '2026-11-10T22:30:12Z', summary: `failed — NOAA CPC ${said}` },
+      ])
+      expect(longest).toHaveLength(3)
+      expect(longest.join('; ')).toHaveLength(547)
+      const l = requirementsSummary(bff({ ...requirements, drivers: [], driverNotes: longest }, [SCORE, ANNUALISED])).summary
+      expect(lineStarting(l, 'Drivers: ')).toBe(`Drivers: none served — ${longest.join('; ')}.`)
+      expect(l).not.toContain('[truncated]')
+      expect(utf8(l)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset)
+      expect(l).toContain('Override: not allowed')
+      // more than any view of this build carries: whole sentences while they fit, then the count
+      const many = Array.from({ length: 6 }, (_, i) => `Refresh ran, nothing stored: series ${i} (last run 2026-11-10: ${'y'.repeat(110)})`)
+      const s = requirementsSummary(bff({ ...requirements, drivers: [], driverNotes: many }, [SCORE])).summary
+      expect(lineStarting(s, 'Drivers: ')).toBe(`Drivers: none served — ${many[0]}; ${many[1]}; ${many[2]}; +3 more notes.`)
+      expect(s).toContain('Override: not allowed')
+      // no cells: the whole note is printed in the empty line — without the driver sentences, which stay in the Drivers line
+      const bare = requirementsSummary(bff({ ...requirements, cells: [], drivers: [], driverNotes: driverNotes(['corn'], []) }, [EMPTY_NOTE, SCORE])).summary
+      expect(bare).toContain(`No requirement cells: ${EMPTY_NOTE} · ${SCORE}.`)
+      expect(count(bare, 'Not loaded yet')).toBe(1)
+      expect(lineStarting(bare, 'Drivers: ')).toMatch(/^Drivers: none served — Not loaded yet: /)
+    })
+
+    it('an older payload without the field, or with junk in it, reads as before', () => {
+      const older: Record<string, unknown> = { ...requirements }
+      delete older.driverNotes
+      const s = requirementsSummary(older as unknown as RequirementsView).summary
+      expect(lineStarting(s, 'Drivers: ')).toMatch(/^Drivers: PH swine inventory, total 10,120,000 heads \(2026-07-01\), quarterly; PH yellow corn farmgate 17\.20 PHP\/kg \(2026-09-01\), monthly\.$/)
+      expect(lineStarting(requirementsSummary({ ...older, drivers: [] } as unknown as RequirementsView).summary, 'Drivers: ')).toBe('Drivers: none served.')
+      expect(lineStarting(requirementsSummary({ ...requirements, drivers: [], driverNotes: ['', 7, null] } as unknown as RequirementsView).summary, 'Drivers: ')).toBe('Drivers: none served.')
+      noHoles(s)
+    })
   })
 
   it('book: the common block on every tab (counts, cover per line, MTM net with its sign convention, approvals by state, chain) and the tab label', () => {

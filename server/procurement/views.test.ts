@@ -1,5 +1,7 @@
 // The Stage 6 BFF views on an in-memory database: the empty shapes (nothing invented, the seed
-// named), the seeded demo (overview rows and totals, the FX tile off the snapshot, the requirements
+// named), the driver series of the requirements view off the stored catalog series (panels in
+// mapping order, the as-of cut by stored date, the notes for what is not loaded or has no free
+// series), the seeded demo (overview rows and totals, the FX tile off the snapshot, the requirements
 // matrix and its states, the book's rows, ladders, MTM tie, approvals per persona, audit chain and
 // policy), the derivation drawer (stored anchors and the budget FX rate off the strip), the CFO
 // override flipping a cell to 'client', the HTTP endpoints through the real mounting order, a
@@ -11,15 +13,19 @@ import express from 'express'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
 import { useTestDb } from '../db/client.js'
+import { setSetting } from '../db/repo.js'
 import { mountRoutes } from '../routes/index.js'
 import { HEDGE_ROOT_SPECS, PERSONAS, monthRange, type Derivation } from '../../shared/procurement.js'
 import type { ProcOverview, RequirementsView } from '../../shared/procurement-views.js'
 import { exposureView } from './exposure.js'
+import { DATA_LAST_RUN_KEY } from './data/drivers.js'
+import { upsertSeries } from './data/repo.js'
+import { PROCUREMENT_JOBS } from './jobs.js'
 import { budgetsFromStrip } from './landedCost.js'
 import { getContract, getHedge, listBudgets, listRequirements, upsertBudgets, upsertContract, upsertHedge } from './repo.js'
 import { applyOverride, revertOverride, writePlan } from './requirements.js'
 import { seedDemo } from './seed-demo.js'
-import { alertRoute, bookView, derivationView, ensoPhase, fxBudgetDerivation, lineStatus, overviewView, requirementsView, type BookViewResponse } from './views.js'
+import { SCORECARD_NOTE, alertRoute, bookView, derivationView, ensoPhase, fxBudgetDerivation, lineStatus, overviewView, requirementsView, type BookViewResponse } from './views.js'
 
 const AS_OF = '2026-11-08'
 const OPTS = { asOf: AS_OF, clock: `${AS_OF}T01:00:00Z` }
@@ -32,6 +38,9 @@ const ANCHOR = 'req:corn:bmeg:2027-03'
 
 const desk = (asOf = AS_OF) => ({ asOf, persona: 'desk' as const })
 const cfo = (asOf = AS_OF) => ({ asOf, persona: 'cfo' as const })
+/** What loads a driver series, and the corn line's sentence while none of its six is stored (shared/procurement/drivers.ts). */
+const DRIVER_FIX = 'run npm run proc:data (Data Center → Jobs → procurement.data.refresh)'
+const CORN_NOT_LOADED = `Not loaded yet: PH swine inventory, total; PH swine inventory, commercial; PH broiler inventory; PH layer inventory; PH yellow corn farmgate; ENSO ONI — ${DRIVER_FIX}`
 
 /**
  * The FY2026 budgets off the strip, set at the test as-of: budgetsFromStrip stamps the wall clock
@@ -74,7 +83,9 @@ describe('empty database', () => {
     expect(r.override).toEqual({ allowed: false, blockedReason: 'Only the CFO or the Head of Procurement may override a modeled figure' })
     expect(requirementsView('corn', cfo()).override).toEqual({ allowed: true, blockedReason: null })
     expect(r.provenance.note).toMatch(/^No requirements yet: run DB_PATH=data\/demo\.db npm run proc:seed-demo/)
-    expect(r.provenance.note).toMatch(/Driver series arrive with Stage 7/)
+    // no driver series is stored: no panel, every mapped series named with the command that loads it, and the same sentence closes the note
+    expect(r.driverNotes).toEqual([CORN_NOT_LOADED])
+    expect(r.provenance.note).toBe(`No requirements yet: run DB_PATH=data/demo.db npm run proc:seed-demo or enter plan volumes · ${SCORECARD_NOTE} · ${CORN_NOT_LOADED}`)
   })
 
   it('bookView answers empty rows with the seed named, every line laddered without a requirement, a verified empty chain and policy v1', () => {
@@ -123,6 +134,119 @@ describe('empty database', () => {
     expect(alertRoute('budget_at_risk', null)).toBe('/procurement/book/coverage')
     expect(alertRoute('policy_event', null)).toBe('/procurement')
     expect(alertRoute('data_stale', null)).toBe('/data')
+  })
+})
+
+// A database of its own per case: ENSO_ONI and the millsite composite also feed the regime strip
+// and the sugar landed cost, so no driver point may leak into the seeded suites below.
+describe('requirementsView driver series (stored catalog series, no requirement rows needed)', () => {
+  const SWINE = [
+    { date: '2026-01-01', value: 9_810_000 },
+    { date: '2026-04-01', value: 9_950_000 },
+    { date: '2026-07-01', value: 10_120_000 },
+  ]
+  const noteTail = (note: string | undefined) => (note ?? '').split(' · ').slice(2)
+
+  beforeEach(() => {
+    useTestDb()
+    delete process.env.MODULES
+  })
+
+  it('serves the stored series as panels in mapping order with the last date as the source date, names the rest, and closes the note with the same sentence', () => {
+    upsertSeries('ENSO_ONI', [{ date: '2026-09-01', value: 2.46 }], 'noaa')
+    upsertSeries('PH_CORN_FARMGATE_YELLOW', [{ date: '2026-08-01', value: 17.5 }, { date: '2026-09-01', value: 17.2 }], 'psa')
+    upsertSeries('PH_SWINE_INV_TOTAL', SWINE, 'psa')
+    const r = requirementsView('corn', desk())
+    expect(r.drivers.map((d) => [d.id, d.source.date, d.points.length])).toEqual([
+      ['PH_SWINE_INV_TOTAL', '2026-07-01', 3],
+      ['PH_CORN_FARMGATE_YELLOW', '2026-09-01', 2],
+      ['ENSO_ONI', '2026-09-01', 1],
+    ])
+    expect(r.drivers[0]).toEqual({
+      id: 'PH_SWINE_INV_TOTAL',
+      label: 'PH swine inventory, total',
+      unit: 'heads',
+      frequency: 'quarterly',
+      points: SWINE,
+      source: { name: 'PH swine inventory, total', url: 'https://openstat.psa.gov.ph/PXWeb/pxweb/en/DB/2E/LP/INV/NEW/0032E4FINS0.px', date: '2026-07-01' },
+      job: 'procurement.data.refresh',
+    })
+    expect(PROCUREMENT_JOBS).toContain(r.drivers[0].job) // the job a panel names is one of the module's contract job names
+    const notLoaded = `Not loaded yet: PH swine inventory, commercial; PH broiler inventory; PH layer inventory — ${DRIVER_FIX}`
+    expect(r.driverNotes).toEqual([notLoaded])
+    expect(noteTail(r.provenance.note)).toEqual([notLoaded]) // after the empty-requirements and scorecard sentences
+    expect(r.provenance.note).not.toMatch(/Driver series arrive/)
+    // the drivers are context beside the matrix: they add no cell and do not make the (empty) matrix modeled
+    expect(r.cells).toEqual([])
+    expect(r.provenance.modeled).toBe(false)
+  })
+
+  it('is silent once every mapped series is served: no driver note on the view and none in the provenance note', () => {
+    for (const id of ['PH_SWINE_INV_TOTAL', 'PH_SWINE_INV_COMMERCIAL', 'PH_BROILER_INV', 'PH_LAYER_INV', 'PH_CORN_FARMGATE_YELLOW']) upsertSeries(id, [{ date: '2026-07-01', value: 1 }], 'psa')
+    upsertSeries('ENSO_ONI', [{ date: '2026-09-01', value: 2.46 }], 'noaa')
+    const r = requirementsView('corn', desk())
+    expect(r.drivers.map((d) => d.id)).toEqual(['PH_SWINE_INV_TOTAL', 'PH_SWINE_INV_COMMERCIAL', 'PH_BROILER_INV', 'PH_LAYER_INV', 'PH_CORN_FARMGATE_YELLOW', 'ENSO_ONI'])
+    expect(r.driverNotes).toEqual([])
+    expect(r.provenance.note).toBe(`No requirements yet: run DB_PATH=data/demo.db npm run proc:seed-demo or enter plan volumes · ${SCORECARD_NOTE}`)
+  })
+
+  it('cuts by stored date at the as-of: a later point is not served earlier, and a series stored only after the as-of is named apart, never as "not loaded"', () => {
+    upsertSeries('PH_SWINE_INV_TOTAL', [...SWINE, { date: '2026-10-01', value: 10_300_000 }], 'psa')
+    const pinned = requirementsView('corn', desk('2026-08-15'))
+    expect(pinned.drivers).toHaveLength(1)
+    expect(pinned.drivers[0].points).toEqual(SWINE)
+    expect(pinned.drivers[0].source.date).toBe('2026-07-01')
+    const today = requirementsView('corn', desk())
+    expect(today.drivers[0].points).toHaveLength(4)
+    expect(today.drivers[0].source.date).toBe('2026-10-01')
+    const before = requirementsView('corn', desk('2025-12-31'))
+    expect(before.drivers).toEqual([])
+    expect(before.driverNotes).toEqual([
+      `Not loaded yet: PH swine inventory, commercial; PH broiler inventory; PH layer inventory; PH yellow corn farmgate; ENSO ONI — ${DRIVER_FIX}`,
+      'No stored point on or before 2025-12-31 (later points are stored): PH swine inventory, total',
+    ])
+  })
+
+  it('barley has no panel and says why; wheat and sugar name a series two lines share once and keep the reason of the line that has none', () => {
+    upsertSeries('PH_SWINE_INV_TOTAL', SWINE, 'psa')
+    upsertSeries('PH_SUGAR_MILLSITE_COMPOSITE', [{ date: '2026-11-01', value: 51_981.6 }], 'sra')
+    upsertSeries('ENSO_ONI', [{ date: '2026-09-01', value: 2.46 }], 'noaa')
+    const barley = requirementsView('barley', desk())
+    expect(barley.lines).toEqual(['malt'])
+    expect(barley.drivers).toEqual([])
+    expect(barley.driverNotes).toEqual(['Barley malt: no driver series — the excise-implied beer volume is not a free series'])
+    expect(noteTail(barley.provenance.note)).toEqual(barley.driverNotes)
+    const wheat = requirementsView('wheat', desk())
+    expect(wheat.lines).toEqual(['milling_wheat', 'feed_wheat'])
+    expect(wheat.drivers.map((d) => d.id)).toEqual(['PH_SWINE_INV_TOTAL'])
+    expect(wheat.driverNotes).toEqual([`Not loaded yet: PH broiler inventory; PH layer inventory; PH yellow corn farmgate — ${DRIVER_FIX}`, 'Milling wheat: no driver series — flour demand has no free monthly series'])
+    const sugar = requirementsView('sugar', desk())
+    expect(sugar.lines).toEqual(['sugar', 'molasses', 'ethanol'])
+    expect(sugar.drivers.map((d) => [d.id, d.unit, d.frequency, d.source.date])).toEqual([
+      ['PH_SUGAR_MILLSITE_COMPOSITE', 'PHP/t', 'weekly', '2026-11-01'],
+      ['ENSO_ONI', '°C', 'monthly', '2026-09-01'],
+    ])
+    expect(sugar.driverNotes).toEqual(['Ethanol (bought-in, Ginebra): no driver series — bought-in alcohol has no public volume or price series'])
+  })
+
+  it('a series whose refresh source ran and stored nothing is named with that run, not with the command, on the view and at the end of the note', () => {
+    upsertSeries('ENSO_ONI', [{ date: '2026-09-01', value: 2.46 }], 'noaa')
+    const notLoaded = `Not loaded yet: PH sugar millsite composite — ${DRIVER_FIX}`
+    const ethanol = 'Ethanol (bought-in, Ginebra): no driver series — bought-in alcohol has no public volume or price series'
+    // before the source has run: the sentence with the command
+    expect(requirementsView('sugar', desk()).driverNotes).toEqual([notLoaded, ethanol])
+    // the SRA adapter ran and wrote nothing: its last-run record (the refresh layer's settings key) replaces the command with the run
+    setSetting(`${DATA_LAST_RUN_KEY}sra`, { at: '2026-11-07T22:31:07.412Z', state: 'partial', summary: 'sra: not loaded — HTTP 508 · PH_SUGAR_MILLSITE_COMPOSITE unchanged (0 rows stored)', lastOkAt: null })
+    const sugar = requirementsView('sugar', desk())
+    const ran = 'Refresh ran, nothing stored: PH sugar millsite composite (last run 2026-11-07: sra: not loaded — HTTP 508; PH_SUGAR_MILLSITE_COMPOSITE unchanged (0 rows stored))'
+    expect(sugar.drivers.map((d) => d.id)).toEqual(['ENSO_ONI'])
+    expect(sugar.driverNotes).toEqual([ran, ethanol])
+    // the quoted summary cannot split the note: the tail is still exactly the two driver sentences
+    expect(noteTail(sugar.provenance.note)).toEqual([ran, ethanol])
+    expect(sugar.provenance.note).not.toContain('proc:data')
+    // a skipped run is not an attempt: the command stands again
+    setSetting(`${DATA_LAST_RUN_KEY}sra`, { at: '2026-11-08T22:30:00Z', state: 'skipped', summary: 'skipped (offline)', lastOkAt: null })
+    expect(requirementsView('sugar', desk()).driverNotes).toEqual([notLoaded, ethanol])
   })
 })
 
@@ -231,6 +355,10 @@ describe('seeded demo database', () => {
     expect(corn.nationalShare[0].sharePct).toBeCloseTo((100 * 1_080_000) / 11_100_000, 6)
     expect(corn.override).toEqual({ allowed: true, blockedReason: null })
     expect(corn.provenance).toMatchObject({ asOf: AS_OF, modeled: true, note: expect.stringMatching(/Track record building/) })
+    // the seed stores no catalog series: no driver panel, the six mapped series named with the fix, that sentence last in the note
+    expect(corn.drivers).toEqual([])
+    expect(corn.driverNotes).toEqual([CORN_NOT_LOADED])
+    expect(corn.provenance.note).toBe(`${SCORECARD_NOTE} · ${CORN_NOT_LOADED}`)
     const wheat = requirementsView('wheat', desk())
     expect(wheat.lines).toEqual(['milling_wheat', 'feed_wheat'])
     expect(wheat.cells).toHaveLength(48)
@@ -402,7 +530,7 @@ describe('seeded demo database', () => {
       expect(o.body.fx.bspRate).toBe(BSP)
       const r = await call<RequirementsView>(`/views/requirements?asset=corn&asOf=${AS_OF}`)
       expect(r.status).toBe(200)
-      expect(r.body).toMatchObject({ persona: 'desk', asset: 'corn', override: { allowed: false } })
+      expect(r.body).toMatchObject({ persona: 'desk', asset: 'corn', override: { allowed: false }, drivers: [], driverNotes: [CORN_NOT_LOADED] })
       expect(r.body.cells).toHaveLength(48)
       const gold = await call<{ error: string; issues: { path: string }[] }>(`/views/requirements?asset=gold&asOf=${AS_OF}`)
       expect(gold.status).toBe(400)

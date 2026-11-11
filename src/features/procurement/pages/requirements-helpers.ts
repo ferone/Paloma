@@ -1,5 +1,6 @@
 import { BUSINESS_UNITS, PROC_COMMODITIES, type BusinessUnitId, type FigureState, type ProcCommodityId } from '@shared/procurement'
-import type { RequirementCell, RequirementsView, SeasonalityPrior } from '@shared/procurement-views'
+import { DRIVER_AFTER_ASOF_HEAD, DRIVER_JOB, DRIVER_NOT_LOADED_HEAD, DRIVER_RAN_EMPTY_HEAD, driverIdsFor } from '@shared/procurement/drivers'
+import type { DriverSeries, RequirementCell, RequirementsView, SeasonalityPrior } from '@shared/procurement-views'
 import { monthLabel } from '../../../charts/procurement-util'
 import { fmtCompact, fmtKt, fmtNum, fmtTonnes } from '../../../design/format'
 import { PALETTE } from '../../../design/tokens'
@@ -7,21 +8,28 @@ import { overrideKind } from '../components/units'
 
 // PURE shaping and wording of the Requirements page (no React, no DOM): the business-unit × line
 // matrix over the plan window, its totals, the heat tint, the P10–P90 band sentence, the entry
-// point of a client figure and the seasonal-prior profiles. Three decisions: a sum's state follows
-// the weakest source over its months (a sum with one modeled month is modeled; only an all-actual
-// sum is actual) and a sum carries NO derivation anchor — a month's anchor is one business unit
-// and one month, so the way into a derivation is named in words instead; the "enter a client
-// figure" action targets the first modeled cell in month order then matrix-row order (the server's
-// own first-modeled-anchor order, month then entity) whose anchor the server can override; and the
-// heat tint mixes the surface with the INK, never the brand gold or an asset hue — the design
-// context keeps gold a signal and asset colours chart-only, and the figure is always printed.
+// point of a client figure, the seasonal-prior profiles and the Drivers empty state. Four
+// decisions: a sum's state follows the weakest source over its months (a sum with one modeled
+// month is modeled; only an all-actual sum is actual) and a sum carries NO derivation anchor — a
+// month's anchor is one business unit and one month, so the way into a derivation is named in
+// words instead; the "enter a client figure" action targets the first modeled cell in month order
+// then matrix-row order (the server's own first-modeled-anchor order, month then entity) whose
+// anchor the server can override; the heat tint mixes the surface with the INK, never the brand
+// gold or an asset hue — the design context keeps gold a signal and asset colours chart-only, and
+// the figure is always printed; and the Drivers empty state is worded by whether any series is
+// mapped to the commodity's lines at all (the shared mapping) — "nothing to show yet" with the
+// job that loads it, or "no free series" with no job named, because no refresh can fill that —
+// and, when series are mapped, by which of the server's sentences it was served (their exported
+// heads): "no data yet" is printed only while no sentence says points are stored after the as-of.
 
 /** Months the plan matrix shows (the server serves 24; the 12-month figures sum the first 12). */
 export const PLAN_MONTHS = 12
 /** Scored quarters before a demand-skill figure is shown ("Track record building" until then). */
 export const SCORECARD_MIN_QUARTERS = 8
 export const SEED_FIX = 'DB_PATH=data/demo.db npm run proc:seed-demo'
-export const DRIVERS_EMPTY = 'Driver series arrive with Stage 7 (npm run proc:data)'
+/** Where a driver panel's points come from: the stored catalog series, kept current by the job named beside it. */
+export const DRIVERS_STORE = 'Stored catalog series'
+export const DRIVERS_REFRESH = `refreshed by ${DRIVER_JOB}`
 /** Share of the national balance a buyer of this size plausibly holds; outside it the scale is questioned. */
 export const SHARE_BAND = { lowPct: 10, highPct: 25 } as const
 
@@ -213,4 +221,42 @@ export function priorProfile(p: Pick<SeasonalityPrior, 'quarters' | 'halves' | '
 /** Axis formatter of a driver series by magnitude: compact above ten thousand (heads, hectolitres), else one decimal. */
 export function driverFormat(v: number): string {
   return Math.abs(v) >= 10_000 ? fmtCompact(v) : fmtNum(v, 1)
+}
+
+/** The server's sentences for what the Drivers tab does not show; [] when the view carries none (an older payload has no such field). */
+export function driverNotesOf(view: Pick<RequirementsView, 'driverNotes'>): string[] {
+  const notes: unknown = view.driverNotes
+  return Array.isArray(notes) ? notes.filter((n): n is string => typeof n === 'string' && n.trim() !== '') : []
+}
+
+/** The date a driver's data runs through: its source date, else its last point; null without either (never the view's as-of, which is not an observation). */
+export function driverThrough(d: Pick<DriverSeries, 'points' | 'source'>): string | null {
+  return d.source.date ?? (d.points.length ? d.points[d.points.length - 1].date : null)
+}
+
+export interface DriversEmpty {
+  /** What is missing, in one line. */
+  title: string
+  /** The panel's provenance: the store and the job that fills it, or the plain statement that no series is mapped. */
+  provenance: { source: string; asOf?: null; note: string }
+}
+
+/**
+ * The Drivers empty state when no panel is served, by whether any series is mapped to the
+ * commodity's lines (the shared mapping): series exist but none can be shown yet — the notes name
+ * them and the fix, and the provenance names the job that loads them; or no line has a free series
+ * at all, and then nothing says "no data yet" or names a job, because no refresh can fill it.
+ *
+ * `notes` are the sentences the view was served (driverNotesOf). When one says points are stored
+ * after the as-of, the store is not empty, so "no data yet" is left out; and when no sentence says
+ * a series holds nothing (not loaded, or a refresh that stored nothing), every mapped series is
+ * stored and only the as-of hides it — the title says that instead of "yet". Without notes (the
+ * two-argument call, an older payload) the wording is the nothing-stored one.
+ */
+export function driversEmpty(lines: readonly ProcCommodityId[], assetLabel: string, notes: readonly string[] = []): DriversEmpty {
+  if (driverIdsFor(lines).length === 0) return { title: `No free driver series for ${assetLabel}`, provenance: { source: DRIVERS_STORE, note: "no series is mapped to this commodity's lines" } }
+  const storedLater = notes.some((n) => n.startsWith(DRIVER_AFTER_ASOF_HEAD))
+  const nothingStored = notes.some((n) => n.startsWith(DRIVER_NOT_LOADED_HEAD) || n.startsWith(DRIVER_RAN_EMPTY_HEAD))
+  if (storedLater) return { title: nothingStored ? 'No driver series to show yet' : 'No driver series on or before the as-of', provenance: { source: DRIVERS_STORE, note: DRIVERS_REFRESH } }
+  return { title: 'No driver series to show yet', provenance: { source: DRIVERS_STORE, asOf: null, note: DRIVERS_REFRESH } }
 }

@@ -17,6 +17,8 @@
 //   - landedCost() builds every waterfall leg and origin row; freightUsdT() the freight derivation;
 //   - black76Call() marks the option hedge and prices its delta; lotTonnes() sizes hedge tonnes;
 //   - requiredTier() / allowedActions() stamp the approvals; validationStatus() every promotion gate;
+//   - driverOf() / driverNotes() (shared/procurement/drivers.ts, the BFF's own builders) word the
+//     requirement view's driver panels and the sentence naming the mapped series it does not show;
 //   - one seeded Monte Carlo over rng.ts (mulberry32 + Cholesky, seed 20261108, 2,000 correlated
 //     lognormal paths, the futures curve as the expected path) yields the strategy CFaR block, the
 //     per-line and group cost-at-risk, the earnings-at-risk of the derivative book and every
@@ -80,6 +82,7 @@ import {
 import { UNIVERSE, usdPerTonne, type AssetId } from '../../shared/universe.js'
 import type { Provenance } from '../../shared/api.js'
 import { procSeries } from '../../shared/procurement/series.js'
+import { driverIdsFor, driverNotes, driverOf, driverPointsAt } from '../../shared/procurement/drivers.js'
 import { coverageLadder, poolCoverage } from '../../shared/procurement/coverage.js'
 import { freightUsdT, landedCost, stepsSumCheck } from '../../shared/procurement/landedCost.js'
 import { black76Call } from '../../shared/procurement/black76.js'
@@ -938,9 +941,39 @@ const OVERVIEW: ProcOverview = {
 }
 
 // ── Requirements view (corn) ─────────────────────────────────────────────────
+/**
+ * A driver panel through the builders the BFF uses (shared/procurement/drivers.ts): the series must
+ * be mapped to the corn line, its hand-written points must all be dated on or before the as-of (the
+ * cut the server applies by stored date), and driverOf() words the panel.
+ */
 const driver = (id: string, points: { date: string; value: number }[]): DriverSeries => {
-  const s = procSeries(id) ?? fail(`unknown series ${id}`)
-  return { id, label: s.label, unit: s.unit, frequency: s.frequency, points, source: src(s.label, s.url, points[points.length - 1].date), job: 'procurement.data.refresh' }
+  if (!driverIdsFor(['corn']).includes(id)) fail(`driver ${id} is not mapped to the corn line (DRIVER_SERIES_BY_LINE)`)
+  const shown = driverPointsAt(points, ASOF)
+  if (shown.length === 0 || shown.length !== points.length) fail(`driver ${id}: ${points.length - shown.length} of ${points.length} points are dated after ${ASOF} (or none is given)`)
+  return driverOf(procSeries(id) ?? fail(`unknown series ${id}`), shown)
+}
+/** Two of the corn line's six mapped series, as if only those were loaded: the view's notes name the other four (driverNotes). */
+const DRIVERS_CORN: DriverSeries[] = [
+  driver('PH_SWINE_INV_TOTAL', [
+    { date: '2025-10-01', value: 9_720_000 },
+    { date: '2026-01-01', value: 9_810_000 },
+    { date: '2026-04-01', value: 9_950_000 },
+    { date: '2026-07-01', value: 10_120_000 },
+  ]),
+  driver('PH_CORN_FARMGATE_YELLOW', [
+    { date: '2026-04-01', value: 16.8 },
+    { date: '2026-05-01', value: 16.4 },
+    { date: '2026-06-01', value: 16.9 },
+    { date: '2026-07-01', value: 17.3 },
+    { date: '2026-08-01', value: 17.5 },
+    { date: '2026-09-01', value: 17.2 },
+  ]),
+]
+{
+  // The server serves panels in mapping order: the fixture must not show an order the BFF never produces.
+  const served = DRIVERS_CORN.map((d) => d.id)
+  const mapped = driverIdsFor(['corn']).filter((id) => served.includes(id))
+  if (served.join() !== mapped.join()) fail(`corn drivers are not in mapping order: ${served.join(', ')} vs ${mapped.join(', ')}`)
 }
 const coefView = (id: string, state: 'modeled' | 'client' = 'modeled', value?: number): CoefficientView => {
   const c = coef(id)
@@ -957,22 +990,8 @@ const REQUIREMENTS_CORN: RequirementsView = {
     { id: 'feed_season', label: 'Feed seasonality (monthly index)', quarters: null, months: coef('feed_season').profile, halves: null, source: src('Analyst estimate: Sep–Dec +10 %, Q2 dip', null, '2026-11-01'), tier: 'C', enabled: true, unverified: true },
     { id: 'hog_restock_asf', label: 'Hog restocking after the ASF vaccine (quarterly)', quarters: [0.97, 0.99, 1.01, 1.03], months: null, halves: null, source: src('DA ASF vaccine rollout memo', 'https://www.da.gov.ph/', '2026-09-02'), tier: 'C', enabled: false, unverified: true },
   ],
-  drivers: [
-    driver('PH_SWINE_INV_TOTAL', [
-      { date: '2025-10-01', value: 9_720_000 },
-      { date: '2026-01-01', value: 9_810_000 },
-      { date: '2026-04-01', value: 9_950_000 },
-      { date: '2026-07-01', value: 10_120_000 },
-    ]),
-    driver('PH_CORN_FARMGATE_YELLOW', [
-      { date: '2026-04-01', value: 16.8 },
-      { date: '2026-05-01', value: 16.4 },
-      { date: '2026-06-01', value: 16.9 },
-      { date: '2026-07-01', value: 17.3 },
-      { date: '2026-08-01', value: 17.5 },
-      { date: '2026-09-01', value: 17.2 },
-    ]),
-  ],
+  drivers: DRIVERS_CORN,
+  driverNotes: driverNotes(['corn'], DRIVERS_CORN.map((d) => d.id)),
   coefficients: [coefView('feed_total_mt'), coefView('corn_share_feed'), coefView('corn_incl_broiler'), coefView('corn_import_share', 'client', 0.35), coefView('feed_season')],
   scorecard: ([1, 2, 3, 4] as const).map((q) => ({ line: 'corn' as const, horizonQ: q, wape: null, bias: null, maseVsSeasonalNaive: null, coverage80: null, nOrigins: 0 })),
   scoredQuarters: 0,

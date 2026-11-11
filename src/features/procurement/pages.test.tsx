@@ -20,6 +20,7 @@ import { MemoryRouter, RouterProvider, createMemoryRouter } from 'react-router-d
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ModuleId } from '@shared/modules'
 import { DEFAULT_HORIZON_BAND, type Derivation, type Persona, type ProcAction, type SourceRef } from '@shared/procurement'
+import { driverNotes } from '@shared/procurement/drivers'
 import type { ApprovalRow, BookView, ProcOverview, RequirementCell, RequirementsView } from '@shared/procurement-views'
 import { getPersona, setPersona } from '../../api/persona'
 import { ThemeProvider } from '../../app/theme'
@@ -302,10 +303,14 @@ describe('Requirements', () => {
     expect(document.body.innerHTML).not.toMatch(HEX)
   })
 
-  it('shows the Drivers tab with the Stage 7 empty state when no driver series is stored, beside the priors, coefficients and the track-record sentence', async () => {
-    served['/views/requirements?asset=corn'] = { ...requirements, drivers: [] }
+  it('shows the Drivers tab with an explicit empty state when no driver series is stored (the series named with the command that loads them), beside the priors, coefficients and the track-record sentence', async () => {
+    served['/views/requirements?asset=corn'] = { ...requirements, drivers: [], driverNotes: driverNotes(requirements.lines, []) }
     mount('/procurement/requirements/drivers')
-    expect(await screen.findByText('Driver series arrive with Stage 7 (npm run proc:data)')).toBeInTheDocument()
+    const drivers = (await screen.findByRole('heading', { name: 'Driver series' })).closest('section')!
+    expect(within(drivers).getByText('No driver series to show yet')).toBeInTheDocument()
+    expect(within(drivers).getByText('Not loaded yet: PH swine inventory, total; PH swine inventory, commercial; PH broiler inventory; PH layer inventory; PH yellow corn farmgate; ENSO ONI — run npm run proc:data (Data Center → Jobs → procurement.data.refresh)')).toBeInTheDocument()
+    expect(within(drivers).getByText('refreshed by procurement.data.refresh')).toBeInTheDocument()
+    expect(drivers.textContent).not.toMatch(/\bStage \d/) // the copy names the job, never a build stage
     expect(screen.getByRole('heading', { name: 'Seasonality priors' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Technical coefficients' })).toBeInTheDocument()
     expect(screen.getAllByText('Ask SMC').length).toBeGreaterThan(0)

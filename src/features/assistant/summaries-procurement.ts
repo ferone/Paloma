@@ -4,6 +4,7 @@ import type { ApprovalRow, AssetId, BookView, DoaLimitView, HedgeRow, LadderView
 import { UNIVERSE } from '@shared/universe'
 import { fmtKt, fmtNum, fmtPct, fmtPctPoints, fmtPctSigned, fmtPerTonne, fmtPhpCompact, fmtPhpCompactSigned, fmtQuote, fmtTonnes, fmtUsdCompact } from '../../design/format'
 import { fmtByUnit } from '../procurement/components/units'
+import { driverNotesOf } from '../procurement/pages/requirements-helpers'
 import { BOOK_TABS } from '../procurement/tabs'
 import type { PageContextValue } from './context'
 
@@ -19,8 +20,10 @@ import type { PageContextValue } from './context'
 // text is clipped to the cap less a reserve for the wrapper — the client digest then always equals
 // the server's and the free cache lookup finds a reading; a byte cap also bounds characters, so
 // the 3,800-char clip of summaries.ts can never bind and is not applied; (3) every set of
-// unbounded length (the caveat note, open alerts, regime flags) is budgeted to whole items plus
-// '+N more', so a long live set never crowds the figures out; (4) the Book summary is one common
+// unbounded length (the caveat note, open alerts, regime flags, the driver sentences) is budgeted
+// to whole items plus '+N more', so a long live set never crowds the figures out — the driver
+// sentences the BFF appends to the requirement note travel in the Drivers line instead of the
+// caveat budget, so "none served" always carries its reason; (4) the Book summary is one common
 // block (counts, cover per line, MTM net per line, approvals by state, chain status) plus the
 // detail of the tab on screen, so every tab's reading still sees the whole book.
 
@@ -65,6 +68,13 @@ const lines = (scope: SummaryScope, ...xs: (string | null | false | undefined)[]
 const NOTE_CHARS = 300
 const ALERT_CHARS = 360
 const FLAG_CHARS = 160
+/**
+ * The view's sentences for what the Drivers tab does not chart. The longest set one commodity can
+ * be served is corn's three (two quoting a refresh run at its 120-character budget, one naming the
+ * series stored after the as-of), 547 characters joined: every servable set is quoted whole, and
+ * the budget only binds on a payload this build does not know.
+ */
+const DRIVER_NOTE_CHARS = 560
 
 /** The first items, whole, while they fit `maxChars` (a first item longer than that is cut, never dropped), then '+N more <noun>s'. */
 function within(items: readonly string[], maxChars: number, sep: string, noun: string): string {
@@ -266,14 +276,34 @@ function coefficientsText(d: RequirementsView): string {
     .join('; ')}.`
 }
 
+/**
+ * The BFF closes the requirement note with the driver sentences (view.driverNotes). The Drivers
+ * line carries them, so they are taken out of the note here: the caveat budget is not spent on
+ * them, and no sentence is read twice.
+ */
+function requirementNote(d: RequirementsView): string | undefined {
+  const drivers = new Set(driverNotesOf(d))
+  const note = d.provenance.note
+  if (!note || !drivers.size) return note
+  return note.split(NOTE_SEPARATOR).filter((part) => !drivers.has(part)).join(NOTE_SEPARATOR) || undefined
+}
+
+/**
+ * The served panels by their last observation, then the view's own sentences for what the tab
+ * does not chart (not loaded with the fix, a refresh that stored nothing, points only after the
+ * as-of, a line without a free series) — whole sentences within their budget, so "none served"
+ * never stands without its reason.
+ */
 function driversText(d: RequirementsView): string {
-  if (!d.drivers.length) return 'Drivers: none served.'
+  const notes = driverNotesOf(d)
+  const missing = notes.length ? within(notes, DRIVER_NOTE_CHARS, '; ', 'note') : ''
+  if (!d.drivers.length) return missing ? `Drivers: none served — ${missing}.` : 'Drivers: none served.'
   return `Drivers: ${d.drivers
     .map((s) => {
       const last = s.points.at(-1)
       return `${s.label} ${last ? `${fmtByUnit(last.value, s.unit)} (${last.date})` : 'no points'}, ${s.frequency}${s.source.name !== s.label ? `, ${s.source.name}` : ''}`
     })
-    .join('; ')}.`
+    .join('; ')}${missing ? `; not shown: ${missing}` : ''}.`
 }
 
 function scorecardText(d: RequirementsView): string {
@@ -294,6 +324,7 @@ export function requirementsSummary(d: RequirementsView): PageContextValue {
   const cells = d.cells.filter((c) => inSpan.has(c.month))
   const clientCells = [...new Set(cells.filter((c) => c.state === 'client').map((c) => `${lineShort(c.line)} ${buShort(c.bu)} ${c.month}`))]
   const modeled = d.provenance.modeled || cells.some((c) => c.state === 'modeled')
+  const note = requirementNote(d)
   return {
     label: `Requirements — ${assetLabel(d.asset)}`,
     summary: lines(
@@ -301,8 +332,8 @@ export function requirementsSummary(d: RequirementsView): PageContextValue {
       modeled ? 'MODELED requirements (client plan where flipped): the cells are modeled from consumption coefficients and public anchors; a client plan row reads CLIENT FIGURE.' : 'Requirements: client plan or actual figures only (no modeled cell).',
       personaLine(d.persona),
       `Requirements for ${assetLabel(d.asset)} as of ${d.asOf}: lines ${d.lines.map(lineShort).join(', ')}; ${span.length ? `${span.length} months ${span[0]} → ${span[span.length - 1]}` : 'no months'} of ${d.months.length} served.`,
-      cells.length ? notesLine(d.provenance.note) : '',
-      cells.length ? totalsText(d, cells) : `No requirement cells: ${emptyFix(d.provenance.note)}.`,
+      cells.length ? notesLine(note) : '',
+      cells.length ? totalsText(d, cells) : `No requirement cells: ${emptyFix(note)}.`,
       clientCells.length ? `CLIENT FIGURE cells (plan rows): ${clientCells.join(', ')}.` : 'No client plan rows: every cell is modeled.',
       d.nationalShare.length
         ? `National share: ${d.nationalShare.map((r) => `${lineShort(r.line)} SMC central ${kt(r.smcCentralT)}${r.derivationId ? ' MODELED' : ''} of ${kt(r.nationalT)} national (${r.nationalLabel}; ${r.nationalSource.name}${r.nationalSource.date ? `, ${r.nationalSource.date}` : ''}) = ${pct1(r.sharePct)}${r.scalePrior ? `; scale prior ${kt(r.scalePrior.low)} – ${kt(r.scalePrior.high)}${r.scalePrior.note ? ` (${r.scalePrior.note})` : ''}` : ''}${r.note ? `; caveat: ${r.note}` : ''}`).join('; ')}.`

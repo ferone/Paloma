@@ -1,20 +1,30 @@
 import { PROC_COMMODITIES, TIER_LABEL, type SourceRef } from '@shared/procurement'
 import type { CoefficientView, DemandScorecardRow, DriverSeries, RequirementsView, SeasonalityPrior } from '@shared/procurement-views'
+import { UNIVERSE } from '@shared/universe'
 import { ChartEmpty, TimeSeriesChart } from '../../../charts'
 import { fmtDate, fmtNum, fmtPct, fmtPctSigned } from '../../../design/format'
 import { PALETTE } from '../../../design/tokens'
 import { Chip, DataTable, EmptyState, Panel, type Column } from '../../../ui'
 import { ModeledFigure } from '../components/ModeledFigure'
 import { TIER_TONE, fmtByUnit } from '../components/units'
-import { DRIVERS_EMPTY, SCORECARD_MIN_QUARTERS, driverFormat, priorProfile } from './requirements-helpers'
+import { SCORECARD_MIN_QUARTERS, driverFormat, driverNotesOf, driverThrough, driversEmpty, priorProfile } from './requirements-helpers'
 
 // The Drivers tab of the Requirements page: the seasonal priors of the volume model, the driver
-// series the Stage 7 adapters fill, the technical coefficients with their "Ask SMC" questions
-// (each value opens its own derivation, coef:<id>, where the CFO override lives) and the demand
-// scorecard. Two decisions: a prior's state is text chips (Applied / Not applied / Unverified),
-// not a checkbox — no endpoint toggles a prior in this stage and a dead control would lie; and
-// the scorecard stays an explicit "track record building" sentence below the quarter floor
-// rather than a table of em dashes.
+// series stored for the commodity's lines, the technical coefficients with their "Ask SMC"
+// questions (each value opens its own derivation, coef:<id>, where the CFO override lives) and
+// the demand scorecard. Four decisions: a prior's state is text chips (Applied / Not applied /
+// Unverified), not a checkbox — no endpoint toggles a prior and a dead control would lie; the
+// scorecard stays an explicit "track record building" sentence below the quarter floor rather
+// than a table of em dashes; a driver series is charted only when the server serves it, and
+// everything else is said in the server's own sentences (view.driverNotes: what is not loaded
+// with the command that loads it, what a refresh that ran left empty, what is stored only after
+// the as-of, which line has no free series and why) as visible text — the body of the empty
+// state when no panel is served (its title and footer worded by those sentences, so "no data
+// yet" never stands beside "later points are stored"), a note under the grid otherwise — never
+// as an empty chart (a series holding a single observation prints that figure in words, because
+// a line needs two points and blank axes would read as missing data); and a driver panel is
+// dated on its own last observation, never on the view's as-of, while the copy makes no claim
+// about what the requirement model reads: the charts are the stored series, nothing more.
 
 export function SourceLine({ s }: { s: SourceRef }) {
   return (
@@ -85,12 +95,18 @@ const PRIOR_COLUMNS: Column<SeasonalityPrior>[] = [
   },
 ]
 
-function DriverPanel({ d, index, asOf }: { d: DriverSeries; index: number; asOf: string }) {
+function DriverPanel({ d, index }: { d: DriverSeries; index: number }) {
   const points = d.points
   return (
-    <Panel density="dense" title={d.label} eyebrow={`${d.unit} · ${d.frequency}`} provenance={{ source: d.source.name, asOf: d.source.date ?? asOf, note: d.job ? `refreshed by ${d.job}` : 'static input' }}>
+    <Panel density="dense" title={d.label} eyebrow={`${d.unit} · ${d.frequency}`} provenance={{ source: d.source.name, asOf: driverThrough(d), note: d.job ? `refreshed by ${d.job}` : 'static input' }}>
       {points.length === 0 ? (
         <ChartEmpty height={200}>Not fetched yet · Data Center → Jobs → {d.job ?? 'static input'}</ChartEmpty>
+      ) : points.length === 1 ? (
+        <ChartEmpty height={200}>
+          <span>
+            One observation so far: <span className="num text-foreground">{fmtByUnit(points[0].value, d.unit)}</span> on {fmtDate(points[0].date)} · charted from the second
+          </span>
+        </ChartEmpty>
       ) : (
         <TimeSeriesChart
           dates={points.map((p) => p.date)}
@@ -160,8 +176,21 @@ const SCORECARD_COLUMNS: Column<DemandScorecardRow>[] = [
   { key: 'n', header: 'Origins', numeric: true, cell: (r) => fmtNum(r.nOrigins, 0), sortValue: (r) => r.nOrigins },
 ]
 
+/** The server's sentences for what is not charted, one per line, as plain visible text. */
+function DriverNotes({ notes }: { notes: readonly string[] }) {
+  return (
+    <div className="space-y-1">
+      {notes.map((n) => (
+        <p key={n}>{n}</p>
+      ))}
+    </div>
+  )
+}
+
 export function RequirementsDrivers({ view }: { view: RequirementsView }) {
   const { asOf } = view
+  const notes = driverNotesOf(view)
+  const empty = driversEmpty(view.lines, UNIVERSE[view.asset]?.label ?? view.asset, notes)
   return (
     <>
       <Panel density="dense" title="Seasonality priors" eyebrow="Index profiles of the volume model" provenance={{ source: 'Seasonal indices of the volume model (coefficient profiles)', asOf, modeled: true }}>
@@ -169,16 +198,23 @@ export function RequirementsDrivers({ view }: { view: RequirementsView }) {
       </Panel>
 
       {view.drivers.length === 0 ? (
-        <Panel density="dense" title="Driver series" eyebrow="Demand drivers" provenance={{ source: 'procurement.data.refresh (Stage 7 adapters)', asOf: null }}>
-          <EmptyState compact title={DRIVERS_EMPTY}>
-            Excise-implied beer volumes, PSA hog and broiler inventories and farmgate prices feed the demand model once the data adapters land.
+        <Panel density="dense" title="Driver series" eyebrow="Demand drivers" provenance={empty.provenance}>
+          <EmptyState compact title={empty.title}>
+            {notes.length > 0 ? <DriverNotes notes={notes} /> : "No series and no note were served for this commodity's lines."}
           </EmptyState>
         </Panel>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2">
-          {view.drivers.map((d, i) => (
-            <DriverPanel key={d.id} d={d} index={i} asOf={asOf} />
-          ))}
+        <div>
+          <div className="grid gap-4 md:grid-cols-2">
+            {view.drivers.map((d, i) => (
+              <DriverPanel key={d.id} d={d} index={i} />
+            ))}
+          </div>
+          {notes.length > 0 && (
+            <div role="note" aria-label="Driver series not shown" className="mt-2 text-2xs text-muted">
+              <DriverNotes notes={notes} />
+            </div>
+          )}
         </div>
       )}
 

@@ -4,15 +4,16 @@
 // status region that empties on blur, a cell opening the derivation drawer, sums without an
 // anchor), the national-share panel (window-scoped chips, the client-figure action on the first
 // modeled month or disabled with its reason) and the override log; the Drivers tab (priors, driver
-// charts, coefficients with "Ask SMC" opening coef:<id>, the track-record sentence); and the
-// honest states (no rows, partial rows, module off, not configured, drivers absent, a driver not
-// fetched).
+// charts with the server's note under them, coefficients with "Ask SMC" opening coef:<id>, the
+// track-record sentence); and the honest states (no rows, partial rows, module off, not
+// configured, no driver series loaded, a commodity without a free series, a driver not fetched).
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Persona } from '@shared/procurement'
+import { driverIdsFor, driverNotes } from '@shared/procurement/drivers'
 import type { RequirementCell, RequirementsView } from '@shared/procurement-views'
 import { SettingsProvider } from '../../../store/settings-context'
 import { AssistantCtx, createRegistry } from '../../assistant/context'
@@ -20,7 +21,7 @@ import fixture from '../__fixtures__/smc-demo.json'
 import { DerivationDrawer } from '../components/DerivationDrawer'
 import { DerivationProvider } from '../components/derivation-context'
 import RequirementsPage from './RequirementsPage'
-import { centralNote, entryTarget, entryWording, footerNote, heatTint, lineMonthStates, lineState, matrixRows, monthTotals, priorProfile, rowState, shareOutside, sumNote } from './requirements-helpers'
+import { centralNote, driverNotesOf, driverThrough, driversEmpty, entryTarget, entryWording, footerNote, heatTint, lineMonthStates, lineState, matrixRows, monthTotals, priorProfile, rowState, shareOutside, sumNote } from './requirements-helpers'
 
 vi.mock('../../assistant/summaries-procurement', () => ({
   requirementsSummary: (v: RequirementsView) => ({ label: `Requirements · ${v.asset}`, summary: `MODELED stub · ${v.cells.length} cells` }),
@@ -75,6 +76,8 @@ function renderPage(tab: 'plan' | 'drivers', persona: Persona = 'desk') {
 const moduleOff = () => Object.assign(new Error('Request failed with status code 403'), { response: { status: 403, data: { status: 'module_disabled', module: 'procurement', message: 'Commodity Procurement is switched off in Settings → Modules' } } })
 // 3- to 8-digit hex: colours come from CSS variables only
 const HEX = /#[0-9a-f]{3,8}\b/i
+// no copy on the Drivers tab names a build stage
+const STAGE = /\bStage \d/
 const sharePanel = async () => (await screen.findByRole('heading', { name: 'National share sanity' })).closest('section')!
 
 beforeAll(() => {
@@ -173,6 +176,43 @@ describe('requirements helpers (PURE)', () => {
     expect(priorProfile({ quarters: null, halves: [0.44, 0.56], months: null })?.heads).toEqual(['H1', 'H2'])
     expect(priorProfile({ quarters: null, halves: null, months: base.priors[0].months })?.heads).toHaveLength(12)
     expect(priorProfile({ quarters: null, halves: null, months: null })).toBeNull()
+  })
+
+  it('words the Drivers empty state by whether any series is mapped, reads the notes off the view and dates a driver on its own observations', () => {
+    // series are mapped but none can be shown: "yet", no data yet, and the job that loads them
+    expect(driversEmpty(['corn'], 'Corn')).toEqual({ title: 'No driver series to show yet', provenance: { source: 'Stored catalog series', asOf: null, note: 'refreshed by procurement.data.refresh' } })
+    expect(driversEmpty(['milling_wheat', 'feed_wheat'], 'Wheat').title).toBe('No driver series to show yet')
+    // nothing is mapped: no "yet", no "no data yet" (asOf absent), no job — no refresh can fill it
+    const barley = driversEmpty(['malt'], 'Barley')
+    expect(barley).toEqual({ title: 'No free driver series for Barley', provenance: { source: 'Stored catalog series', note: "no series is mapped to this commodity's lines" } })
+    expect(barley.provenance).not.toHaveProperty('asOf')
+    // the sentences served decide the wording when series are mapped. Nothing stored (not loaded, or a refresh that ran and stored nothing): "yet" and "no data yet"
+    const nothingStored = { title: 'No driver series to show yet', provenance: { source: 'Stored catalog series', asOf: null, note: 'refreshed by procurement.data.refresh' } }
+    expect(driversEmpty(['corn'], 'Corn', driverNotes(['corn'], []))).toEqual(nothingStored)
+    const sraRan = driverNotes(['molasses'], [], undefined, [{ ids: ['PH_SUGAR_MILLSITE_COMPOSITE'], at: '2026-11-10', summary: 'sra: not loaded' }])
+    expect(sraRan).toEqual(['Refresh ran, nothing stored: PH sugar millsite composite (last run 2026-11-10: sra: not loaded)'])
+    expect(driversEmpty(['molasses'], 'Sugar', sraRan)).toEqual(nothingStored)
+    expect(driversEmpty(['corn'], 'Corn', [])).toEqual(nothingStored) // an older payload: no sentence at all
+    // every mapped series is stored, only after the as-of: no "yet", and no "no data yet" beside "later points are stored"
+    const later = driversEmpty(['corn'], 'Corn', driverNotes(['corn'], [], { ids: driverIdsFor(['corn']), asOf: '1949-12-31' }))
+    expect(later).toEqual({ title: 'No driver series on or before the as-of', provenance: { source: 'Stored catalog series', note: 'refreshed by procurement.data.refresh' } })
+    expect(later.provenance).not.toHaveProperty('asOf')
+    // some stored later, some not loaded: still waiting for a load ("yet"), but the store is not empty
+    const mixed = driversEmpty(['corn'], 'Corn', driverNotes(['corn'], [], { ids: ['ENSO_ONI'], asOf: '1949-12-31' }))
+    expect(mixed).toEqual({ title: 'No driver series to show yet', provenance: { source: 'Stored catalog series', note: 'refreshed by procurement.data.refresh' } })
+    // a line without a free series beside it changes nothing: wheat's milling line has its reason, feed wheat's series are stored later
+    expect(driversEmpty(['milling_wheat', 'feed_wheat'], 'Wheat', driverNotes(['milling_wheat', 'feed_wheat'], [], { ids: driverIdsFor(['feed_wheat']), asOf: '1949-12-31' })).title).toBe('No driver series on or before the as-of')
+    // nothing mapped wins over any sentence
+    expect(driversEmpty(['malt'], 'Barley', ['No stored point on or before 1949-12-31 (later points are stored): x'])).toEqual(barley)
+    expect(driverNotesOf(base)).toEqual(base.driverNotes)
+    expect(base.driverNotes).toEqual(driverNotes(base.lines, base.drivers.map((d) => d.id))) // the fixture's sentence is the shared builder's
+    // an older payload without the field, or junk in it, is no notes — never a crash
+    expect(driverNotesOf({} as RequirementsView)).toEqual([])
+    expect(driverNotesOf({ driverNotes: ['kept', '', '  ', 7] } as unknown as RequirementsView)).toEqual(['kept'])
+    const swine = base.drivers[0]
+    expect(driverThrough(swine)).toBe('2026-07-01')
+    expect(driverThrough({ points: swine.points, source: { ...swine.source, date: null } })).toBe('2026-07-01')
+    expect(driverThrough({ points: [], source: { ...swine.source, date: null } })).toBeNull()
   })
 })
 
@@ -381,6 +421,15 @@ describe('RequirementsPage · Drivers', () => {
     expect(screen.getByRole('img', { name: /PH swine inventory, total, heads, quarterly, 4 points through 01 Jul 2026/ })).toBeInTheDocument()
     expect(screen.getByRole('img', { name: /PH yellow corn farmgate, PHP\/kg, monthly, 6 points/ })).toBeInTheDocument()
     expect(screen.getAllByText(/refreshed by procurement\.data\.refresh/)).toHaveLength(2)
+    // each panel is dated on its own last observation, never on the view's as-of (06 Nov 2026)
+    const swine = screen.getByRole('heading', { name: 'PH swine inventory, total' }).closest('section')!
+    expect(within(swine).getByText('data through 01 Jul 2026')).toBeInTheDocument()
+    expect(within(screen.getByRole('heading', { name: 'PH yellow corn farmgate' }).closest('section')!).getByText('data through 01 Sep 2026')).toBeInTheDocument()
+    // two of the corn line's six series are served: the other four are named under the grid, with the command that loads them
+    const note = screen.getByRole('note', { name: 'Driver series not shown' })
+    expect(note).toHaveTextContent('Not loaded yet: PH swine inventory, commercial; PH broiler inventory; PH layer inventory; ENSO ONI — run npm run proc:data (Data Center → Jobs → procurement.data.refresh)')
+    expect(note.querySelectorAll('p')).toHaveLength(1)
+    expect(screen.queryByRole('heading', { name: 'Driver series' })).toBeNull() // no empty-state panel beside served panels
     // coefficients
     const coefs = screen.getByRole('heading', { name: 'Technical coefficients' }).closest('section')!
     expect(within(coefs).getAllByText('Ask SMC')).toHaveLength(2)
@@ -395,22 +444,140 @@ describe('RequirementsPage · Drivers', () => {
     expect(screen.getByText('Track record building: 0 of 8 quarters scored')).toBeInTheDocument()
     expect(screen.queryByRole('table', { name: 'Demand forecast scorecard' })).toBeNull()
     expect(document.body.innerHTML).not.toMatch(HEX)
+    expect(document.body.textContent).not.toMatch(STAGE)
   })
 
-  it('shows the Stage 7 empty state without drivers, a not-fetched chart for a driver without points, and the scorecard once scored', async () => {
-    view = { ...base, drivers: [] }
+  it('says nothing under the grid once every mapped series is served', async () => {
+    view = { ...base, driverNotes: [] }
     renderPage('drivers')
-    expect(await screen.findByText('Driver series arrive with Stage 7 (npm run proc:data)')).toBeInTheDocument()
+    expect(await screen.findByRole('img', { name: /PH swine inventory, total/ })).toBeInTheDocument()
+    expect(screen.queryByRole('note', { name: 'Driver series not shown' })).toBeNull()
+    expect(screen.queryByText(/Not loaded yet/)).toBeNull()
+  })
+
+  it('prints a single stored observation as a figure instead of blank axes, and draws the line from the second', async () => {
+    view = {
+      ...base,
+      drivers: [
+        { ...base.drivers[0], points: base.drivers[0].points.slice(-1) },
+        { ...base.drivers[1], points: base.drivers[1].points.slice(-2) },
+      ],
+    }
+    renderPage('drivers')
+    const one = (await screen.findByRole('heading', { name: 'PH swine inventory, total' })).closest('section')!
+    expect(one).toHaveTextContent('One observation so far: 10,120,000 heads on 01 Jul 2026 · charted from the second')
+    expect(within(one).getByText('10,120,000 heads')).toHaveClass('num')
+    expect(within(one).queryByRole('img')).toBeNull()
+    expect(within(one).getByText('data through 01 Jul 2026')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: /PH yellow corn farmgate, PHP\/kg, monthly, 2 points through 01 Sep 2026/ })).toBeInTheDocument()
+  })
+
+  it('shows an explicit empty state when no driver series is loaded: every mapped series named with the command that loads it, the job in the provenance, no chart', async () => {
+    view = { ...base, drivers: [], driverNotes: driverNotes(base.lines, []) }
+    renderPage('drivers')
+    const panel = (await screen.findByRole('heading', { name: 'Driver series' })).closest('section')!
+    expect(within(panel).getByText('No driver series to show yet')).toBeInTheDocument()
+    expect(within(panel).getByText('Not loaded yet: PH swine inventory, total; PH swine inventory, commercial; PH broiler inventory; PH layer inventory; PH yellow corn farmgate; ENSO ONI — run npm run proc:data (Data Center → Jobs → procurement.data.refresh)')).toBeInTheDocument()
+    expect(within(panel).getByText('Stored catalog series')).toBeInTheDocument()
+    expect(within(panel).getByText('no data yet')).toBeInTheDocument()
+    expect(within(panel).getByText('refreshed by procurement.data.refresh')).toBeInTheDocument()
     expect(screen.queryByRole('img')).toBeNull()
+    expect(screen.queryByRole('note', { name: 'Driver series not shown' })).toBeNull() // the notes are the empty state's body, not a second line
+    // the rest of the tab stands, and no copy names a build stage
+    expect(screen.getByRole('heading', { name: 'Seasonality priors' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Technical coefficients' })).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(STAGE)
+    expect(document.body.innerHTML).not.toMatch(HEX)
+  })
+
+  it('a commodity whose lines have no free series says why, without "no data yet" or a job that could never fill it; a line without a series is named beside the panels of the other', async () => {
+    view = { ...base, asset: 'barley', lines: ['malt'], cells: [], priors: [], coefficients: [], nationalShare: [], overrides: [], drivers: [], driverNotes: driverNotes(['malt'], []) }
+    renderPage('drivers')
+    const panel = (await screen.findByRole('heading', { name: 'Driver series' })).closest('section')!
+    expect(within(panel).getByText('No free driver series for Barley')).toBeInTheDocument()
+    expect(within(panel).getByText('Barley malt: no driver series — the excise-implied beer volume is not a free series')).toBeInTheDocument()
+    expect(within(panel).getByText("no series is mapped to this commodity's lines")).toBeInTheDocument()
+    expect(within(panel).queryByText('no data yet')).toBeNull()
+    expect(within(panel).queryByText(/refreshed by/)).toBeNull()
+    expect(within(panel).queryByText(/proc:data/)).toBeNull()
+    cleanup()
+    // wheat: feed wheat's series are charted (the fixture's two are both mapped to it), milling wheat has none
+    const wheat = ['milling_wheat', 'feed_wheat'] as const
+    view = { ...base, asset: 'wheat', lines: [...wheat], cells: [], nationalShare: [], drivers: base.drivers, driverNotes: driverNotes(wheat, base.drivers.map((d) => d.id)) }
+    renderPage('drivers')
+    expect(await screen.findByRole('img', { name: /PH swine inventory, total/ })).toBeInTheDocument()
+    const note = screen.getByRole('note', { name: 'Driver series not shown' })
+    expect([...note.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
+      'Not loaded yet: PH broiler inventory; PH layer inventory — run npm run proc:data (Data Center → Jobs → procurement.data.refresh)',
+      'Milling wheat: no driver series — flour demand has no free monthly series',
+    ])
+  })
+
+  it('never prints "no data yet" beside "later points are stored": a pinned as-of before every stored point words the empty state by the as-of', async () => {
+    // what GET /views/requirements?asset=corn&asOf=1949-12-31 serves once the six series are stored (the page itself never pins an as-of)
+    const sentence = 'No stored point on or before 1949-12-31 (later points are stored): PH swine inventory, total; PH swine inventory, commercial; PH broiler inventory; PH layer inventory; PH yellow corn farmgate; ENSO ONI'
+    view = { ...base, asOf: '1949-12-31', cells: [], nationalShare: [], overrides: [], drivers: [], driverNotes: driverNotes(base.lines, [], { ids: driverIdsFor(base.lines), asOf: '1949-12-31' }) }
+    renderPage('drivers')
+    const panel = (await screen.findByRole('heading', { name: 'Driver series' })).closest('section')!
+    expect(within(panel).getByText('No driver series on or before the as-of')).toBeInTheDocument()
+    expect(within(panel).getByText(sentence)).toBeInTheDocument()
+    expect(within(panel).getByText('Stored catalog series')).toBeInTheDocument()
+    expect(within(panel).getByText('refreshed by procurement.data.refresh')).toBeInTheDocument()
+    expect(within(panel).queryByText('no data yet')).toBeNull()
+    expect(within(panel).queryByText(/to show yet/)).toBeNull()
+    expect(within(panel).queryByText(/proc:data/)).toBeNull() // the series are loaded: no command is named
+    cleanup()
+    // some series stored later, the rest not loaded: still waiting for a load, but the store is not empty
+    view = { ...base, asOf: '1949-12-31', cells: [], nationalShare: [], overrides: [], drivers: [], driverNotes: driverNotes(base.lines, [], { ids: ['ENSO_ONI'], asOf: '1949-12-31' }) }
+    renderPage('drivers')
+    const mixed = (await screen.findByRole('heading', { name: 'Driver series' })).closest('section')!
+    expect(within(mixed).getByText('No driver series to show yet')).toBeInTheDocument()
+    expect(within(mixed).getByText(/^Not loaded yet: PH swine inventory, total; .* — run npm run proc:data/)).toBeInTheDocument()
+    expect(within(mixed).getByText('No stored point on or before 1949-12-31 (later points are stored): ENSO ONI')).toBeInTheDocument()
+    expect(within(mixed).queryByText('no data yet')).toBeNull()
+    cleanup()
+    // a refresh that ran and stored nothing: nothing is stored, so "no data yet" stands, with the run quoted and no command
+    const sraRan = driverNotes(['sugar', 'molasses', 'ethanol'], [], undefined, [
+      { ids: ['PH_SUGAR_MILLSITE_COMPOSITE'], at: '2026-11-10T22:31:07Z', summary: 'sra: not loaded — HTTP 508' },
+      { ids: ['ENSO_ONI'], at: '2026-11-10T22:30:12Z', summary: 'failed — HTTP 503' },
+    ])
+    view = { ...base, asset: 'sugar', lines: ['sugar', 'molasses', 'ethanol'], cells: [], priors: [], coefficients: [], nationalShare: [], overrides: [], drivers: [], driverNotes: sraRan }
+    renderPage('drivers')
+    const ran = (await screen.findByRole('heading', { name: 'Driver series' })).closest('section')!
+    expect(within(ran).getByText('No driver series to show yet')).toBeInTheDocument()
+    expect([...ran.querySelectorAll('p')].map((p) => p.textContent).filter((t) => /^(Refresh ran|Ethanol)/.test(t ?? ''))).toEqual([
+      'Refresh ran, nothing stored: PH sugar millsite composite (last run 2026-11-10: sra: not loaded — HTTP 508)',
+      'Refresh ran, nothing stored: ENSO ONI (last run 2026-11-10: failed — HTTP 503)',
+      'Ethanol (bought-in, Ginebra): no driver series — bought-in alcohol has no public volume or price series',
+    ])
+    expect(within(ran).getByText('no data yet')).toBeInTheDocument()
+    expect(within(ran).getByText('refreshed by procurement.data.refresh')).toBeInTheDocument()
+    expect(within(ran).queryByText(/proc:data/)).toBeNull()
+    expect(document.body.textContent).not.toMatch(STAGE)
+    expect(document.body.innerHTML).not.toMatch(HEX)
+  })
+
+  it('survives a payload without driver notes, shows a not-fetched chart dated "no data yet" for a driver without points, and the scorecard once scored', async () => {
+    const older: Record<string, unknown> = { ...base, drivers: [] }
+    delete older.driverNotes
+    view = older
+    renderPage('drivers')
+    const panel = (await screen.findByRole('heading', { name: 'Driver series' })).closest('section')!
+    expect(within(panel).getByText('No driver series to show yet')).toBeInTheDocument()
+    expect(within(panel).getByText("No series and no note were served for this commodity's lines.")).toBeInTheDocument()
     cleanup()
     view = {
       ...base,
-      drivers: [{ ...base.drivers[0], points: [] }],
+      drivers: [{ ...base.drivers[0], points: [], source: { ...base.drivers[0].source, date: null } }],
       scoredQuarters: 8,
       scorecard: [{ line: 'corn', horizonQ: 1, wape: 0.062, bias: -0.012, maseVsSeasonalNaive: 0.84, coverage80: 0.79, nOrigins: 8 }],
     }
     renderPage('drivers')
     expect(await screen.findByText('Not fetched yet · Data Center → Jobs → procurement.data.refresh')).toBeInTheDocument()
+    // a series without a point is never dated on the view's as-of
+    const unfetched = screen.getByRole('heading', { name: 'PH swine inventory, total' }).closest('section')!
+    expect(within(unfetched).getByText('no data yet')).toBeInTheDocument()
+    expect(within(unfetched).queryByText(/data through/)).toBeNull()
     const card = screen.getByRole('table', { name: 'Demand forecast scorecard' })
     expect(within(card).getByText('Corn · 1Q ahead')).toBeInTheDocument()
     expect(within(card).getByText('6.2%')).toBeInTheDocument()

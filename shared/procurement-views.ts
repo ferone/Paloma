@@ -357,7 +357,14 @@ export interface RequirementsView extends PersonaStamp {
   months: string[]
   cells: RequirementCell[]
   priors: SeasonalityPrior[]
+  /** The driver series mapped to the lines that hold a stored point on or before the as-of, charted as stored (shared/procurement/drivers.ts). */
   drivers: DriverSeries[]
+  /**
+   * What the Drivers tab does not show, as sentences (shared/procurement/drivers.ts driverNotes, each kind opening with its exported head):
+   * the mapped series not loaded yet with the fix; those a refresh that ran left empty, with that run and no fix; those stored only after
+   * the as-of; and each line that has no free series with its reason. [] when nothing is missing.
+   */
+  driverNotes: string[]
   coefficients: CoefficientView[]
   scorecard: DemandScorecardRow[]
   scoredQuarters: number

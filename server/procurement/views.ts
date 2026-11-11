@@ -137,6 +137,7 @@ import { dbPath } from '../db/client.js'
 import { readDailyBars } from '../db/repo.js'
 import { readMacro } from '../db/shared-repo.js'
 import { coverageFor } from './coverage.js'
+import { driversView } from './data/drivers.js'
 import { commodityHedgeMtm, expiredWorthless, exposureView, fiscalYearOf, fxLegMtmPhp, ppvAttribution, realisedPnlUsd, type PpvComponents } from './exposure.js'
 import { FX_FIX, budgetRate, dateOf, fxForward, fxQuoteFor, fxRate, governanceFx } from './fx.js'
 import { actionsFor, type GovernanceFx } from './governance.js'
@@ -157,7 +158,6 @@ export const SUMMARY_MONTHS = 12
 export const REGIME_LOOKAHEAD_DAYS = 120
 /** What the pages read until the strategy engine lands (Stage 9). */
 export const NEXT_ACTION_NOTE = 'Strategy arrives in Stage 9: no next action is served yet'
-export const DRIVERS_NOTE = 'Driver series arrive with Stage 7 (npm run proc:data): none served yet'
 export const SCORECARD_NOTE = 'Track record building: no forecast origin scored yet (Stage 7)'
 const ENSO_MISSING = 'no ENSO series stored — run npm run proc:data (Stage 7)'
 const SEED_FIX = 'run DB_PATH=data/demo.db npm run proc:seed-demo'
@@ -824,8 +824,13 @@ function cellState(sourceUsed: ResolvedRequirement['sourceUsed'], modeled: Requi
 /**
  * GET /views/requirements?asset (header): the resolved cells per (line, business unit, month) over
  * the as-of month and the next 23, the seasonal priors, the coefficients in view, the override log,
- * the national-share sanity check and whether the persona may override; drivers and the demand
- * scorecard are explicit empty states until Stage 7.
+ * the national-share sanity check and whether the persona may override. The driver series are the
+ * stored catalog series mapped to the lines (data/drivers.ts: points on or before the as-of by
+ * their stored date, only series that hold one); driverNotes names what is not loaded with the
+ * fix, what a refresh that ran left empty (with that run, without the fix), what is stored only
+ * after the as-of and each line that has no free series, and the same sentences close
+ * provenance.note (last, after the requirement caveats). The demand scorecard is an explicit empty
+ * state until Stage 7.
  */
 export function requirementsView(asset: AssetId, opts: ViewOptions): RequirementsView {
   repo.ensureProcurement()
@@ -851,7 +856,8 @@ export function requirementsView(asset: AssetId, opts: ViewOptions): Requirement
   const modelled = modellingUnits(lines)
   const inView = coefficients.filter((c) => appliesToLines(c, lines, modelled))
   const share = nationalShareRows(lines, asOf)
-  const notes = [DRIVERS_NOTE, SCORECARD_NOTE, ...share.notes]
+  const served = driversView(lines, asOf)
+  const notes = [SCORECARD_NOTE, ...share.notes, ...served.driverNotes]
   if (stored.length === 0) notes.unshift(EMPTY_REQUIREMENTS_NOTE)
   return {
     ...stamp(opts.persona),
@@ -861,7 +867,8 @@ export function requirementsView(asset: AssetId, opts: ViewOptions): Requirement
     months,
     cells,
     priors: priors(lines, coefficients, modelled),
-    drivers: [],
+    drivers: served.drivers,
+    driverNotes: served.driverNotes,
     coefficients: inView.map(coefficientView),
     scorecard: [],
     scoredQuarters: 0,

@@ -22,7 +22,64 @@ describe('series catalog', () => {
   it('gates a value by its publication lag', () => {
     expect(availableAt({ publicationLagDays: 25 }, '2026-10-31')).toBe('2026-11-25')
     expect(availableAt({ publicationLagDays: 0 }, '2026-11-06')).toBe('2026-11-06')
-    expect(availableAt(procSeries('PMAIZMTUSDM')!, '2026-09-01')).toBe('2026-09-26')
+    // September's IMF price is stamped 2026-09-01: usable from 31 October, never inside September.
+    expect(availableAt(procSeries('PMAIZMTUSDM')!, '2026-09-01')).toBe('2026-10-31')
+  })
+
+  it('measures every lag from the stored date stamp: a monthly value stamped on the 1st is never usable before its month has ended', () => {
+    const lastDay = (month: string): string => {
+      const [y, m] = month.split('-').map(Number)
+      return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10)
+    }
+    const monthly = PROC_SERIES.filter((s) => s.frequency === 'monthly')
+    expect(monthly.length).toBeGreaterThanOrEqual(14)
+    for (const s of monthly) {
+      for (const month of ['2026-01', '2026-02', '2026-10', '2026-12', '2028-02']) {
+        expect(availableAt(s, `${month}-01`) > lastDay(month), `${s.id} ${month}`).toBe(true)
+      }
+    }
+    // A derived series is never usable before the leg it is computed from.
+    for (const s of PROC_SERIES) {
+      if (s.fetch.kind !== 'derived') continue
+      for (const legId of s.fetch.of) {
+        const leg = procSeries(legId)
+        if (leg) expect(s.publicationLagDays, `${s.id} vs ${legId}`).toBeGreaterThanOrEqual(leg.publicationLagDays)
+      }
+    }
+  })
+
+  it('respects what the first live pull observed (2026-11-11): a value the publisher had not posted yet is not usable on that day', () => {
+    const PULL_DAY = '2026-11-11'
+    // [series, the stamp of the first observation that was NOT on the wire on the pull day]
+    const absent: [string, string][] = [
+      ['PMAIZMTUSDM', '2026-10-01'],
+      ['PWHEAMTUSDM', '2026-10-01'],
+      ['PSMEAUSDM', '2026-10-01'],
+      ['PSUGAISAUSDM', '2026-10-01'],
+      ['PPOILUSDM', '2026-10-01'],
+      ['PRICENPQUSDM', '2026-10-01'],
+      ['PCU483111483111', '2026-10-01'],
+      ['WPU012', '2026-10-01'],
+      ['DDFUELUSGULF', '2026-11-04'],
+      ['FRT_GULF_JAPAN', '2026-11-01'],
+      ['FRT_PNW_JAPAN', '2026-11-01'],
+      ['BUNKER_VLSFO', '2026-11-05'],
+      ['BUNKER_MGO', '2026-11-05'],
+      ['PH_CORN_FARMGATE_YELLOW', '2026-10-01'],
+      ['PH_HOG_FARMGATE', '2026-10-01'],
+      ['PH_BROILER_FARMGATE', '2026-10-01'],
+      ['BASIS_GULF_CORN', '2026-10-01'],
+      ['BASIS_GULF_WHEAT', '2026-10-01'],
+    ]
+    for (const [id, stamp] of absent) expect(availableAt(procSeries(id)!, stamp) > PULL_DAY, `${id} ${stamp}`).toBe(true)
+    // [series, the stamp of the newest observation that WAS on the wire]: the gate must have opened by the pull day only where
+    // the lag is the publisher's real delay; these are conservative on purpose, so only the quarterly inventories are pinned as open.
+    for (const id of ['PH_SWINE_INV_TOTAL', 'PH_SWINE_INV_COMMERCIAL', 'PH_BROILER_INV', 'PH_LAYER_INV']) {
+      // The 1 October 2026 count was published 41 days after its as-of date; the 45-day lag opens it four days later.
+      expect(availableAt(procSeries(id)!, '2026-10-01')).toBe('2026-11-15')
+    }
+    // ENSO: the Aug–Oct season (stamp 2026-09-01) was on the wire on the pull day and is usable from 10 November.
+    expect(availableAt(procSeries('ENSO_ONI')!, '2026-09-01')).toBe('2026-11-10')
   })
 })
 

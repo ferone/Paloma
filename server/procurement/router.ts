@@ -25,8 +25,11 @@
 //   subject, window) plus every refusal sentence under `blocked`, POST /alerts/recompute answers
 //   AlertRecomputeResult (`open` a count, the rows under `rows`) and the overrides answer
 //   OverrideResult (`recomputed`: the requirement rows written and coverage and CFaR, which are
-//   computed on read from them; budgets are per-tonne figures an override never touches). Stage 6
-//   views.ts must not re-wrap these paths.
+//   computed on read from them; budgets are per-tonne figures an override never touches). The two
+//   row mappers (policyView, approvalRow) live in views.ts since Stage 6 so the Book view reads
+//   the same rows; the /views/* handlers below hand the persona and the validated as-of to it, and
+//   GET /derivations/:id reads views.derivationView, which adds the budget FX rate derived from the
+//   stored strip ('fx_budget_rate') to the stored requirement and coefficient derivations.
 // - Query dates and numbers are validated here (isoDateSchema, monthSchema, coerced integers)
 //   before a service's dateOf() could turn a malformed value into a 500; a service that validates
 //   its own as-of (governance, decisions) is still handed a validated one. GET /fx?kind=forward
@@ -89,7 +92,6 @@ import {
   freightRoutePutSchema,
   hedgeInputSchema,
   inventoryInputSchema,
-  isFxHedge,
   isoDateSchema,
   landedCostQuoteSchema,
   landedParamsPutSchema,
@@ -100,27 +102,20 @@ import {
   supplierInputSchema,
   tariffPutSchema,
   transitionSchema,
-  usdEquivalent,
   type Alert,
   type AlertSeverity,
-  type Approval,
-  type ApprovalLadder,
-  type ApprovalSubject,
   type BudgetRow,
   type Coefficient,
   type Contract,
-  type Currency,
   type Hedge,
   type LandedCostResult,
   type Persona,
-  type ProcAction,
   type ProcCommodityId,
   type ProcMeta,
-  type ProcPolicyVersion,
   type RequirementsResponse,
 } from '../../shared/procurement.js'
-import type { AlertRecomputeResult, ApprovalRow, DoaLimitView, OverrideResult, PolicyView } from '../../shared/procurement-views.js'
-import { MONTH_CODES, type AssetId } from '../../shared/universe.js'
+import type { AlertRecomputeResult, OverrideResult } from '../../shared/procurement-views.js'
+import type { AssetId } from '../../shared/universe.js'
 import { dbPath } from '../db/client.js'
 import { JobBusyError } from '../jobs/registry.js'
 import { recomputeAlerts } from './alerts.js'
@@ -128,12 +123,13 @@ import { coverageFor, coverageSummaryAll, type CoverageSummaryRow } from './cove
 import { DecisionInputError, decisionBacktest, recordDecision, scoreDecisions } from './decisions.js'
 import { exposureView } from './exposure.js'
 import { FX_FIX, audPhp, budgetRate, fxQuoteFor, governanceFx } from './fx.js'
-import { GovernanceError, actionsFor, personaOf, personaResponse, submit, transition, type GovernanceFx } from './governance.js'
+import { GovernanceError, personaOf, personaResponse, submit, transition } from './governance.js'
 import { registerProcurementJobs, simulateGroup } from './jobs.js'
 import { budgetsFromStrip, landedCostResponse, quoteLandedCost } from './landedCost.js'
 import * as repo from './repo.js'
-import { OverrideTargetError, applyOverride, derivationDetail, overrideAllowed, recomputeDependents, requirementsResponse, revertOverride, writePlan } from './requirements.js'
+import { OverrideTargetError, applyOverride, overrideAllowed, recomputeDependents, requirementsResponse, revertOverride, writePlan } from './requirements.js'
 import { MAX_PATHS, MIN_PATHS } from './risk.js'
+import { approvalRow, bookView, derivationView, overviewView, policyView, requirementsView } from './views.js'
 
 registerProcurementJobs()
 
@@ -191,8 +187,6 @@ const stamp = (persona: Persona) => ({ persona, authenticated: false as const })
 /** The newest date among dated values (date parts); null when none. */
 const latestDate = (dates: readonly (string | null | undefined)[]): string | null => dates.reduce<string | null>((m, d) => (d && (!m || d.slice(0, 10) > m) ? d.slice(0, 10) : m), null)
 const provenance = (source: string, asOf: string | null, extra: Partial<Provenance> = {}): Provenance => ({ source, asOf, ...extra })
-/** Thousands-grouped integer without a locale dependency (titles are byte-stable). */
-const grp = (x: number): string => Math.round(x).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 
 const assetSchema = z.enum(PROC_ASSETS as [AssetId, ...AssetId[]])
 const monthOrDateSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])(-\d{2})?$/, 'YYYY-MM or YYYY-MM-DD')
@@ -200,83 +194,6 @@ const intQuery = (min: number, max: number) => z.coerce.number().int().min(min).
 const flagSchema = z.enum(['1', '0', 'true', 'false']).transform((v) => v === '1' || v === 'true')
 const asOfQuery = z.object({ asOf: isoDateSchema.optional() })
 const closeSchema = z.object({ closePrice: z.number().positive(), closeDate: isoDateSchema })
-
-// ---------------------------------------------------------------------------
-// Approval rows (E's ApprovalRow over the hub's Approval) and the policy view
-// ---------------------------------------------------------------------------
-
-/** The action whose refusal headlines `blockedReason` when the persona can do nothing: the decision, then the execution, then the rest in table order. */
-const HEADLINE_ORDER: readonly ProcAction[] = ['approve', 'execute', 'submit', 'escalate', 'reject', 'withdraw', 'supersede']
-
-const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-const CURRENCY_SIGN: Record<Currency, string> = { USD: '$', AUD: 'A$', PHP: '₱' }
-const SUBJECT_LABEL: Record<ApprovalSubject, string> = { contract: 'Contract', hedge: 'Hedge', budget: 'Budget', supplier_award: 'Supplier award', policy_exception: 'Policy exception' }
-/** 'Mar-2027' */
-const monthLabel = (month: string): string => `${MONTH_NAMES[Number(month.slice(5, 7)) - 1]}-${month.slice(0, 4)}`
-/** 'ZCH27' */
-const symbolOf = (root: string, month: string): string => `${root}${MONTH_CODES[Number(month.slice(5, 7)) - 1]}${month.slice(2, 4)}`
-/** 'futures' · 'call' · 'put' · 'swap' · 'forward' · 'ndf' · 'option' */
-const instrumentLabel = (instrument: Hedge['instrument']): string => instrument.replace(/^(fx|option)_/, '').replace(/_/g, ' ')
-
-/** The contract's price in one phrase: 'ZCH27 + $50/t' (basis), '$420/t fixed', '<index>-linked', 'to be fixed'. */
-function priceLine(c: Contract): string {
-  if (c.priceType === 'fixed' && c.fixedPrice != null) return `${CURRENCY_SIGN[c.currency]}${c.fixedPrice}/t fixed`
-  if (c.priceType === 'basis' && c.futuresRoot && c.futuresMonth) return `${symbolOf(c.futuresRoot, c.futuresMonth)} ${(c.basis ?? 0) < 0 ? '−' : '+'} $${Math.abs(c.basis ?? 0)}/t`
-  if (c.priceType === 'index') return `${c.indexRef ?? 'index'}-linked`
-  return 'to be fixed'
-}
-
-/** E's ApprovalRow.title from the stored subject ('Corn 60,000 t US CFR, ZCH27 + $50/t, Mar-2027'); a subject that is not in the book reads as its key. */
-function titleFor(a: Approval): string {
-  const short = PROC_COMMODITIES[a.commodity].short
-  if (a.subjectType === 'contract') {
-    const c = repo.getContract(a.subjectId)
-    if (c) return `${short} ${grp(c.quantityT)} t ${c.origin} ${c.incoterm}, ${priceLine(c)}, ${monthLabel(c.deliveryMonth)}`
-  } else if (a.subjectType === 'hedge') {
-    const h = repo.getHedge(a.subjectId)
-    if (h && isFxHedge(h)) return `USD/PHP ${instrumentLabel(h.instrument)}, ${h.side} ${h.notionalUsd != null ? `$${grp(h.notionalUsd)}` : `${h.lots} lots`} at ${h.price}, ${monthLabel(h.contractMonth)}`
-    if (h) return `${short} ${symbolOf(h.root, h.contractMonth)} ${instrumentLabel(h.instrument)}, ${h.side} ${h.lots} lots, ${monthLabel(h.contractMonth)}`
-  }
-  return `${SUBJECT_LABEL[a.subjectType]} ${a.subjectId} (${short})`
-}
-
-/** An approval as the client reads it: the hub's row, E's ApprovalRow fields and, per persona, the allowed actions, every refusal sentence and the one headline the row shows when nothing is allowed. */
-type ApprovalResponseRow = Approval & ApprovalRow & { blocked: Partial<Record<ProcAction, string>> }
-
-function approvalRow(a: Approval, persona: Persona, fx: GovernanceFx): ApprovalResponseRow {
-  const { allowed, blocked } = actionsFor(a, persona, fx)
-  const blockedReason = allowed.length ? null : (HEADLINE_ORDER.map((x) => blocked[x]).find((s) => s != null) ?? null)
-  return { ...a, line: a.commodity, asset: PROC_COMMODITIES[a.commodity].asset, title: titleFor(a), window: { from: a.windowStart, to: a.windowEnd }, allowedActions: allowed, blocked, blockedReason }
-}
-
-const LADDERS: readonly ApprovalLadder[] = ['physical', 'derivative']
-
-/** E's PolicyView with the domain provenance; `fxRate` widened to null for the one state E's type does not name (no USD/PHP rate stored at all). */
-type PolicyResponse = Omit<PolicyView, 'fxRate'> & { fxRate: number | null; provenance: Provenance }
-
-/** A policy version as the client reads it: the budget rate its USD equivalents use (fx.ts budgetRate, Modeled) and the DOA limits of both ladders per persona. */
-function policyView(v: ProcPolicyVersion): PolicyResponse {
-  const day = today()
-  const budget = budgetRate(day)
-  const fxRate = budget?.usdPhp ?? null
-  const limits: DoaLimitView[] = LADDERS.flatMap((ladder) =>
-    PERSONAS.map((persona) => {
-      const limitPhp = doaLimitPhp(v.policy.doa, ladder, persona)
-      return { ladder, persona, limitPhp, limitUsd: usdEquivalent(limitPhp, fxRate) }
-    }),
-  )
-  return {
-    version: v.version,
-    setAt: v.setAt,
-    setBy: v.setBy,
-    note: v.note,
-    fxRate,
-    fxSource: budget?.source ?? `no USD/PHP rate stored on or before ${day} — ${FX_FIX}`,
-    limits,
-    policy: v.policy,
-    provenance: provenance('proc_policy_versions · proc_fx_forwards', v.setAt.slice(0, 10), { modeled: true, note: v.policy.note }),
-  }
-}
 
 /** The day's next free book id: CT-20261110-001, HG-20261110-002 … */
 function nextBookId(prefix: 'CT' | 'HG', taken: ReadonlySet<string>): string {
@@ -369,11 +286,28 @@ router.put('/requirements/plan', wrap((req, res) => res.json(writePlan(requireme
 router.get(
   '/derivations/:id',
   wrap((req, res) => {
-    const d = derivationDetail(String(req.params.id))
+    const { asOf } = asOfQuery.parse(query(req))
+    const d = derivationView(String(req.params.id), asOf)
     if (!d) return res.status(404).json({ error: 'not_found', message: `derivation ${String(req.params.id)} not found` })
     res.json(d)
   }),
 )
+
+// ---------------------------------------------------------------------------
+// Page views (the BFF, views.ts): the persona from the header, the as-of validated here
+// ---------------------------------------------------------------------------
+
+router.get('/views/overview', wrap((req, res) => res.json(overviewView({ asOf: asOfQuery.parse(query(req)).asOf, persona: personaOf(req) }))))
+
+router.get(
+  '/views/requirements',
+  wrap((req, res) => {
+    const q = z.object({ asset: assetSchema, asOf: isoDateSchema.optional() }).parse(query(req))
+    res.json(requirementsView(q.asset, { asOf: q.asOf, persona: personaOf(req) }))
+  }),
+)
+
+router.get('/views/book', wrap((req, res) => res.json(bookView({ asOf: asOfQuery.parse(query(req)).asOf, persona: personaOf(req) }))))
 
 /** The override gate (header): the personas requirements.ts names; the others are refused as persona_not_allowed with the sentence the UI shows. */
 function overridePersona(req: Request): Persona {
@@ -515,7 +449,7 @@ router.post(
 // Policy
 // ---------------------------------------------------------------------------
 
-router.get('/policy', wrap((_req, res) => res.json(policyView(repo.currentPolicy()))))
+router.get('/policy', wrap((_req, res) => res.json(policyView(repo.currentPolicy(), today()))))
 
 router.get(
   '/policy/versions',
@@ -529,7 +463,7 @@ router.put(
   '/policy',
   wrap((req, res) => {
     const { policy, note } = policyPutSchema.parse(req.body)
-    res.json(policyView(repo.appendPolicy(policy, 'admin', note ?? null)))
+    res.json(policyView(repo.appendPolicy(policy, 'admin', note ?? null), today()))
   }),
 )
 

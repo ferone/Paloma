@@ -17,6 +17,7 @@ import { pickColumns } from './strip'
 import { AiAnalyst } from '../assistant/AiAnalyst'
 import { useAssistantContext } from '../assistant/context'
 import { overviewSummary } from '../assistant/summaries-pages'
+import { ProcurementSlot } from './ProcurementSlot'
 
 const SLEEVE_LABEL: Record<Sleeve, string> = {
   physical: 'Direct holdings',
@@ -77,6 +78,8 @@ export default function OverviewPage() {
             <MacroPanel regime={q.data.macro?.data.regime ?? null} drivers={q.data.macro?.data.drivers ?? null} generatedAt={q.data.macro?.generatedAt ?? null} />
             <MlPanel predictions={q.data.ml?.data.predictions?.filter((p) => inScope(p.asset)) ?? null} generatedAt={q.data.ml?.generatedAt ?? null} />
           </div>
+          {/* Procurement-owned slot: renders (and fetches) only while that module is on. */}
+          <ProcurementSlot />
           <AiAnalyst />
         </div>
       )}

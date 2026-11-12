@@ -143,9 +143,9 @@ break-even price and states that the LP was not run.
 ## 6. Cost at risk before and after
 
 The cost-at-risk engine of the daily mark (`docs/procurement/DATA_MODEL.md`) runs twice on the same seed and paths: on the book as
-it stands, and with the recommended tonnes added as covered in their months. It uses its own factor volatilities and the futures
-curve as the mean path; nothing is sized off the forecast fan's bands, which are conservative after the 2020–21 rally
-(`FORECASTING.md` §13).
+it stands, and with the recommended tonnes added as covered in their months. It uses its own factor volatilities and the landed
+reference curve as the mean path (each month's budget USD/t where one is known, else the landed cost off the futures strip);
+nothing is sized off the forecast fan's bands, which are conservative after the 2020–21 rally (`FORECASTING.md` §13).
 
 ## 7. Capping at budget with a call (Black-76)
 
@@ -200,7 +200,7 @@ foresight (the cheapest point of the strip, a bound no strategy can beat).
 - **Costs**: $5 commission and one tick of bid/ask per lot, plus a $3/t physical premium, at the month's FX (modeled).
 - **Statistics**, on the monthly saving against ratable weighted by tonnage: a 12-month moving-block bootstrap (1,000 draws, a
   fixed seed); a permutation test over every distinct circular shift of the model ladder's signals of at least twelve months
-  (only n − 23 exist: about 127 for corn, wheat and soybean meal), p = (1 + shifts at least as good) ÷ (1 + shifts), a shift that
+  (only n − 23 exist: 126 for corn, wheat and soybean meal), p = (1 + shifts at least as good) ÷ (1 + shifts), a shift that
   changes nothing counting against the signal; the share of rolling 12-month windows that beat ratable and the worst one; the
   saving outside each regime window (the 2012 US drought, COVID 2020, the Black Sea war 2022, ASF in the Philippines, the 2026 peso
   move, El Niño 2026–27) and whether it survives; and the uplift of each live signal (the saving with it removed).
@@ -217,8 +217,8 @@ DB_PATH=data/demo.db npm run proc:backtest -- kind=strategy  # the decision back
 ```
 
 The jobs (Data Center → Jobs) are `procurement.strategy` (daily-safe; Run now runs every line) and `procurement.backtest` with
-`kind` forecast, strategy or both; the strategy backtest and the forecast jobs exclude each other. The Data Center's Run now passes
-no parameters, so there `procurement.backtest` starts its default kind, the price-forecast backtest: run the decision backtest from
+`kind` forecast, strategy or both; the strategy backtest and the forecast jobs exclude each other. Since Stage 10 the Data Center's
+Run offers the kind beside Run now (Price forecasts, Decision backtest, or Both, forecasts first); the decision backtest also runs from
 the command line (above, or `npm run proc:strategy -- backtest=yes`, which runs it first and then the strategy) or with
 `POST /api/jobs/procurement.backtest/run` and the body `{"kind":"strategy"}`. A run dated in the future is refused. Run the decision
 backtest before the strategy, so confidence, validation and the expected saving have a backtest to read.
@@ -236,7 +236,7 @@ backtest before the strategy, so confidence, validation and the expected saving 
 ## 12. Deviations from the blueprint
 
 - No `purchase` approval subject exists: a recommendation becomes a draft contract or option first.
-- The permutation test enumerates every distinct shift instead of drawing 200 (only about 127 exist).
+- The permutation test enumerates every distinct shift instead of drawing 200 (only 126 exist on the futures lines).
 - The forecast component is switched off inside the decision backtest.
 - The feed LP is descoped; the liquidity and margin clips are not judged without a facility size.
 - The engine proposes no collar and no bare futures hedge.
@@ -255,8 +255,9 @@ backtest before the strategy, so confidence, validation and the expected saving 
 | Soybean meal | +48 [−153, +229] | 0.83 | +65 [−35, +172] | −196 [−781, +305] | +2,257 [+1,972, +2,603] |
 
 No timing rule beats buying ratably with significance: every interval spans zero and every permutation p is above 0.8, so the
-validation of every card reads "failed" — the honest result, not a fault. Perfect foresight shows what timing could be worth
-(₱1,500–2,300 per tonne) and that no rule here captures it. The time ladder sits within noise of ratable, with a smaller worst
+validation of every card of these four lines reads "failed" — the honest result, not a fault (malt, sugar and molasses have no
+decision backtest, so theirs read "untested"). Perfect foresight shows what timing could be worth (₱1,500–2,300 per tonne) and
+that no rule here captures it. The time ladder sits within noise of ratable, with a smaller worst
 12 months than budget lock for corn, milling wheat and soybean meal (not for feed wheat); budget lock's spread is the widest. The
 policy ladder's case is discipline and risk, not timing.
 
@@ -270,7 +271,8 @@ policy ladder's case is discipline and risk, not timing.
 - Sugar and molasses propose nothing: every component is gated and their regulated ladder targets no cover; ethanol has no
   requirement in the horizon.
 - Cost at risk with the recommended cover against the book as it stands (95 % CFaR over twelve months): corn ₱4.2 B → ₱3.6 B,
-  wheat ₱3.6 B → ₱2.2 B, soybean meal ₱5.0 B → ₱3.0 B; the chance that corn's cost exceeds budget moves from 44 % to 43 %.
+  milling wheat ₱3.6 B → ₱2.2 B, feed wheat ₱2.1 B → ₱1.8 B, soybean meal ₱5.0 B → ₱3.0 B; the chance that corn's cost exceeds
+  budget moves from 44 % to 43 %.
 
 ## 14. The AI window check (Stage 10)
 

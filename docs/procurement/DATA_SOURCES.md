@@ -12,7 +12,7 @@ Nothing on this page spends Databento quota.
 
 ## 1. How the data layer works
 
-**Two stores.**
+**The stores.**
 
 | Store | What it holds | Key |
 |---|---|---|

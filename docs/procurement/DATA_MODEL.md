@@ -140,8 +140,9 @@ Import route. Every step is a pesos-per-tonne increment and the steps sum to the
 1e-6 (`stepsSumCheck`, the invariant every surface relies on).
 
 1. `contract_price`: the price at its basis (FOB, CFR or CIF). For a futures line the FOB price is
-   `futures quote × tonne factor + FOB basis over the future` (corn: 455.25 ¢/bu × 0.393683 + 50
-   = 229.22 USD/t off ZCH27 at the 2026-11-06 settle, the basis modeled). A malt line prices off
+   `futures quote × tonne factor + FOB basis over the future` (corn: 441.5 ¢/bu × 0.393683 + 50
+   = 223.81 USD/t off ZCH27 at the 2026-11-06 settle of the demo snapshot, the US Gulf basis of
+   50 USD/t modeled in `ProcPolicy.defaultBasis`). A malt line prices off
    its own open or approved supplier contract. An AUD price crosses through pesos (`fx_cross`,
    `AUD/t × PHP per AUD ÷ PHP per USD`).
 2. `freight` (FOB only): `proxy route value × distance factor + parcel premium (+ bunker beta ×
@@ -258,7 +259,7 @@ only when both prices are finite and positive.
 | `MtmRow.*Php`, `netPhp`, `varianceSplit` | `shared/procurement-views.ts` (Book page) | Cost above budget positive (adverse); the hedge figures are the P&L above with the sign flipped, so `netPhp` is additive. |
 | PPV and its bridge legs | overview, committee report | Cost above budget positive (adverse). |
 | `DecisionOutcome.vs*` | decisions | `realised − benchmark`, adverse positive; null when the benchmark was never set. |
-| `cfar95Php` | risk | `P95 − expected cost`, always ≥ 0. |
+| `cfar95Php` | risk | `P95 − expected cost` (no floor is applied). |
 | `quarterlyMtmSwing95Php` | risk (earnings-at-risk) | 95th percentile of the absolute three-month MTM change, two-sided, ≥ 0. |
 
 How the legs are marked: futures and swaps at `(mark − price) × point value × lots × side`;
@@ -381,7 +382,7 @@ repeat the ladder's verdicts, never re-judge them, and every top-up target they 
 | `fx_doc_threshold` | watch | An FX leg at or above the BSP documentation threshold without its documents. |
 | `policy_event` | info | A policy event inside its alert window. |
 | `data_stale` | watch | The settles a root's ladders price off, or the FX tick, are older than the staleness limit; the fix names what refreshes that root. |
-| `value_trigger_buy`, `value_trigger_restrict` | — | Stage 9; never raised here. |
+| `value_trigger_buy`, `value_trigger_restrict` | watch | Raised by the strategy run, not by this pass (Stage 9, `server/procurement/strategy/service.ts`): a line's scored value at or below `valuePctBuy` (buy) or at or above `valuePctRestrict` (restrict), from the line's latest run only; the other open row of the two kinds for the line is resolved. Malt's cash proxy and an SRA-regulated line never raise one. |
 
 ### 5.8 The mark (`server/procurement/jobs.ts`, job `procurement.mark`)
 

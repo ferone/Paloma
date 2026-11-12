@@ -42,7 +42,7 @@ anywhere in the app yet (recorded in `docs/BLINDSPOTS.md`).
 
 ## 3. Planned in the blueprint, not installed and not run
 
-Listed (commented out) in `ml/procurement/requirements.txt` for the record. No code path imports them;
+Listed (commented out) in `ml/procurement/requirements.txt` for the record, all but highspy. No code path imports them;
 turning them on would be a new, tested piece of work, not a switch.
 
 | Package | Licence (as planned) | Why it is not run |
@@ -52,7 +52,7 @@ turning them on would be a new, tested piece of work, not a switch.
 | mapie | BSD-3-Clause | the adaptive conformal bands are implemented directly |
 | scoringrules | Apache-2.0 | CRPS and pinball are implemented directly, mirrored in TypeScript |
 | torch (CPU), chronos-forecasting and the amazon/chronos-2 weights | BSD-style (torch), Apache-2.0 (Chronos) | about 0.5 GB of weights; Chronos-2 was released on 2025-10-20, so its clean scoring window is too short to rank |
-| highspy | MIT | the feed least-cost LP belongs to the strategy stage |
+| highspy | MIT | the feed least-cost LP was descoped in Stage 9 (`STRATEGY.md` §5); not listed in `requirements.txt` |
 
 ## 4. Excluded at the design review
 

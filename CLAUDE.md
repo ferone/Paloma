@@ -23,6 +23,8 @@ npx vitest run -t "FIFO"                  # tests matching a name
 npm run e2e          # Playwright end-to-end (own API 3901 + Vite 5901, throwaway data/e2e.db seeded from free Yahoo closes)
 npm run proc:fixture # regenerate src/features/procurement/__fixtures__/smc-demo.json from the shared engines (deterministic; hand-written inputs live in scripts/procurement/gen-fixture.ts)
 npm run e2e:ui       # same, in the Playwright UI
+npm run e2e:visual   # headless captures of the 13 procurement routes (desktop + Pixel 7, dark; light and A4 print for two) on a COPY of data/demo.db (data/e2e-visual.db, API 3902 + Vite 5902, paid keys blank); PNGs to data/visual/
+npm run proc:test    # vitest over the procurement server, shared, client and chart tests
 npm run db:migrate   # apply pending SQLite migrations (the server also does this on boot)
 ```
 
@@ -50,6 +52,8 @@ npm run quant:recompute     # quant engine over contract_bars (~35 s)
 npm run ml:train            # whole-history walk-forward + nested family selection + 480-shift permutation gate (~7 min/asset, see ML below); ml:infer for daily scoring
 npm run ml:test             # pytest ml/ (CUDA equivalence tests skip without a GPU)
 DB_PATH=data/demo.db npm run portfolio:seed-demo   # demo ledger in a SEPARATE db; never seed the real one
+DB_PATH=data/demo.db npm run proc:seed-demo        # the procurement demo book (tag DEMO; refuses gold.db and an unset DB_PATH, no override); proc:clear-demo removes it (audit rows and AI window checks stay)
+npm run proc:venv                                  # one-off: ml/.venv-proc with the lite forecasting stack (statsmodels + xgboost); PROC_PYTHON overrides the interpreter
 npm run proc:data -- source=wasde backfill=yes     # FREE procurement public data (FRED/IMF, agtransport, BSP/ECB FX, NOAA, PSA, SRA, WASDE/PSD/NASS, GAIN); cadence-gated per source, force=yes to ignore it, DB_PATH picks the database
 DB_PATH=data/demo.db npm run proc:backtest -- line=corn   # procurement price backtest (lite, ~2 min/line); proc:forecast stores the monthly live vintage (append-only), proc:score scores the vintages due; npm run proc:pytest for the Python tests (~4 min)
 DB_PATH=data/demo.db npm run proc:backtest -- kind=strategy   # the strategy's decision backtest (~8 s/line), THEN npm run proc:strategy (up to twelve recommendations per line; a month without a requirement is skipped with its reason); proc:strategy -- backtest=yes runs both in that order
@@ -87,7 +91,9 @@ server/
   routes/index.ts   the ONLY place routers are mounted (legacy Yahoo proxies + one router per domain)
   lib/env.ts     typed config; integrationStatus()
   db/            client.ts (better-sqlite3, WAL), migrate.ts, migrations/NNN_*.sql, repo.ts (settings, artifacts, prices_daily, job_runs)
-  <domain>/      portfolio · quant · marketdata · macro · ai · ml — each exports `router` from router.ts
+  <domain>/      portfolio · quant · marketdata · macro · ai · ml · procurement — each exports `router` from router.ts
+                 procurement = book, governance, coverage, landed cost, risk, views (BFF), report, data/ (public sources),
+                 forecast/ (Python hand-off), strategy/ (engine, decision backtest), ai/ (window check), ai-blocks.ts
                  ai = reports + assistant (chat, SSE) + analyst (page readings: GET/POST /api/ai/analyst/read, table ai_analyses, one shared monthly cap)
   services/      yahoo-finance.service.ts (live quotes/history)
   data/          static curated datasets (gold-only modeled WGC splits, universe-derived liquidity instruments, market events), NOT the marketdata domain
@@ -95,7 +101,8 @@ src/
   app/           router.tsx (composes feature routes), nav.ts (IA), AppShell, TopBar, theme.tsx, page.tsx (lazy wrapper)
   design/        tokens.ts (PALETTE of CSS vars, TIER, signColor, cssVar()), format.ts (all number/date formatting)
   ui/            primitives: Panel, Stat, Chip, DataTable, PageHeader, Segmented, RouteTabs, Explainer/HelpTip, EmptyState/NotConfiguredState, Field/Input/Select, Skeleton/ErrorNote
-  features/<domain>/  routes.tsx + pages/components/hooks for: overview, portfolio, markets, quant, macro, intelligence, data, investor, settings
+  features/<domain>/  routes.tsx + pages/components/hooks for: overview, portfolio, markets, quant, macro, intelligence, data, investor, settings, procurement
+                      (procurement docs: docs/procurement/README, CONCEPTS, MODULES, DEMO, DATA_MODEL, GOVERNANCE, DATA_SOURCES, FORECASTING, STRATEGY, LICENSES)
   hooks/         useQuote, useAutoRefresh (shared by TopBar/Overview; session-aware per asset: Globex hours or 24x7)
 ```
 

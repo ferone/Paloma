@@ -290,8 +290,8 @@ as specified for this first backtest. Read today's outer bands as conservative; 
 variant (a γ suited to monthly origins, or an aggregation over γ) is a follow-up to be judged on origins
 after the change.
 
-**The first live vintages (origin 2026-10-31).** `proc:forecast` stored 108 vintages per line (nine
-methods × 12 horizons) in 34 s for the three lines; a second run answered "already forecast for
+**The first live vintages (origin 2026-10-31).** `proc:forecast` stored one vintage per line, 108 rows
+each (nine methods × 12 horizons), in 34 s for the three lines; a second run answered "already forecast for
 2026-10-31" for each and stored nothing; sugar answered "needs 96 months of contract history; 95
 available — no live forecast". `proc:score` stored 197 months of actuals per line and found no vintage
 due: the first one is scored once November 2026 has ended and its closes are stored. The fan, the
@@ -307,7 +307,8 @@ every horizon, the reliability RMSE and the median path.
 - The USD/t fan carries no budget line: the stored budgets are landed costs, never back-solved to a
   contract price. The budget line is on the landed PHP/t fan.
 - The skill grids cover every line with a run (the heatmap's rows are the assets), not one asset.
-- The feed least-cost LP (`feed_lp.py`) belongs to the strategy stage.
+- The feed least-cost LP (`feed_lp.py` in the blueprint) was not built: Stage 9 descoped it
+  (`STRATEGY.md` §5), so no such file exists.
 - The Outlook view's `runId` is the backtest whose scorecard the page can show: null for a line with no
   run, a history the pipeline refuses (fewer than 96 months, a gap) or malt. The forecast API's
   `backtestRunId` names the latest succeeded backtest whatever it holds, so for sugar today the view

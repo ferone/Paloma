@@ -198,7 +198,7 @@ US$14.2 M, ≈ ₱903.8 M at the 63.65 budget rate (the 12M forward-strip averag
 tick governance sizes with, `fx.ts governanceFx`, over HTTP and in the seed alike) — above the
 head's ₱320 M and below the CFO's ₱1.6 B, so its required tier is the CFO. Its id is `1` on a freshly
 seeded database only: the database assigns the ids and they continue after `proc:clear-demo` +
-`proc:seed-demo` (DEMO-APR-0001 is then `7`), so resolve it by its subject — `GET
+`proc:seed-demo` (DEMO-APR-0001 is then `7` when the seed's six approvals were the only ones), so resolve it by its subject — `GET
 /api/procurement/approvals?commodity=corn`, the row whose `subjectId` is `DEMO-CT-0011` — or from
 the label → id map the seed prints; the steps below write `1` for the fresh database. Start the
 server with `MODULES=procurement DB_PATH=data/demo.db npm run dev:server`; the API listens on
@@ -242,4 +242,8 @@ server with `MODULES=procurement DB_PATH=data/demo.db npm run dev:server`; the A
 
 To repeat the flow on a fresh subject: the desk `POST /api/procurement/contracts` a draft, then
 `POST /api/procurement/approvals { "subjectType": "contract", "subjectId": "<id>" }`, which
-creates and submits in one step, sizes the notional off the stored settles and routes it.
+creates and submits in one step, sizes the notional off the stored settles and routes it. Since
+Stage 9 the desk can also send a strategy card to committee, the Strategy page's Send to committee
+(`POST /api/procurement/approvals/from-recommendation`): one transaction drafts the contract or
+call, submits it and records the decision (`STRATEGY.md` §8). The walk-through on the pages, with
+the figures of the demo database, is `DEMO.md`.

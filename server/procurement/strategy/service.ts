@@ -127,7 +127,7 @@ export const STRATEGY_DESCRIPTION = 'Daily strategy run: twelve recommendations 
 /** What fills a line without a run (decision 16's sentence). */
 export const STRATEGY_RUN_FIX = 'run procurement.strategy (Data Center → Jobs) or npm run proc:strategy'
 /** What fills a line without a strategy backtest (decision 18). */
-export const STRATEGY_BACKTEST_FIX = 'run procurement.backtest with kind strategy (Data Center → Jobs) or npm run proc:strategy -- backtest=yes'
+export const STRATEGY_BACKTEST_FIX = 'run npm run proc:backtest -- kind=strategy or npm run proc:strategy -- backtest=yes (the Data Center’s Run now starts the price-forecast backtest, procurement.backtest’s default kind)'
 /** The validation chip of a line whose strategy backtest has not run yet (decision 2). */
 export const NO_STRATEGY_BACKTEST = 'No strategy backtest yet'
 /** Sugar's explicit state (5a). */

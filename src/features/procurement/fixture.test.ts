@@ -643,8 +643,11 @@ describe('smc-demo fixture', () => {
     expect(layer.evidence).toHaveLength(5)
     expect(layer.evidence.some((e) => e.stance === 'contradicts')).toBe(true)
     expect(layer.counterArgument.length).toBeGreaterThan(40)
-    expect(layer.notionalPhp).toBe(Math.round(layer.notionalUsd * layer.fxRate))
-    expect(layer.requiredTier).toBe(requiredTier(layer.notionalPhp, 'physical', false))
+    // the layer month is priced (an unpriced month serves null, never 0)
+    expect(layer.notionalUsd).not.toBeNull()
+    expect(layer.fxRate).not.toBeNull()
+    expect(layer.notionalPhp).toBe(Math.round(layer.notionalUsd! * layer.fxRate!))
+    expect(layer.requiredTier).toBe(requiredTier(layer.notionalPhp!, 'physical', false))
     // the wait month has no forecast tilt (h10 fails), so the strategy backtest validates it (decision 2)
     expect(wait).toMatchObject({ action: 'wait', sizeT: 0, instrument: 'none', allowedActions: [], validation: 'passed' })
     // decision 10: max → p10cap → min top-up → authority → liquidity → margin → value_restrict → release_blackout; liquidity and

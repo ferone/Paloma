@@ -524,7 +524,7 @@ describe('strategy helpers (PURE)', () => {
     const yet = h.backtestState({ ...v, backtest: null }, 'corn')
     expect(yet).toMatchObject({ kind: 'none', title: 'No decision backtest of Yellow corn yet' })
     // the engine's words (service.ts STRATEGY_BACKTEST_FIX), the command as code
-    expect(yet.kind === 'none' && yet.text).toBe('No strategy backtest is stored for Yellow corn: run procurement.backtest with kind strategy (Data Center → Jobs) or `npm run proc:strategy -- backtest=yes`.')
+    expect(yet.kind === 'none' && yet.text).toBe('No strategy backtest is stored for Yellow corn: run `npm run proc:backtest -- kind=strategy` or `npm run proc:strategy -- backtest=yes` (the Data Center’s Run now starts the price-forecast backtest, procurement.backtest’s default kind).')
     expect(h.backtestState({ line: 'sugar', backtest: null }, 'molasses')).toEqual({ kind: 'none', title: 'Molasses (Ginebra): no decision backtest', text: 'No decision backtest: cash-only / regulated line (molasses: SRA-regulated, no free price series)' })
     expect(h.backtestState({ line: 'milling_wheat', backtest: { ...BACKTEST_FAILED, line: 'milling_wheat' } }, 'feed_wheat')).toMatchObject({ kind: 'none', title: 'Feed wheat: not in this view' })
     expect(h.permutationText(corn.backtest)).toBe('p 0.08 over 78 circular shifts')

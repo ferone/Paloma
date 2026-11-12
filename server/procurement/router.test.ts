@@ -13,6 +13,7 @@ import { DEFAULT_HORIZON_BAND, DEFAULT_POLICY, PERSONAS, PROC_COMMODITY_IDS, mon
 import type { ApprovalRow, OutlookView, PolicyView, StrategyView } from '../../shared/procurement-views.js'
 import { tariffFor } from '../../shared/procurement/landedCost.js'
 import type { JobContext } from '../jobs/registry.js'
+import { bookTag } from './alerts.js'
 import { createRun, storeResult } from './forecast/repo.js'
 import { budgetRate } from './fx.js'
 import { resolveLandedInput } from './landedCost.js'
@@ -1081,5 +1082,22 @@ describe('strategy (Stage 9): the /strategy mount, GET /views/strategy and POST 
     expect(latestRecommendations('corn')).toBeNull()
     expect(getContract(sent.body.subjectId)).toBeNull()
     expect(bookCounts()).toEqual({ contracts: 0, approvals: 0, decisions: 0 })
+  })
+
+  it('refuses a card whose run sized a book of another tag (409 stale_recommendation) and writes nothing', async () => {
+    seedStrategyBook('DEMO')
+    await runStrategy(NOOP, { asOf: S_AS_OF, today: S_AS_OF, line: 'corn', paths: 200 })
+    const rec = card('2027-02')
+    expect(rec.tag).toBe('DEMO')
+    // The client enters its first real contract: the book is live now, and the DEMO run sized another book.
+    upsertContract({ ...listContracts()[0], id: 'CT-LIVE-0001', tag: 'live' })
+    expect(bookTag()).toBe('live')
+    const before = bookCounts()
+    const sent = await call<ErrorBody>('POST', `${P}/approvals/from-recommendation`, { recommendationId: rec.id }, { persona: 'desk' })
+    expect(sent.status).toBe(409)
+    expect(sent.body).toMatchObject({ error: 'stale_recommendation', recommendationId: rec.id, runId: rec.runId, runTag: 'DEMO', bookTag: 'live' })
+    expect(sent.body.message).toMatch(/^the book changed since strategy run #\d+ \(its recommendations are DEMO, the book is now live\): /)
+    expect(bookCounts()).toEqual(before)
+    expect(getRecommendation(rec.id)).toMatchObject({ approvalId: null, decisionId: null })
   })
 })

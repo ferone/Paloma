@@ -487,10 +487,11 @@ export interface RecommendationView {
   coverage: { current: number; target: number; min: number; max: number; p10Cap: number }
   expectedSavingVsRatablePhp: { value: number | null; ciLow: number | null; ciHigh: number | null }
   worstCasePhp: number | null
-  notionalUsd: number
-  notionalPhp: number
-  /** USD/PHP the peso notional was converted at (the budget rate unless the contract locks FX). */
-  fxRate: number
+  /** Null when the run could not price the month (no reference price or no FX): never a 0 that reads as free. */
+  notionalUsd: number | null
+  notionalPhp: number | null
+  /** USD/PHP the peso notional was converted at (the budget rate unless the contract locks FX); null without one. */
+  fxRate: number | null
   ladder: ApprovalLadder
   requiredTier: Persona
   approvalId: number | null

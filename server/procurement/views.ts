@@ -2377,9 +2377,20 @@ export function approvalFromRecommendation(body: { recommendationId: number; not
         latestAsOf: latest?.asOf ?? null,
       })
     }
+    // The run was computed over a book of one tag; every row the seam writes takes the book's tag NOW. A book
+    // that changed tag since (the demo book cleared and a live one entered, or the reverse) makes the run stale:
+    // its recommendations sized another book, and a mixed-tag chain would survive or break a demo clear.
+    const tag = bookTag()
+    if (rec.tag !== tag) {
+      throw new RecommendationSeamError(409, 'stale_recommendation', `the book changed since strategy run #${rec.runId} (its recommendations are ${rec.tag}, the book is now ${tag}): ${STRATEGY_RUN_FIX} for a current recommendation`, {
+        recommendationId: rec.id,
+        runId: rec.runId,
+        runTag: rec.tag,
+        bookTag: tag,
+      })
+    }
     const d = seamDraft(rec, asOf, { policy: repo.currentPolicy(), fx })
     if (!d.ok) throw d.error
-    const tag = bookTag()
     const subject = writeSeamDraft(d.draft, persona, tag, rec)
     const summary = (latest.summary ?? null) as Partial<StrategyRunSummary> | null
     const forecastRunId = summary?.forecast?.backtestRunId ?? null
@@ -2424,8 +2435,8 @@ type SizingEntry = StrategyRunSummary['sizing'][number]
 /** A stored run's summary as the views read it (a field a run did not store reads undefined). */
 const summaryOf = (run: StrategyRun | null | undefined): Partial<StrategyRunSummary> | null => (run?.summary ?? null) as Partial<StrategyRunSummary> | null
 
-/** A figure the run could not price, in a field the frozen card types as number (section header): null in the JSON, never 0. */
-const unpricedOr = (x: number | null | undefined): number => (x ?? null) as unknown as number
+/** A figure the run could not price: null, never 0. */
+const unpricedOr = (x: number | null | undefined): number | null => x ?? null
 
 /** The card's window (section header): the tranches' span, else the review window to the end of the as-of month. */
 function cardWindow(rec: StoredRecommendation): { from: string; to: string } {

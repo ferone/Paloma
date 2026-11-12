@@ -1,6 +1,6 @@
-// HTTP surface of the procurement strategy engine (Stage 9, S9-2 part 2), to be mounted at
-// /api/procurement/strategy by ../router.ts AFTER its ensureProcurement middleware (the mount is U7's),
-// so behind requireModule('procurement'). Reads of the stored runs (strategy/repo.ts) and of the
+// HTTP surface of the procurement strategy engine (Stage 9, S9-2 part 2), mounted at
+// /api/procurement/strategy by ../router.ts AFTER its ensureProcurement middleware (beside the forecast
+// router), so behind requireModule('procurement'). Reads of the stored runs (strategy/repo.ts) and of the
 // signal readers — none spawns Python, none simulates — plus POST /run, which starts a job.
 // Decisions a reader must know:
 // - createStrategyRouter(wrap) takes the module's error wrapper as a PARAMETER (importing it from

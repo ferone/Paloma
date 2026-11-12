@@ -296,7 +296,7 @@ export const NO_DECISION_BACKTEST: Partial<Record<ProcCommodityId, string>> = {
 export const NO_STRATEGY_BACKTEST = 'No strategy backtest yet'
 
 /** The job and the command that store the decision backtests — the engine's words (service.ts STRATEGY_BACKTEST_FIX), the command as code. */
-export const backtestCommand = (): string => 'run procurement.backtest with kind strategy (Data Center → Jobs) or `npm run proc:strategy -- backtest=yes`'
+export const backtestCommand = (): string => 'run `npm run proc:backtest -- kind=strategy` or `npm run proc:strategy -- backtest=yes` (the Data Center’s Run now starts the price-forecast backtest, procurement.backtest’s default kind)'
 
 /** A strategy backtest validates when its ladder_model saving vs ratable has a 95 % CI lower bound above 0 AND a permutation p below this (decision 2; recommend.ts BACKTEST_P_MAX). */
 export const BACKTEST_P_MAX = 0.1

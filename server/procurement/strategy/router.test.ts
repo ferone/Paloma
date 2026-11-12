@@ -91,7 +91,7 @@ describe('empty states', () => {
     const cfar = await call<StrategyCfarResponse>('GET', `${P}/corn/cfar`)
     expect(cfar.body).toMatchObject({ line: 'corn', cfar: null, state: null, message: line.body.message })
     const bt = await call<StrategyBacktestResponse>('GET', `${P}/corn/backtest`)
-    expect(bt.body).toMatchObject({ run: null, results: [], validation: { status: 'untested', text: NO_STRATEGY_BACKTEST }, message: 'No strategy backtest yet for Yellow corn: run procurement.backtest with kind strategy (Data Center → Jobs) or npm run proc:strategy -- backtest=yes' })
+    expect(bt.body).toMatchObject({ run: null, results: [], validation: { status: 'untested', text: NO_STRATEGY_BACKTEST }, message: 'No strategy backtest yet for Yellow corn: run npm run proc:backtest -- kind=strategy or npm run proc:strategy -- backtest=yes (the Data Center’s Run now starts the price-forecast backtest, procurement.backtest’s default kind)' })
     expect((await call<StrategyBacktestResponse>('GET', `${P}/malt/backtest`)).body.message).toBe('No decision backtest: cash-only / regulated line (malt: no listed future, priced by supplier contract)')
     expect((await call<StrategyBacktestResponse>('GET', `${P}/sugar/backtest`)).body.message).toBe(SUGAR_NO_BACKTEST)
   })

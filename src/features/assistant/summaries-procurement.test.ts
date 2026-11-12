@@ -1203,7 +1203,7 @@ describe('strategy summary (pure)', () => {
     expect(none).toContain('as of 2026-11-06; no strategy run yet (run procurement.strategy (Data Center → Jobs) or npm run proc:strategy); policy v1')
     expect(none).toContain('Recommendations: none. No strategy run yet: run procurement.strategy (Data Center → Jobs) or npm run proc:strategy.')
     expect(none).toContain('Window score: not scored for Yellow corn yet (the strategy job writes it: npm run proc:strategy).')
-    expect(none).toContain('No decision backtest of Yellow corn yet: No strategy backtest is stored for Yellow corn: run procurement.backtest with kind strategy (Data Center → Jobs) or npm run proc:strategy -- backtest=yes.')
+    expect(none).toContain('No decision backtest of Yellow corn yet: No strategy backtest is stored for Yellow corn: run npm run proc:backtest -- kind=strategy or npm run proc:strategy -- backtest=yes (the Data Center’s Run now starts the price-forecast backtest, procurement.backtest’s default kind).')
     expect(none).toContain('Cost at risk: none. No strategy run yet: run procurement.strategy (Data Center → Jobs) or npm run proc:strategy.')
     expect(none).not.toContain('`')
     const notJudged = strategySummary({ ...strategy, substitution: { ...strategy.substitution!, current: { ratio: null, verdict: 'indifferent', asOf: null } }, landed: { ...strategy.landed!, budgetPhpT: null } }, 'landed-cost').summary

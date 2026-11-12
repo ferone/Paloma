@@ -7,8 +7,15 @@ import { getDb } from './db/client.js'
 import { mountRoutes } from './routes/index.js'
 import { startScheduler } from './jobs/scheduler.js'
 import { rateLimiter } from './middleware/rate-limiter.js'
+import { basicAuth } from './lib/basic-auth.js'
 
 const app = express()
+
+// Demo publishing (docs/DEMO.md): Basic auth in front of everything when DEMO_BASIC_AUTH is set.
+const demoAuth = basicAuth()
+if (demoAuth) app.use(demoAuth)
+// A tunnel connector on loopback adds X-Forwarded-For; trust it (and only it) for req.ip.
+app.set('trust proxy', 'loopback')
 
 // Local-only app: the browser talks to the API through the Vite proxy (same
 // origin), so CORS only needs to admit localhost pages (e.g. a preview build).
@@ -23,7 +30,9 @@ mountRoutes(app)
 // app is one local address. Unknown non-API paths fall back to index.html (SPA routes).
 const dist = resolve('dist')
 if (process.env.SERVE_CLIENT === '1' && existsSync(resolve(dist, 'index.html'))) {
-  app.use(express.static(dist, { index: 'index.html', maxAge: '1h' }))
+  // Behind auth, mark files private so a CDN in front never serves them to a visitor without the password.
+  const setHeaders = demoAuth ? (res: express.Response) => res.setHeader('Cache-Control', 'private, max-age=3600') : undefined
+  app.use(express.static(dist, { index: 'index.html', maxAge: '1h', setHeaders }))
   // Page routes only: API calls and missing asset files (e.g. an old build's chunk) get a real 404.
   app.get(/^(?!\/api\/|\/assets\/)[^.]*$/, (_req, res) => res.sendFile(resolve(dist, 'index.html')))
 }

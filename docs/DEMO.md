@@ -14,8 +14,10 @@ guest → https://com.ikutu.app → Cloudflare tunnel → demo gate 127.0.0.1:32
   outside the repo. To change the password, edit the file, then run
   `Stop-ScheduledTask PalomaDemoGate; Start-ScheduledTask PalomaDemoGate`.
 - **Tunnel:** the `commodity-desktop` tunnel (remotely managed; its connector is the
-  CommodityFutures `CommodityTunnel` task). In the dashboard (Zero Trust → Networks → Tunnels →
-  commodity-desktop → Public hostnames) add `com.ikutu.app` → `HTTP` → `127.0.0.1:3200`.
+  CommodityFutures `CommodityTunnel` task), whose ingress has `com.ikutu.app` → `http://127.0.0.1:3200`
+  between `mr.ikutu.app` and the 404 catch-all (set through the API on 2026-11-12, configuration
+  version 2), plus a proxied DNS CNAME `com` → `<tunnel id>.cfargotunnel.com`. No Access application
+  covers `com.ikutu.app` (Access covers `mr` and `romm` only), so the gate's password is the only login.
 - **Local use is unchanged:** `localhost:5173` never asks for a password.
 
 ## What the guest can and cannot do
@@ -29,8 +31,9 @@ guest → https://com.ikutu.app → Cloudflare tunnel → demo gate 127.0.0.1:32
 - When the dev server restarts (tsx watch), the guest briefly sees "restarting or offline".
 
 ## Ending the demo
-`pwsh -File scripts/demo/register-gate-task.ps1 -Remove`, then delete the `com.ikutu.app` public
-hostname in the dashboard. Without the gate, the hostname only returns a 502 error.
+`pwsh -File scripts/demo/register-gate-task.ps1 -Remove`, then remove the `com.ikutu.app` ingress
+rule from the `commodity-desktop` tunnel and delete the `com` DNS record (dashboard or API).
+Without the gate, the hostname only returns a 502 error.
 
 `DEMO_BASIC_AUTH` also works on the API server itself (`server/index.ts`), for publishing an
 `npm start` build instead of the dev app.

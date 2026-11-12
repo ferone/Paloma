@@ -11,6 +11,7 @@ import { readArtifact } from '../db/repo.js'
 import { readInstrumentDetail } from '../quant/store.js'
 import { buildDashboard, cotResponse } from '../macro/service.js'
 import { COT_FAMILIES } from '../macro/cot.js'
+import { ordinal } from '../macro/scorecard.js'
 
 // Live context injected into prompts. Each block states its data date, and an
 // absent block is stated explicitly so the model never fills the gap itself.
@@ -64,7 +65,7 @@ export function cotBlock(asset: AssetId): ContextBlock {
   const fam = COT_FAMILIES[c.report]
   const lines = [
     `${fam.label.toUpperCase()} — ${c.marketName}, positions as of ${l.reportDate} (published ${l.publishedAt?.slice(0, 10) ?? 'n/a'}). Open interest ${f(l.openInterest, 0)} (${sgn(l.changeOpenInterest, 0)} w/w).`,
-    `${c.speculator.label} (speculators) net ${pctS(l.specNetPctOi)} of OI, ${l.specPercentile3y != null ? Math.round(l.specPercentile3y * 100) : 'n/a'}th percentile of 3 years, z ${f(l.specZ3y, 2)}.`,
+    `${c.speculator.label} (speculators) net ${pctS(l.specNetPctOi)} of OI, ${l.specPercentile3y != null ? `${ordinal(Math.round(l.specPercentile3y * 100))} percentile` : 'percentile n/a'} of 3 years, z ${f(l.specZ3y, 2)}.`,
     ...l.categories.map((k) => `- ${k.name}: long ${f(k.long, 0)}, short ${f(k.short, 0)}, net ${f(k.net, 0)} (Δw ${sgn(k.changeNet, 0)})`),
     `Source: ${fam.url}`,
   ]

@@ -22,6 +22,24 @@ export const DATASET_LABEL: Record<string, { label: string; detail: string }> = 
   ml_runs: { label: 'ML runs', detail: 'Training and validation runs' },
   proc_documents: { label: 'Procurement documents', detail: 'GAIN reports and SRA bulletins, extracted text' },
   proc_release_calendar: { label: 'Release calendar', detail: 'Scheduled publications (WASDE, Crop Production, COT, ENSO, Pink Sheet, FAO index); tentative dates are flagged' },
+  // The procurement jobs' stores (Stage 10); the writing job of each is named in server/marketdata/freshness.ts.
+  proc_forecast_live: {
+    label: 'Live forecast vintages',
+    detail: 'Monthly live price forecasts per line, method, origin and horizon: point, quantile bands, model version, input hash. Append-only: the first vintage of a key stays',
+  },
+  proc_forecast_scores: {
+    label: 'Forecast backtest scores',
+    detail: 'Rolling-origin backtest scores per line, method, horizon and metric: error, rRMSE and DM/HLN p against the futures benchmark, interval coverage, CRPS',
+  },
+  proc_recommendations: {
+    label: 'Strategy recommendations',
+    detail: 'Up to twelve monthly cards per line and strategy run (a month without a requirement is skipped): action, tonnes, instrument, confidence, validation, policy clips. Modeled; insert-only',
+  },
+  proc_strategy_backtests: {
+    label: 'Decision backtests',
+    detail: 'The five strategies per line against ratable buying: saving PHP/t with its interval, permutation p, worst 12 months; modeled legs named',
+  },
+  proc_marks: { label: 'Daily marks', detail: 'One row per line and day from procurement.mark: prices, coverage ladder, exposure and MTM, its cost-at-risk slice' },
 }
 
 export function datasetLabel(name: string): string {

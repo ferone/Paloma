@@ -166,10 +166,31 @@ function domainOf(table: string): string {
  * Generic tables whose writer is one job of their domain, named by that job rather than by the
  * domain's latest one: the GAIN reports and SRA bulletins are fetched by the data refresh, and the
  * release calendar belongs to the data layer — the daily mark, which runs after it, writes neither.
+ * The procurement tables of Stage 10 name the job that writes each of them (read from the writers):
+ * - proc_forecast_live: procurement.forecast. Live vintages come from forecast RESULTs only
+ *   (forecast/repo.ts storeResult → insertLive); procurement.score writes the actuals and the live
+ *   scores (other tables) and procurement.backtest the backtest rows.
+ * - proc_forecast_scores: procurement.backtest. Only a backtest RESULT carries score rows (run.py's
+ *   forecast and score RESULTs hold none).
+ * - proc_recommendations: procurement.strategy (strategy/service.ts runStrategy).
+ * - proc_strategy_backtests: procurement.backtest, its kinds strategy and both (strategy/backtest/engine.ts).
+ * - proc_marks: procurement.mark (jobs.ts runMark).
+ * - proc_window_checks: no job writes it — the AI window check is generated on demand from a strategy
+ *   card — so an empty pattern list: if the table is ever listed, "Last refresh" reads never, and the
+ *   procurement.% fallback can never name a job for it. It is not in the export lists today.
+ * As for the data refresh, lastJob names a job that ran, not what it chose to write: a
+ * procurement.backtest of kind forecast is named for the decision backtests too (one job name, its
+ * kind lives in its params), and the CLI commands write no job_runs row at all.
  */
 const GENERIC_TABLE_JOBS = new Map<string, string[]>([
   ['proc_documents', [PROCUREMENT_DATA_JOBS]],
   ['proc_release_calendar', [PROCUREMENT_DATA_JOBS]],
+  ['proc_forecast_live', ['procurement.forecast']],
+  ['proc_forecast_scores', ['procurement.backtest']],
+  ['proc_recommendations', ['procurement.strategy']],
+  ['proc_strategy_backtests', ['procurement.backtest']],
+  ['proc_marks', ['procurement.mark']],
+  ['proc_window_checks', []],
 ])
 
 const genericJobs = (table: string): string[] => GENERIC_TABLE_JOBS.get(table) ?? [`${domainOf(table)}.%`]

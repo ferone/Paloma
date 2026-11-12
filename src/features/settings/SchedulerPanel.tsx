@@ -51,8 +51,9 @@ function SchedulerForm({ s }: { s: ScheduleStatus }) {
     <form onSubmit={submit}>
       {/* DEFAULT_SCHEDULE.jobs (server/jobs/scheduler.ts), in its order: a job added there is named here. A saved schedule keeps its own list (Data Center → Jobs). */}
       <p className="mb-4 text-sm leading-relaxed text-muted">
-        By default, after the CME close it refreshes prices, Databento (within the spend guard), macro and COT, procurement data (when the module is
-        on), the Quant Lab, ML scores and the NAV, in that order.
+        By default, after the CME close it refreshes prices, Databento (within the spend guard), macro and COT, procurement data, the Quant Lab and ML
+        scores, then scores the procurement forecasts, runs the month's live forecast, the daily mark and the strategy (the procurement jobs only when
+        the module is on), and finally the NAV, in that order.
       </p>
       <div className="flex flex-wrap items-end gap-4">
         <label className="flex cursor-pointer items-center gap-2 pb-2 text-sm">

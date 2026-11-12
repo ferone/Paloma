@@ -242,10 +242,18 @@ describe('export: the procurement data tables', () => {
     seedProcurementData()
   })
 
-  it('whitelists the three data tables; a table is exported because it is listed, never because of its prefix', () => {
+  it('whitelists the three data tables and the five stores of the procurement jobs; a table is exported because it is listed, never because of its prefix', () => {
     for (const t of ['proc_releases', 'proc_documents', 'proc_release_calendar']) expect(isExportDataset(t), t).toBe(true)
-    // These tables exist and are not listed.
-    for (const t of ['proc_marks', 'proc_price_snapshots', 'secrets']) {
+    // Stage 10 lists the jobs' stores (proc_marks among them): exported verbatim, filtered on the date column they have.
+    for (const t of ['proc_forecast_live', 'proc_forecast_scores', 'proc_recommendations', 'proc_strategy_backtests', 'proc_marks']) expect(isExportDataset(t), t).toBe(true)
+    const range = { from: '2026-11-01', to: '2026-11-30' }
+    expect(buildExportQuery('proc_marks', range)).toEqual({ dataset: 'proc_marks', sql: 'SELECT * FROM "proc_marks" WHERE "as_of" >= ? AND "as_of" <= ? ORDER BY "as_of"', params: ['2026-11-01', '2026-11-30~'] })
+    expect(buildExportQuery('proc_recommendations', range).sql).toBe('SELECT * FROM "proc_recommendations" WHERE "as_of" >= ? AND "as_of" <= ? ORDER BY "as_of"')
+    expect(buildExportQuery('proc_forecast_live', range).sql).toBe('SELECT * FROM "proc_forecast_live" WHERE "created_at" >= ? AND "created_at" <= ? ORDER BY "created_at"')
+    // No date column: the whole table, whatever the range.
+    for (const t of ['proc_forecast_scores', 'proc_strategy_backtests']) expect(buildExportQuery(t, range), t).toEqual({ dataset: t, sql: `SELECT * FROM "${t}"`, params: [] })
+    // These tables exist and are not listed (proc_marks was one of them before Stage 10).
+    for (const t of ['proc_marks_group', 'proc_window_checks', 'proc_price_snapshots', 'secrets']) {
       expect(tableColumns(t).length, t).toBeGreaterThan(0)
       expect(() => buildExportQuery(t, {}), t).toThrow(ExportNotFoundError)
     }
@@ -358,7 +366,7 @@ describe('export over HTTP: the URL the Download page builds', () => {
     expect(await res.text()).toBe(RELEASES_HEADER + CORN_675_LINE)
   })
 
-  it('serves the two generic tables and still refuses a table outside the whitelist', async () => {
+  it('serves the generic procurement tables and still refuses a table outside the whitelist', async () => {
     const documents = await fetch(`${base}/export?dataset=proc_documents&format=json`)
     expect(documents.status).toBe(200)
     expect(((await documents.json()) as { doc_key: string; text: string }[]).map((d) => [d.doc_key, d.text])).toEqual([
@@ -367,9 +375,13 @@ describe('export over HTTP: the URL the Download page builds', () => {
     ])
     const calendar = await fetch(`${base}/export?dataset=proc_release_calendar&from=2026-11-10&to=2026-11-10&format=json`)
     expect(((await calendar.json()) as unknown[]).length).toBe(2)
-    const refused = await fetch(`${base}/export?dataset=proc_marks`)
+    // The daily marks are listed since Stage 10: served (none stored here); the group marks are not listed.
+    const marks = await fetch(`${base}/export?dataset=proc_marks&format=json`)
+    expect(marks.status).toBe(200)
+    expect(await marks.json()).toEqual([])
+    const refused = await fetch(`${base}/export?dataset=proc_marks_group`)
     expect(refused.status).toBe(404)
-    expect(await refused.json()).toEqual({ error: 'not_found', message: "Unknown dataset 'proc_marks'" })
+    expect(await refused.json()).toEqual({ error: 'not_found', message: "Unknown dataset 'proc_marks_group'" })
   })
 
   it('lists the new datasets in GET /freshness', async () => {

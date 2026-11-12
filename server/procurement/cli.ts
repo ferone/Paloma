@@ -42,11 +42,14 @@ import { StrategyAsOfError, assertStrategyAsOf, runStrategy, type StrategyLineRe
 //        and the five strategies' saving vs ratable. kind=both: the two, the forecast one first.
 //        budgetSec= is the forecast backtest's, asOf= the decision backtest's (today's UTC date when
 //        omitted, never in the future): either one given to the other kind is a usage error.
-//   forecast [line=corn] [force=yes]
+//   forecast [line=corn] [force=yes] [uncalibrated=yes]
 //        npm run proc:forecast -- …  — the monthly live forecast (runLiveForecast): 'already
 //        forecast for <origin>' once a month is done (force=yes runs it again: the first vintage of
 //        every key stays), 'waiting for settles through …' until its last sessions are stored; then
-//        the fan of the stored vintages.
+//        the fan of the stored vintages. A line without a calibrated backtest answers 'not forecast —
+//        …' and stores nothing (the uncalibrated guard of forecast/service.ts, which the job shares;
+//        exit 0, like the waiting state): run the backtest first, or uncalibrated=yes stores the
+//        models' own bands for good.
 //   score [line=corn]
 //        npm run proc:score -- …  — the actuals, then the live vintages due (scoreLive).
 //   strategy [line=corn,soymeal] [asOf=YYYY-MM-DD] [backtest=yes] [paths=10000]
@@ -93,7 +96,7 @@ import { StrategyAsOfError, assertStrategyAsOf, runStrategy, type StrategyLineRe
 // this file is the process entry (isCliEntry: any case, with or without the extension).
 
 const USAGE =
-  'usage: npx tsx server/procurement/cli.ts data [source=fred,wasde] [force=yes] [backfill=yes] [since=YYYY-MM-DD] | status | calendar [days=30] | backtest [kind=forecast|strategy|both] [line=corn] [budgetSec=1800] [asOf=YYYY-MM-DD] | forecast [line=corn] [force=yes] | score [line=corn] | strategy [line=corn] [asOf=YYYY-MM-DD] [backtest=yes] [paths=10000]   (npm run proc:data|proc:backtest|proc:forecast|proc:score|proc:strategy -- … run those commands)'
+  'usage: npx tsx server/procurement/cli.ts data [source=fred,wasde] [force=yes] [backfill=yes] [since=YYYY-MM-DD] | status | calendar [days=30] | backtest [kind=forecast|strategy|both] [line=corn] [budgetSec=1800] [asOf=YYYY-MM-DD] | forecast [line=corn] [force=yes] [uncalibrated=yes] | score [line=corn] | strategy [line=corn] [asOf=YYYY-MM-DD] [backtest=yes] [paths=10000]   (npm run proc:data|proc:backtest|proc:forecast|proc:score|proc:strategy -- … run those commands)'
 
 /** The keys each command takes; anything else is a usage error (a misspelt `sources=` must not run every source). */
 const COMMAND_KEYS: Readonly<Record<string, readonly string[]>> = {
@@ -101,7 +104,7 @@ const COMMAND_KEYS: Readonly<Record<string, readonly string[]>> = {
   status: [],
   calendar: ['days'],
   backtest: ['kind', 'line', 'commodity', 'target', 'budgetSec', 'asOf'],
-  forecast: ['line', 'commodity', 'target', 'force'],
+  forecast: ['line', 'commodity', 'target', 'force', 'uncalibrated'],
   score: ['line', 'commodity', 'target'],
   strategy: ['line', 'commodity', 'asOf', 'backtest', 'paths'],
 }
@@ -319,6 +322,21 @@ export function strategyOptions(args: Record<string, string>, today: string): St
   return { lines: strategyLines(args), asOf: strategyAsOf(args, today), backtest: flag(args, 'backtest'), paths: pathsArg(args) }
 }
 
+/** What the forecast command runs (header). */
+export interface ForecastCliOptions {
+  /** The run lines (line= mapped to its price run; the default three without it). */
+  lines: ProcCommodityId[]
+  /** force=yes: forecast again an origin already forecast. */
+  force: boolean
+  /** uncalibrated=yes: store the models' own bands when no calibrated backtest exists (the uncalibrated guard). */
+  uncalibrated: boolean
+}
+
+/** The forecast command's arguments (header); a UsageError for anything it cannot run. PURE. */
+export function forecastOptions(args: Record<string, string>): ForecastCliOptions {
+  return { lines: forecastLines(args), force: flag(args, 'force'), uncalibrated: flag(args, 'uncalibrated') }
+}
+
 // ---------------------------------------------------------------------------
 // The forecast commands
 // ---------------------------------------------------------------------------
@@ -374,11 +392,10 @@ async function backtest(o: BacktestCliOptions): Promise<number> {
 }
 
 async function forecast(args: Record<string, string>): Promise<number> {
-  const lines = forecastLines(args)
-  const force = flag(args, 'force')
+  const { lines, force, uncalibrated } = forecastOptions(args)
   const failed = await perLine(
     lines,
-    (line) => runLiveForecast(ctx, line, { force }),
+    (line) => runLiveForecast(ctx, line, { force, uncalibrated }),
     (out) => {
       if (out.state !== 'stored' || out.origin == null) return
       const fan = fanFor(out.line, { origin: out.origin })

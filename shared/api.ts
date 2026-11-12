@@ -55,3 +55,24 @@ export interface JobStatus {
   message: string | null
   progress?: number
 }
+
+/**
+ * One way to run a registered job that a job declares (server/jobs/registry.ts registerJob
+ * opts.variants): Data Center → Jobs shows a job's variants in a select beside Run now, the first
+ * one selected, and POST /api/jobs/:name/run sends the chosen variant's params as its body.
+ */
+export interface JobVariant {
+  /** Unique within its job. */
+  id: string
+  /** What the select shows. */
+  label: string
+  /** The job's params this variant runs with. */
+  params: Record<string, unknown>
+}
+
+/** A job as GET /api/jobs lists it: its live status, what it does, and its variants when it declares any. */
+export interface RegisteredJob extends JobStatus {
+  description: string
+  /** Present only when the job declares variants (never empty); the first is the default. */
+  variants?: JobVariant[]
+}

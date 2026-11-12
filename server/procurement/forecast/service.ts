@@ -48,6 +48,14 @@
 //   (`--calibration <its RESULT>`) only when the sidecar on disk (backtest_price_usd.aci.json) still
 //   hashes to the calibrationSha256 that run stored; otherwise the models' own bands, said in the
 //   outcome. run.py checks the RESULT–sidecar pair again.
+// - The uncalibrated guard (Stage 10 decision 20; one guard here, so the job and the CLI share it): a
+//   live forecast whose calibration hands nothing over (no stored backtest, a backtest without
+//   conformal state, a sidecar that is missing or not the one its run stored) is NOT run unless the
+//   caller passes `uncalibrated: true` (job params.uncalibrated, CLI uncalibrated=yes). It answers
+//   state 'uncalibrated' with the reason and both ways out, after the export and the waiting state:
+//   no run row, nothing stored, the gate not set (the month stays open until its last day, when the
+//   due origin moves on and this one is lost for good). With `uncalibrated: true` the models' own
+//   bands are stored with the calibration note, as Stage 8 stored them.
 // - Live provenance: every vintage records modelVersion '<method>@lite(<library versions>)#<12 hex
 //   of the RESULT params>' and inputHash 'sha256:<the six hand-off files, hashed before Python
 //   starts>'.
@@ -139,7 +147,8 @@ export const lastOriginKey = (line: ProcCommodityId): string => `procurement.for
 /** The command that fills a line's backtest (the empty states name it). */
 export const backtestAction = (line: ProcCommodityId): string => `Run the backtest from Data Center → Jobs (procurement.backtest) or npm run proc:backtest -- line=${line}`
 /** The command that fills a line's live forecast. */
-export const liveAction = (line: ProcCommodityId): string => `Run the live forecast from Data Center → Jobs (procurement.forecast) or npm run proc:forecast -- line=${line}`
+export const liveAction = (line: ProcCommodityId): string =>
+  `Run the live forecast from Data Center → Jobs (procurement.forecast) or npm run proc:forecast -- line=${line}, after a calibrated backtest (npm run proc:backtest -- line=${line})`
 
 /** A line without a price run (no listed future), or an id that is not a line. */
 export class ForecastLineError extends Error {}
@@ -311,8 +320,8 @@ async function withFolderLock<T>(dir: string, command: string, fn: () => Promise
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** What a service call answers for one line. */
-export type ForecastOutcomeState = 'stored' | 'no_origin' | 'already_forecast' | 'waiting' | 'nothing_to_score' | 'failed'
+/** What a service call answers for one line ('uncalibrated': a live forecast refused by the uncalibrated guard, header). */
+export type ForecastOutcomeState = 'stored' | 'no_origin' | 'already_forecast' | 'waiting' | 'uncalibrated' | 'nothing_to_score' | 'failed'
 
 export interface ForecastOutcome {
   /** The run line. */
@@ -547,18 +556,35 @@ export interface LiveForecastOptions {
   asOf?: string
   /** Forecast again an origin already forecast (a new run; every vintage already stored is kept, the first vintage stays). */
   force?: boolean
+  /**
+   * Store the models' own bands when no calibrated backtest hands its conformal state over (the
+   * Stage 8 behaviour). Without it such a forecast is refused: state 'uncalibrated', nothing stored,
+   * the month left open (the uncalibrated guard, header).
+   */
+  uncalibrated?: boolean
   dir?: string
   deps?: Partial<ForecastDeps>
 }
 
-/** Where the live bands' conformal state comes from (header): the latest succeeded backtest's RESULT, when its sidecar on disk is the one it stored. */
-export interface CalibrationChoice {
-  /** The path handed to `--calibration`; null: the models' own bands. */
-  path: string | null
-  backtestRunId: number | null
-  /** Why no state is handed over; null when one is. */
-  note: string | null
-}
+/**
+ * Where the live bands' conformal state comes from (header): the latest succeeded backtest's RESULT,
+ * when its sidecar on disk is the one it stored. `path` null (the models' own bands) always comes
+ * with the note that says why: the uncalibrated guard quotes it.
+ */
+export type CalibrationChoice =
+  | {
+      /** The path handed to `--calibration`. */
+      path: string
+      backtestRunId: number
+      note: null
+    }
+  | {
+      /** No state handed over: the models' own bands. */
+      path: null
+      backtestRunId: number | null
+      /** Why no state is handed over. */
+      note: string
+    }
 
 /** The calibration of a line's live forecast (header). Reads one file (the ~1 MB sidecar); never spawns Python. */
 export function calibrationFor(line: ProcCommodityId): CalibrationChoice {
@@ -599,13 +625,25 @@ function gateAnswer(runLine: ProcCommodityId, due: string, force: boolean): Fore
 }
 
 /**
+ * The sentence of a live forecast the uncalibrated guard refuses (header): why, and the two ways out
+ * (a calibrated backtest before the as-of's month ends, or uncalibrated=yes). PURE.
+ */
+export function uncalibratedMessage(runLine: ProcCommodityId, note: string, asOf: string, origin: string): string {
+  return (
+    `${runLine}: not forecast — ${note}; a live vintage is never backdated, so store a calibrated backtest (npm run proc:backtest -- line=${runLine}) ` +
+    `and forecast by ${monthEnd(monthOf(asOf))}, or the ${origin} origin is lost for good ` +
+    `(npm run proc:forecast -- line=${runLine} uncalibrated=yes stores the models' own bands for good instead)`
+  )
+}
+
+/**
  * The monthly live forecast of a line (header): the gate, then under the folder's lock the gate
  * again (another process may have closed the month meanwhile), the export, the no-origin and waiting
- * states, then run.py forecast at the due origin, calibrated by the latest backtest, stored as
- * immutable vintages (every point must sit at that origin); the gate is set and the
- * artifact published. Throws (the run failed) when the pipeline fails or the RESULT is refused; a
- * ForecastLineError for a line without a price run; a ForecastFolderBusyError, before any run or
- * file, while another process works in the folder.
+ * states, the uncalibrated guard (refused unless `opts.uncalibrated`), then run.py forecast at the due
+ * origin, calibrated by the latest backtest, stored as immutable vintages (every point must sit at
+ * that origin); the gate is set and the artifact published. Throws (the run failed) when the
+ * pipeline fails or the RESULT is refused; a ForecastLineError for a line without a price run; a
+ * ForecastFolderBusyError, before any run or file, while another process works in the folder.
  */
 export async function runLiveForecast(ctx: JobContext = noopCtx, line: ProcCommodityId, opts: LiveForecastOptions = {}): Promise<ForecastOutcome> {
   const runLine = requireRunLine(line)
@@ -613,14 +651,15 @@ export async function runLiveForecast(ctx: JobContext = noopCtx, line: ProcCommo
   const asOf = asOfOf(opts.asOf)
   const due = dueOrigin(asOf)
   const force = opts.force === true
+  const uncalibrated = opts.uncalibrated === true
   const gated = gateAnswer(runLine, due, force)
   if (gated) return gated
   const dir = resolve(opts.dir ?? deps.dataDir(runLine))
-  return withFolderLock(dir, `live forecast of ${runLine}`, async () => gateAnswer(runLine, due, force) ?? liveInFolder(ctx, runLine, dir, deps, asOf, due))
+  return withFolderLock(dir, `live forecast of ${runLine}`, async () => gateAnswer(runLine, due, force) ?? liveInFolder(ctx, runLine, dir, deps, asOf, due, uncalibrated))
 }
 
 /** runLiveForecast under the folder's lock, once the gate has let the due origin through. */
-async function liveInFolder(ctx: JobContext, runLine: ProcCommodityId, dir: string, deps: ForecastDeps, asOf: string, due: string): Promise<ForecastOutcome> {
+async function liveInFolder(ctx: JobContext, runLine: ProcCommodityId, dir: string, deps: ForecastDeps, asOf: string, due: string, uncalibrated: boolean): Promise<ForecastOutcome> {
   const key = lastOriginKey(runLine)
   ctx.progress(0.02, `${runLine}: exporting the hand-off as of ${asOf}`)
   const exp = await deps.exportInputs(runLine, dir, { asOf })
@@ -638,6 +677,8 @@ async function liveInFolder(ctx: JobContext, runLine: ProcCommodityId, dir: stri
   }
 
   const calibration = calibrationFor(runLine)
+  // The uncalibrated guard (header): no run row, nothing stored, the gate not set — the month stays open.
+  if (calibration.path == null && !uncalibrated) return { line: runLine, state: 'uncalibrated', runId: null, origin, message: uncalibratedMessage(runLine, calibration.note, asOf, origin) }
   const inputHash = inputHashOf(exp)
   const args = ['forecast', '--data-dir', dir, '--origin', origin, ...(calibration.path ? ['--calibration', calibration.path] : [])]
   // What the run is asked (the RESULT's params echo replaces it): run.py's defaults, the origin and the calibration handed over.

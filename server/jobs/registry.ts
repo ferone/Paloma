@@ -1,9 +1,16 @@
-import type { JobStatus } from '../../shared/api.js'
+import type { JobStatus, JobVariant, RegisteredJob } from '../../shared/api.js'
 import { startJob } from '../db/repo.js'
 
 // In-process background job runner shared by every domain (marketdata
 // refreshes, macro/COT pulls, ML training, AI reports, NAV snapshots).
 // One run per job name at a time; each run is recorded in job_runs.
+//
+// Variants (generic): any job may declare the ways it can be run
+// (registerJob opts.variants: an id, a label, the params). listJobs() carries
+// them only for a job that declared some, so GET /api/jobs and Data Center →
+// Jobs offer them (a select beside Run now, the first selected; Run posts the
+// chosen variant's params). They are a menu, not a rule: runJob() takes any
+// params as before and the job validates them itself.
 
 export interface JobContext {
   /** Report progress 0..1 and an optional status line. */
@@ -15,22 +22,44 @@ export interface JobContext {
 
 export type JobFn = (ctx: JobContext, params?: unknown) => Promise<string | void>
 
+export interface RegisterJobOptions {
+  /** The ways to run the job, the default first: at least one, ids unique within the job. */
+  variants?: readonly JobVariant[]
+}
+
 interface JobDef {
   name: string
   description: string
   fn: JobFn
+  variants?: readonly JobVariant[]
 }
 
 const defs = new Map<string, JobDef>()
 const live = new Map<string, JobStatus>()
 
-export function registerJob(name: string, description: string, fn: JobFn): void {
-  defs.set(name, { name, description, fn })
+/** A copy of a variant list for a reader (GET /api/jobs serialises it; nobody can alter the registered one). */
+const copyVariants = (variants: readonly JobVariant[]): JobVariant[] => variants.map((v) => ({ id: v.id, label: v.label, params: { ...v.params } }))
+
+/**
+ * Register (or replace) a job. `opts.variants`, when given, must hold at least one variant with
+ * unique, non-empty ids and labels: a list the Jobs page could not offer is a programming error,
+ * thrown here at registration.
+ */
+export function registerJob(name: string, description: string, fn: JobFn, opts: RegisterJobOptions = {}): void {
+  const { variants } = opts
+  if (variants !== undefined) {
+    if (variants.length === 0) throw new Error(`registerJob(${name}): variants, when given, need at least one entry`)
+    const ids = variants.map((v) => v.id)
+    if (ids.some((id) => id.trim() === '') || variants.some((v) => v.label.trim() === '')) throw new Error(`registerJob(${name}): every variant needs an id and a label`)
+    if (new Set(ids).size !== ids.length) throw new Error(`registerJob(${name}): variant ids must be unique (${ids.join(', ')})`)
+  }
+  defs.set(name, { name, description, fn, ...(variants !== undefined ? { variants: copyVariants(variants) } : {}) })
   if (!live.has(name)) live.set(name, { name, state: 'idle', startedAt: null, finishedAt: null, message: null })
 }
 
-export function listJobs(): (JobStatus & { description: string })[] {
-  return [...defs.values()].map((d) => ({ ...live.get(d.name)!, description: d.description }))
+/** Every registered job with its live status and description; `variants` only for a job that declared some. */
+export function listJobs(): RegisteredJob[] {
+  return [...defs.values()].map((d) => ({ ...live.get(d.name)!, description: d.description, ...(d.variants !== undefined ? { variants: copyVariants(d.variants) } : {}) }))
 }
 
 export function jobStatus(name: string): JobStatus | undefined {

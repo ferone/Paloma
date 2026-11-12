@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import axios from 'axios'
-import type { IntegrationStatus, JobStatus, NotConfigured } from '@shared/api'
+import type { IntegrationStatus, JobStatus, NotConfigured, RegisteredJob } from '@shared/api'
 import type {
   BackfillRequest,
   CostEstimate,
@@ -30,7 +30,8 @@ export const dataKeys = {
   status: ['status'] as const,
 }
 
-export type RegisteredJob = JobStatus & { description: string }
+/** A job of GET /api/jobs (shared/api.ts): its status, description and, when it declares them, its variants. */
+export type { RegisteredJob }
 
 export interface DatabentoStatus {
   configured: boolean
@@ -100,10 +101,16 @@ export function useJobRuns(limit = 30) {
   })
 }
 
+/** What Run now starts: the job and, for a job with variants, the chosen variant's params (a job without variants posts {}). */
+export interface RunJobRequest {
+  name: string
+  params?: Record<string, unknown>
+}
+
 export function useRunJob() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: async (name: string) => (await api.post<JobStatus>(`/jobs/${encodeURIComponent(name)}/run`, {})).data,
+    mutationFn: async ({ name, params }: RunJobRequest) => (await api.post<JobStatus>(`/jobs/${encodeURIComponent(name)}/run`, params ?? {})).data,
     onSettled: () => {
       qc.invalidateQueries({ queryKey: dataKeys.jobs })
       qc.invalidateQueries({ queryKey: dataKeys.runs })

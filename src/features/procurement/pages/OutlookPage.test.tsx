@@ -275,7 +275,7 @@ describe('outlook helpers (PURE)', () => {
     expect(h.lineState({ ...corn, emptyReason: null, fans: { usdT: null, landedPhpT: null } })).toEqual({ kind: 'no_live', title: 'No live fan yet', body: [h.noLiveText(12, 'corn')] })
     // both readings named — no live vintage, or one the fan cannot use — and the forecast command names the run line
     expect(h.noLiveText(12, 'corn')).toBe(
-      'The backtest is stored (run #12), but no fan is served: no live vintage is stored yet, or the stored one holds none of the methods the fan shows (the run notes say which). The monthly forecast job writes one: Data Center → Jobs → procurement.forecast, or `npm run proc:forecast -- line=corn`.',
+      'The backtest is stored (run #12), but no fan is served: no live vintage is stored yet, or the stored one holds none of the methods the fan shows (the run notes say which). The monthly forecast job writes one once a calibrated backtest is stored (without one it answers “not forecast” and names both ways out): Data Center → Jobs → procurement.forecast, or `npm run proc:forecast -- line=corn`.',
     )
     expect(h.noLiveText(5, 'feed_wheat')).toContain('`npm run proc:forecast -- line=milling_wheat`')
     // robustness: a reason sent in emptyReason beside a stored run is still "no live fan", never blocked

@@ -14,21 +14,42 @@ import { JobBusyError, UnknownJobError, jobStatus, listJobs, runJob } from './re
 // and INCREMENTAL_CAP, and skips itself when Databento is not configured.
 //
 // The order is ingestion first, then everything that reads it, the NAV snapshot
-// last. procurement.data.refresh (the Commodity Procurement data layer: IMF /
-// FRED prices, freight, FX, PSA, ENSO, SRA, the WASDE / PSD / NASS vintages and
-// the GAIN reports; free sources, cadence-gated per source) runs after
-// macro.refresh (FRED, COT), so the macro-owned series the module reads are
-// current, and before quant.recompute. It skips itself when its module is
-// switched off. The other procurement jobs are not in the default list.
+// last:
+// - Data first. procurement.data.refresh (the Commodity Procurement data layer:
+//   IMF / FRED prices, freight, FX, PSA, ENSO, SRA, the WASDE / PSD / NASS
+//   vintages and the GAIN reports; free sources, cadence-gated per source) runs
+//   after macro.refresh (FRED, COT), so the macro-owned series the module reads
+//   are current, and before quant.recompute and every procurement job that
+//   reads what it stored.
+// - Then the four daily procurement jobs, after ml.infer, in this order:
+//   procurement.score, procurement.forecast, procurement.mark,
+//   procurement.strategy. Scoring before the month's forecast: score is the
+//   single actuals writer and scores the vintages whose month has ended, so on
+//   the night a month's last settles land the month just ended is scored before
+//   the new origin is forecast (the two also exclude each other: they write the
+//   same hand-off folders). The forecast before the strategy: the strategy's
+//   cards read the line's live forecast cell at its origin. The mark before the
+//   strategy: the mark stores the day's ladders, exposure, group cost-at-risk,
+//   decision scores and alerts, which the procurement Overview shows on the same
+//   row as the strategy's next action, so both stand on the same day's settles
+//   (server/procurement/views.ts overviewView). Each is daily-safe: score and
+//   forecast spawn Python only when something is due (a month closes once per
+//   line; a live forecast without a calibrated backtest is refused and named,
+//   never stored: forecast/service.ts), the mark and the strategy never do.
+//   procurement.backtest (minutes per line, run.py) is never scheduled. Each
+//   procurement job skips itself when its module is switched off.
 // - Only an install that never saved a schedule runs this list. A SAVED schedule
 //   keeps the jobs it was saved with and does not gain one added here: tick it
 //   under Data Center → Jobs → Daily schedule (Settings → Daily refresh links
-//   there). A newly ticked job goes to the END of the saved list.
+//   there). A newly ticked job goes to the END of the saved list. Verified on
+//   2026-11-12: data/gold.db and data/demo.db both hold saved schedules
+//   (gold.db's lists no procurement job; demo.db's lists procurement.data.refresh
+//   only), so neither database gains a job from the four added here.
 // - Settings → Daily refresh states this list in one sentence
 //   (src/features/settings/SchedulerPanel.tsx): a job added here is named there.
-// - A name no domain has registered (this one, in a process that never loaded
-//   the procurement router) is skipped and reported: 'skipped (not registered)'
-//   in the run, ScheduleStatus.unknownJobs in the status. Never fatal.
+// - A name no domain has registered (a procurement job, in a process that never
+//   loaded the procurement router) is skipped and reported: 'skipped (not
+//   registered)' in the run, ScheduleStatus.unknownJobs in the status. Never fatal.
 
 export const SCHEDULE_KEY = 'scheduler'
 const LAST_RUN_KEY = 'scheduler.lastRun'
@@ -37,7 +58,19 @@ export const DEFAULT_SCHEDULE: ScheduleConfig = {
   enabled: true,
   timeUtc: '22:30',
   skipWeekends: true,
-  jobs: ['marketdata.yahoo', 'marketdata.databento.incremental', 'macro.refresh', 'procurement.data.refresh', 'quant.recompute', 'ml.infer', 'portfolio.nav'],
+  jobs: [
+    'marketdata.yahoo',
+    'marketdata.databento.incremental',
+    'macro.refresh',
+    'procurement.data.refresh',
+    'quant.recompute',
+    'ml.infer',
+    'procurement.score',
+    'procurement.forecast',
+    'procurement.mark',
+    'procurement.strategy',
+    'portfolio.nav',
+  ],
 }
 
 export const scheduleSchema = z.object({

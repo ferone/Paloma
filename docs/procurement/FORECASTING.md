@@ -161,8 +161,14 @@ override exists yet.
 Adaptive conformal inference runs per method and horizon (γ = 0.01, targets 80 % and 90 %) and widens or
 narrows the 10–90 and 5–95 pairs; the 25–75 pair stays as the model gave it. The backtest writes its
 conformal state beside the RESULT (`backtest_price_usd.aci.json`, its SHA-256 stored on the run). A live
-forecast continues those streams only when the file on disk still hashes to the stored value; otherwise
-it uses the models' own bands and says so in the run's warnings.
+forecast continues those streams only when the file on disk still hashes to the stored value. Otherwise
+(no stored backtest, a backtest without conformal state, or a sidecar whose hash differs) the live
+forecast is refused with state `uncalibrated` (Stage 10): nothing is stored, the month stays open, and the
+message names both ways out — store a calibrated backtest (`npm run proc:backtest -- line=<line>`) and
+forecast before the as-of's month ends, or pass `uncalibrated=yes` (`npm run proc:forecast -- line=<line>
+uncalibrated=yes`; job param `uncalibrated: true`), which uses the models' own bands for that origin for
+good and says so in the run's warnings. A line without an origin, or still waiting for settles, gets that
+answer first.
 
 ## 10. Live forecasts: one vintage per month, never changed
 

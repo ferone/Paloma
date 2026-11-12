@@ -45,7 +45,19 @@ describe('scheduler defaults', () => {
     const c = getScheduleConfig()
     expect(c).toMatchObject({ enabled: true, timeUtc: '22:30', skipWeekends: true })
     // Ingestion first, then everything that reads it; the NAV snapshot last.
-    expect(c.jobs).toEqual(['marketdata.yahoo', 'marketdata.databento.incremental', 'macro.refresh', 'procurement.data.refresh', 'quant.recompute', 'ml.infer', 'portfolio.nav'])
+    expect(c.jobs).toEqual([
+      'marketdata.yahoo',
+      'marketdata.databento.incremental',
+      'macro.refresh',
+      'procurement.data.refresh',
+      'quant.recompute',
+      'ml.infer',
+      'procurement.score',
+      'procurement.forecast',
+      'procurement.mark',
+      'procurement.strategy',
+      'portfolio.nav',
+    ])
     // The procurement data refresh runs after the macro refresh (FRED, COT) and before the engine that reads both.
     expect(c.jobs.indexOf('macro.refresh')).toBeLessThan(c.jobs.indexOf('procurement.data.refresh'))
     expect(c.jobs.indexOf('procurement.data.refresh')).toBeLessThan(c.jobs.indexOf('quant.recompute'))
@@ -53,6 +65,31 @@ describe('scheduler defaults', () => {
     expect(s.isDefault).toBe(true)
     expect(s.nextRunAt).toBe('2026-09-30T22:30:00.000Z')
     expect(isDue(c, at('2026-09-30T22:31:00Z'), null)).toBe(true)
+  })
+
+  it('orders the procurement jobs: data first, scoring before the month’s forecast, the forecast and the mark before the strategy; the backtest never scheduled', () => {
+    const jobs = DEFAULT_SCHEDULE.jobs
+    const pos = (name: string): number => {
+      const i = jobs.indexOf(name)
+      expect(i, `${name} is in the default list`).toBeGreaterThanOrEqual(0)
+      return i
+    }
+    const procurement = jobs.filter((j) => j.startsWith('procurement.'))
+    expect(procurement).toEqual(['procurement.data.refresh', 'procurement.score', 'procurement.forecast', 'procurement.mark', 'procurement.strategy'])
+    // Data first: the refresh before every procurement job that reads what it stored, and after the market and macro ingestion.
+    for (const j of ['marketdata.yahoo', 'marketdata.databento.incremental', 'macro.refresh']) expect(pos(j)).toBeLessThan(pos('procurement.data.refresh'))
+    for (const j of procurement.slice(1)) expect(pos('procurement.data.refresh')).toBeLessThan(pos(j))
+    // The four daily procurement jobs run after the fund's engines (quant, ML) and before the NAV snapshot, which stays last.
+    for (const j of procurement.slice(1)) {
+      expect(pos('ml.infer')).toBeLessThan(pos(j))
+      expect(pos(j)).toBeLessThan(pos('portfolio.nav'))
+    }
+    expect(jobs.at(-1)).toBe('portfolio.nav')
+    expect(pos('procurement.score')).toBeLessThan(pos('procurement.forecast')) // the month just ended is scored before the new origin is forecast
+    expect(pos('procurement.forecast')).toBeLessThan(pos('procurement.strategy')) // the cards read the live forecast cell
+    expect(pos('procurement.mark')).toBeLessThan(pos('procurement.strategy')) // the mark before the strategy
+    expect(jobs).not.toContain('procurement.backtest') // minutes per line through run.py: never scheduled
+    expect(new Set(jobs).size).toBe(jobs.length)
   })
 
   it('respects an explicitly saved "off" (and any other saved choice)', () => {
@@ -79,6 +116,16 @@ describe('scheduler defaults', () => {
     // Saving only the on/off switch (Settings → Daily refresh sends the list it was given) keeps it that way.
     setScheduleConfig({ ...getScheduleConfig(), enabled: false })
     expect(getScheduleConfig().jobs).toEqual(saved)
+  })
+
+  it('a schedule saved before the four daily procurement jobs joined the list keeps its own (the demo database’s shape)', () => {
+    // data/demo.db's saved list on 2026-11-12: the data refresh is its only procurement job.
+    const saved = ['marketdata.yahoo', 'macro.refresh', 'procurement.data.refresh', 'quant.recompute', 'ml.infer', 'portfolio.nav']
+    setSetting(SCHEDULE_KEY, { enabled: true, timeUtc: '22:30', skipWeekends: true, jobs: saved })
+    expect(getScheduleConfig().jobs).toEqual(saved)
+    const status = getScheduleStatus(at('2026-11-12T10:00:00Z'))
+    expect(status).toMatchObject({ isDefault: false, jobs: saved })
+    for (const j of ['procurement.score', 'procurement.forecast', 'procurement.mark', 'procurement.strategy']) expect(status.jobs).not.toContain(j)
   })
 
   it('never runs in OFFLINE or SCHEDULER=0 processes', () => {
@@ -132,7 +179,7 @@ describe('scheduler runs', () => {
     const notRegistered = DEFAULT_SCHEDULE.jobs.filter((j) => j !== STAND_IN)
     expect(listJobs().map((j) => j.name).filter((n) => DEFAULT_SCHEDULE.jobs.includes(n))).toEqual([STAND_IN])
     expect(getScheduleStatus(at('2026-09-30T10:00:00Z')).unknownJobs).toEqual(notRegistered)
-    expect(notRegistered).toContain('procurement.data.refresh')
+    expect(notRegistered).toEqual(expect.arrayContaining(['procurement.data.refresh', 'procurement.score', 'procurement.forecast', 'procurement.mark', 'procurement.strategy']))
 
     const run = await runScheduledJobs(DEFAULT_SCHEDULE, { pollMs: 1 })
     // Every name of the list has an outcome, in order: the stand-in ran, all the others were skipped.

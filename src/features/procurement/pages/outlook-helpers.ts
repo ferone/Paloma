@@ -189,7 +189,7 @@ export function noLandedText(v: Pick<OutlookView, 'line'>): string {
  */
 export function noLiveText(runId: number | null, line?: ProcCommodityId): string {
   const cmd = `npm run proc:forecast${line ? ` -- line=${priceRunLine(line)}` : ''}`
-  return `The backtest is stored${runId != null ? ` (run #${runId})` : ''}, but no fan is served: no live vintage is stored yet, or the stored one holds none of the methods the fan shows (the run notes say which). The monthly forecast job writes one: Data Center → Jobs → procurement.forecast, or \`${cmd}\`.`
+  return `The backtest is stored${runId != null ? ` (run #${runId})` : ''}, but no fan is served: no live vintage is stored yet, or the stored one holds none of the methods the fan shows (the run notes say which). The monthly forecast job writes one once a calibrated backtest is stored (without one it answers “not forecast” and names both ways out): Data Center → Jobs → procurement.forecast, or \`${cmd}\`.`
 }
 
 /** The command sentence of a line without a run, naming its run line. */

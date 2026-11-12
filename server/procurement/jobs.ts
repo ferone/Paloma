@@ -2,22 +2,28 @@
 // procurement.mark, procurement.forecast, procurement.score, procurement.strategy and
 // procurement.backtest — and this version registers all six: the data refresh (Stage 7), the daily
 // mark and the three forecast jobs (Stage 8), and the strategy run (Stage 9), which also gave
-// procurement.backtest its decision backtest (params.kind, below). The data
+// procurement.backtest its decision backtest (params.kind, below). Five are in DEFAULT_SCHEDULE
+// (server/jobs/scheduler.ts, Stage 10): the data refresh after macro.refresh, then after ml.infer
+// score, forecast, mark and strategy, in that order; procurement.backtest never is. The data
 // refresh is data/refresh.ts refreshAll: every source in order, cadence-gated, offline-safe, one
 // last-run record per source; it skips itself when the module is off, validates its params
 // (shared/procurement/dataApi.ts refreshBodySchema: only, force, backfill, since; the scheduler
 // passes none) inside the registered promise, returns the run summary and fails only when every
 // selected source failed. Its name is DRIVER_JOB of shared/procurement/drivers.ts, the job the
 // Drivers tab names, and the Data Center's freshness matches it with LIKE 'procurement.data.%'.
-// The forecast jobs (forecast/service.ts does the work; none is in DEFAULT_SCHEDULE yet):
+// The forecast jobs (forecast/service.ts does the work):
 // - procurement.forecast: the monthly live forecast of every price-run line (forecast/actuals.ts
 //   priceRunLines: corn, milling_wheat, soymeal, sugar), or of params.line; params.force re-runs an
 //   origin already forecast. Daily-safe: each line answers 'already forecast for <origin>' once its
 //   month is done, 'waiting for settles through …' until the month's last sessions are stored, and
-//   the needs-96-months sentence without Python.
+//   the needs-96-months sentence without Python. A line whose latest backtest hands no conformal
+//   state over answers 'not forecast — …' (the uncalibrated guard of forecast/service.ts: nothing
+//   stored, the month left open) unless params.uncalibrated is true, which stores the models' own
+//   bands as Stage 8 did. Like waiting and no origin it is reported, never a failure.
 // - procurement.score: the actuals (the single actuals writer) then the live vintages due.
 // - procurement.backtest: the forecast backtests (≈ 2 min per line on this machine; params.budgetSec)
-//   — its default kind; the decision backtest kinds are below.
+//   — its default kind; the decision backtest kinds are below. It declares three variants
+//   (BACKTEST_VARIANTS: forecast, strategy, both), the kinds Data Center → Jobs offers beside Run now.
 // - The three write the same hand-off folders (export.ts rewrites a line's inputs before every
 //   command), so none starts while another of them runs: each refuses with JobBusyError inside its
 //   promise (the scheduler's path) and POST /api/procurement/forecast/run checks first (a 409).
@@ -102,6 +108,7 @@
 // - The registered wrapper is async so a bad params body rejects into the registry's .catch and the
 //   run closes as failed; a synchronous throw would leave the job 'running' until restart.
 import { z } from 'zod'
+import type { JobVariant } from '../../shared/api.js'
 import { JobBusyError, jobStatus, registerJob, type JobContext } from '../jobs/registry.js'
 import { isModuleEnabled } from '../lib/modules.js'
 import { commoditySchema, isFxHedge, isoDateSchema, tagSchema, type Contract, type CoverageCell, type CoverageResponse, type ExposureView, type FxQuote, type Hedge, type HedgeRoot, type ProcCommodityId, type ProcPolicy } from '../../shared/procurement.js'
@@ -134,7 +141,8 @@ export const PROCUREMENT_JOBS = ['procurement.data.refresh', 'procurement.mark',
 export type ProcurementJob = (typeof PROCUREMENT_JOBS)[number]
 export const MARK_DESCRIPTION = 'Daily procurement mark: prices, coverage ladders, exposure/MTM, group CFaR/EaR, decision scoring, alerts'
 export const DATA_REFRESH_DESCRIPTION = 'Procurement data: IMF / FRED prices, agtransport freight, BSP and ECB FX, NOAA ENSO, PSA, SRA, WASDE / PSD / NASS releases, GAIN reports (cadence-gated, offline-safe)'
-export const FORECAST_DESCRIPTION = 'Monthly live price forecasts of every line with a listed future: one run per month-end origin, kept as immutable vintages (params line, force)'
+export const FORECAST_DESCRIPTION =
+  'Monthly live price forecasts of every line with a listed future: one run per month-end origin, kept as immutable vintages; a line without a calibrated backtest is not forecast unless params uncalibrated (params line, force, uncalibrated)'
 export const SCORE_DESCRIPTION = 'Monthly actuals from the contract settles, then the live forecasts whose target month ended are scored (params line)'
 export const BACKTEST_DESCRIPTION =
   'Rolling-origin forecast backtests of every lite method against the futures benchmark, about 2 min per line (params line, budgetSec); params kind strategy runs the strategy engine’s decision backtest instead (every line with a landed path; params line, asOf), kind both runs the two'
@@ -156,6 +164,8 @@ export const forecastJobParamsSchema = z.strictObject({
   line: commoditySchema.optional(),
   /** Forecast again an origin already forecast (a new run; the first vintage of every key stays). */
   force: z.boolean().optional(),
+  /** Store the models' own bands when no calibrated backtest exists (header); such a line is not forecast without it. */
+  uncalibrated: z.boolean().optional(),
 })
 /** procurement.score params. */
 export const scoreJobParamsSchema = z.strictObject({ line: commoditySchema.optional() })
@@ -164,6 +174,12 @@ export const MAX_BACKTEST_BUDGET_SEC = 86_400
 /** procurement.backtest's kinds (header): forecast — Stage 8's forecast backtests, the default; strategy — the decision backtest of the strategy engine; both — the two, forecast first. */
 export const BACKTEST_KINDS = ['forecast', 'strategy', 'both'] as const
 export type BacktestKind = (typeof BACKTEST_KINDS)[number]
+/** The variants procurement.backtest declares (header): one per kind, the default first; Data Center → Jobs runs the chosen one's params. */
+export const BACKTEST_VARIANTS: readonly JobVariant[] = [
+  { id: 'forecast', label: 'Price forecasts', params: { kind: 'forecast' } },
+  { id: 'strategy', label: 'Decision backtest', params: { kind: 'strategy' } },
+  { id: 'both', label: 'Both (forecasts first)', params: { kind: 'both' } },
+]
 /** Why an as-of given to kind forecast is refused. */
 export const BACKTEST_ASOF_FORECAST = 'asOf is the decision backtest’s as-of (kind strategy or both): the forecast backtest takes none'
 /** Why a budget given to kind strategy is refused. */
@@ -458,9 +474,9 @@ async function lineOutcomes(ctx: JobContext, lines: readonly ProcCommodityId[], 
 
 /**
  * Run `fn` for each line (lineOutcomes) and return the job summary; throws it when every line that RAN
- * (stored or failed) failed — a line that only answered a state (no origin, already forecast, waiting)
- * never masks the others' failure: without Python, every line with history fails and the run fails,
- * sugar's needs-96-months answer notwithstanding.
+ * (stored or failed) failed — a line that only answered a state (no origin, already forecast, waiting,
+ * uncalibrated) never masks the others' failure and never fails the run: without Python, every line
+ * with history fails and the run fails, sugar's needs-96-months answer notwithstanding.
  */
 async function eachLine(job: string, ctx: JobContext, lines: readonly ProcCommodityId[], fn: (lineCtx: JobContext, line: ProcCommodityId) => Promise<ForecastOutcome>): Promise<string> {
   const outcomes = await lineOutcomes(ctx, lines, fn)
@@ -487,14 +503,16 @@ const progressSlice = (ctx: JobContext, from: number, to: number): JobContext =>
 
 /**
  * procurement.forecast (header): skips itself when the module is off; validates its params; refuses
- * while procurement.backtest or procurement.score runs; then the monthly live forecast of each line.
+ * while procurement.backtest or procurement.score runs; then the monthly live forecast of each line
+ * (a line the uncalibrated guard refuses is reported in the summary, never a failure, unless
+ * params.uncalibrated is true).
  */
 export async function runForecastJob(ctx: JobContext = noop, params: unknown = {}): Promise<string> {
   if (!isModuleEnabled('procurement')) return SKIPPED_MODULE_OFF
   const p = forecastJobParamsSchema.parse(params ?? {})
   assertForecastJobsIdle(JOB_FORECAST)
   ensureProcurement()
-  return eachLine(JOB_FORECAST, ctx, jobLines(p.line), (lineCtx, line) => runLiveForecast(lineCtx, line, { force: p.force }))
+  return eachLine(JOB_FORECAST, ctx, jobLines(p.line), (lineCtx, line) => runLiveForecast(lineCtx, line, { force: p.force, uncalibrated: p.uncalibrated }))
 }
 
 /**
@@ -637,7 +655,8 @@ let registered = false
 
 /**
  * Register the module's six jobs with the shared registry, once per process: the data refresh, the
- * mark, the three forecast jobs and the strategy run. Each validates its params inside the promise, so
+ * mark, the three forecast jobs and the strategy run; procurement.backtest with its three variants
+ * (BACKTEST_VARIANTS). Each validates its params inside the promise, so
  * a bad body fails the run instead of wedging it (header). First fails the forecast and the strategy
  * runs a previous server left running (failInterruptedForecastRuns, failInterruptedStrategyRuns: a CLI
  * command's run is left to its own process). A strategy sweep that throws (a stored run it cannot
@@ -658,5 +677,5 @@ export function registerProcurementJobs(): void {
   registerJob(JOB_FORECAST, FORECAST_DESCRIPTION, async (ctx, params) => runForecastJob(ctx, params))
   registerJob(JOB_SCORE, SCORE_DESCRIPTION, async (ctx, params) => runScoreJob(ctx, params))
   registerJob(JOB_STRATEGY, STRATEGY_DESCRIPTION, async (ctx, params) => runStrategyDailyJob(ctx, params))
-  registerJob(JOB_BACKTEST, BACKTEST_DESCRIPTION, async (ctx, params) => runBacktestJob(ctx, params))
+  registerJob(JOB_BACKTEST, BACKTEST_DESCRIPTION, async (ctx, params) => runBacktestJob(ctx, params), { variants: BACKTEST_VARIANTS })
 }

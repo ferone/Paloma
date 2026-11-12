@@ -198,7 +198,7 @@ describe('empty states', () => {
     expect((await call('GET', `${P}/barley/scorecard`)).status).toBe(400)
 
     const fan = await call<FanResponse>('GET', `${P}/corn/fan`)
-    expect(fan.body).toMatchObject({ status: 'not_computed', origin: null, rows: [], message: 'No live forecast of corn yet', action: 'Run the live forecast from Data Center → Jobs (procurement.forecast) or npm run proc:forecast -- line=corn' })
+    expect(fan.body).toMatchObject({ status: 'not_computed', origin: null, rows: [], message: 'No live forecast of corn yet', action: 'Run the live forecast from Data Center → Jobs (procurement.forecast) or npm run proc:forecast -- line=corn, after a calibrated backtest (npm run proc:backtest -- line=corn)' })
     for (const path of ['hedgehog', 'fva', 'live']) {
       const r = await call<{ status: string; message: string }>('GET', `${P}/corn/${path}`)
       expect(r.status, path).toBe(200)

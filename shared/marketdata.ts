@@ -220,8 +220,11 @@ export const MARKET_EXPORT_DATASETS = ['prices_daily', 'contracts', 'contract_ba
 /**
  * Tables owned by other domains, exported verbatim if they exist (one freshness row per table).
  * `proc_documents` (GAIN reports and SRA bulletins with their extracted text) and
- * `proc_release_calendar` are the procurement data layer's; a table is listed here OR above, never
- * in both (it would be reported twice).
+ * `proc_release_calendar` are the procurement data layer's; the five after them are what the
+ * procurement jobs store, for the CFO's analysts (Stage 10): the live forecast vintages, the
+ * forecast backtests' scores, the strategy's recommendations, the decision backtests and the daily
+ * marks. A table is listed here OR above, never in both (it would be reported twice); new names are
+ * appended.
  */
 export const GENERIC_EXPORT_TABLES = [
   'pf_transactions',
@@ -234,6 +237,11 @@ export const GENERIC_EXPORT_TABLES = [
   'ml_runs',
   'proc_documents',
   'proc_release_calendar',
+  'proc_forecast_live',
+  'proc_forecast_scores',
+  'proc_recommendations',
+  'proc_strategy_backtests',
+  'proc_marks',
 ] as const
 export const EXPORT_DATASETS = [...MARKET_EXPORT_DATASETS, ...GENERIC_EXPORT_TABLES] as const
 export type ExportDataset = (typeof EXPORT_DATASETS)[number]

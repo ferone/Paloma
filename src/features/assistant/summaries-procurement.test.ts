@@ -641,7 +641,7 @@ describe('price outlook summary (pure)', () => {
     const noLive = { ...corn, emptyReason: null, fans: { usdT: null, landedPhpT: null } }
     const s = outlookSummary(noLive, 'landedPhpT', 'outlook').summary
     expect(s).toContain(
-      'State: No live fan yet. The backtest is stored (run #12), but no fan is served: no live vintage is stored yet, or the stored one holds none of the methods the fan shows (the run notes say which). The monthly forecast job writes one: Data Center → Jobs → procurement.forecast, or npm run proc:forecast -- line=corn.',
+      'State: No live fan yet. The backtest is stored (run #12), but no fan is served: no live vintage is stored yet, or the stored one holds none of the methods the fan shows (the run notes say which). The monthly forecast job writes one once a calibrated backtest is stored (without one it answers “not forecast” and names both ways out): Data Center → Jobs → procurement.forecast, or npm run proc:forecast -- line=corn.',
     )
     expect(s).toContain('Top methods (h1–3')
     expect(outlookSummary(noLive, 'usdT', 'scorecard').summary).toContain('Leaderboard (h1–3')

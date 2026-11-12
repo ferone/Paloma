@@ -61,8 +61,10 @@ earnings-at-risk), a `proc_marks` row per line and a `proc_marks_group` row writ
 then the scoring of the decisions whose target month has ended and the alerts pass. It reads prices only
 from the local tables (nothing is pulled), never touches a forecast table, writes `tag='DEMO'` when the
 whole book is demo, and answers "skipped: Commodity Procurement is switched off in Settings → Modules"
-when the module is off. The other four jobs arrive with Stages 7–9 and the scheduler entry with Stage 10;
-until then the mark runs on demand from the Jobs page. Formulas: `DATA_MODEL.md`.
+when the module is off. The other jobs arrived with Stages 7–9; since Stage 10 the mark is in the default
+schedule, after the data refresh, the forecast scoring and the month's forecast and before the strategy (an
+install that saved its own schedule keeps its list and ticks the jobs under Data Center → Jobs → Daily
+schedule). Formulas: `DATA_MODEL.md`.
 
 Stage 7 note: `procurement.data.refresh` exists and is in the default schedule right after
 `macro.refresh` (an install that saved its own schedule adds it under Data Center → Jobs → Daily schedule). One run walks
@@ -80,7 +82,7 @@ command line: `npm run proc:backtest -- line=corn` (about two minutes per line),
 (one vintage per line and month, never late and never backdated: a second run answers "already forecast")
 and `npm run proc:score` (the actuals, then the vintages due); `DB_PATH=…` chooses the database as above.
 They run Python (`ml/procurement/run.py`, lite mode; interpreter `PROC_PYTHON`, else `ml/.venv-proc` from
-`npm run proc:venv`, else the metals pipeline's) and join the default schedule with Stage 10. On the first
+`npm run proc:venv`, else the metals pipeline's) and are in the default schedule since Stage 10 (score, then the month's forecast; a saved schedule keeps its own list, and a line without a calibrated backtest is not forecast unless `uncalibrated=yes`). On the first
 real histories the futures curve wins at every horizon, and the Price outlook says so: its fan is the
 futures-implied one with bands from its own past errors. Methods, the promotion gate, the leakage rules,
 the first results and how to read the scorecard: `FORECASTING.md`; licences: `LICENSES.md`.

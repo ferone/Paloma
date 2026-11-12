@@ -14,15 +14,16 @@ import { DATA_SOURCE_IDS } from '../../shared/procurement/dataApi.js'
 import { DRIVER_JOB } from '../../shared/procurement/drivers.js'
 import type { ForecastParams, InputManifest } from '../../shared/procurement/forecast.js'
 import type { StrategyBacktestResult } from '../../shared/procurement/strategy.js'
-import { UsageError, backtestOptions, backtestRows, isCliEntry, main, parseArgs, parseCommand, strategyOptions, strategyRows } from './cli.js'
+import { UsageError, backtestOptions, backtestRows, forecastOptions, isCliEntry, main, parseArgs, parseCommand, strategyOptions, strategyRows } from './cli.js'
 import { readLastRun } from './data/refresh.js'
 import { completeRun, createRun, getRun, listRuns, readLive, readLiveScores } from './forecast/repo.js'
-import { DEFAULT_BUDGET_SEC, DEFAULT_FORECAST_LINES, __setForecastDepsForTests, backtestTimeoutMs, lastOriginKey, type ForecastDeps } from './forecast/service.js'
+import { DEFAULT_BUDGET_SEC, DEFAULT_FORECAST_LINES, __setForecastDepsForTests, backtestTimeoutMs, lastOriginKey, uncalibratedMessage, type ForecastDeps } from './forecast/service.js'
 import {
   BACKTEST_ASOF_FORECAST,
   BACKTEST_BUDGET_STRATEGY,
   BACKTEST_DESCRIPTION,
   BACKTEST_KINDS,
+  BACKTEST_VARIANTS,
   DATA_REFRESH_DESCRIPTION,
   FORECAST_DESCRIPTION,
   FORECAST_FOLDER_JOBS,
@@ -41,7 +42,9 @@ import {
   SKIPPED_MODULE_OFF,
   STRATEGY_DESCRIPTION,
   assertForecastJobsIdle,
+  backtestJobParamsSchema,
   dataRefreshParamsSchema,
+  forecastJobParamsSchema,
   failInterruptedForecastRuns,
   failInterruptedStrategyRuns,
   registerProcurementJobs,
@@ -173,6 +176,29 @@ const zodIssuesOf = (p: Promise<unknown>): Promise<unknown> =>
     (e: unknown) => (e instanceof ZodError ? e.issues.map((i) => [i.code, i.path.join('.'), ...('keys' in i ? [i.keys] : [])]) : `not a ZodError: ${String(e)}`),
   )
 
+/** cli.ts main() with console.log / .error / .table captured: the exit code, what it printed (the forecast describe's own: its deps are stubbed there). */
+async function runCli(argv: string[]): Promise<{ code: number; out: string[]; err: string[]; tables: unknown[] }> {
+  const out: string[] = []
+  const err: string[] = []
+  const tables: unknown[] = []
+  const log = vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => {
+    out.push(a.map(String).join(' '))
+  })
+  const error = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => {
+    err.push(a.map(String).join(' '))
+  })
+  const table = vi.spyOn(console, 'table').mockImplementation((rows: unknown) => {
+    tables.push(rows)
+  })
+  try {
+    return { code: await main(argv), out, err, tables }
+  } finally {
+    log.mockRestore()
+    error.mockRestore()
+    table.mockRestore()
+  }
+}
+
 /** The newest job_runs row of a job, its logs parsed from the detail. */
 const lastJobRun = (name: string): { id: number; state: string; message: string; logs: string[] } => {
   const row = getDb().prepare(`SELECT id, state, message, detail FROM job_runs WHERE name = ? ORDER BY id DESC LIMIT 1`).get(name) as { id: number; state: string; message: string; detail: string | null }
@@ -234,6 +260,24 @@ describe('registerProcurementJobs', () => {
     expect(JOB_DATA_REFRESH).toBe('procurement.data.refresh')
     expect(JOB_DATA_REFRESH).toBe(DRIVER_JOB)
     expect(PROCUREMENT_JOBS[0]).toBe(JOB_DATA_REFRESH)
+  })
+
+  it('procurement.backtest declares its three kinds as variants, forecast first, each a valid params body; no other procurement job declares any', () => {
+    registerProcurementJobs()
+    const jobs = listJobs().filter((j) => (PROCUREMENT_JOBS as readonly string[]).includes(j.name))
+    expect(jobs.find((j) => j.name === JOB_BACKTEST)?.variants).toEqual([
+      { id: 'forecast', label: 'Price forecasts', params: { kind: 'forecast' } },
+      { id: 'strategy', label: 'Decision backtest', params: { kind: 'strategy' } },
+      { id: 'both', label: 'Both (forecasts first)', params: { kind: 'both' } },
+    ])
+    expect(jobs.find((j) => j.name === JOB_BACKTEST)?.variants).toEqual([...BACKTEST_VARIANTS])
+    expect(BACKTEST_VARIANTS.map((v) => v.params.kind)).toEqual([...BACKTEST_KINDS]) // the default kind first
+    for (const v of BACKTEST_VARIANTS) expect(backtestJobParamsSchema.parse(v.params), v.id).toEqual(v.params)
+    expect(jobs.filter((j) => j.variants !== undefined).map((j) => j.name)).toEqual([JOB_BACKTEST])
+    // procurement.forecast takes params.uncalibrated (a boolean), beside line and force.
+    expect(forecastJobParamsSchema.parse({ line: 'corn', force: true, uncalibrated: true })).toEqual({ line: 'corn', force: true, uncalibrated: true })
+    expect(forecastJobParamsSchema.safeParse({ uncalibrated: 'yes' }).error?.issues.map((i) => [i.code, i.path.join('.')])).toEqual([['invalid_type', 'uncalibrated']])
+    expect(FORECAST_DESCRIPTION).toMatch(/a line without a calibrated backtest is not forecast unless params uncalibrated \(params line, force, uncalibrated\)$/)
   })
 
   it('skips itself when the module is off (direct call and through the registry, recorded as succeeded) and runs again once it is back on', async () => {
@@ -495,6 +539,18 @@ describe('the command line (cli.ts)', () => {
     expect(usage(() => parseCommand(['strategies']))).toBe('unknown command "strategies"')
     expect(usage(() => parseCommand(['strategy', 'lines=corn', 'kind=strategy']))).toBe('strategy does not take lines=, kind=')
     expect(usage(() => parseCommand(['forecast', 'asOf=2026-11-12']))).toBe('forecast does not take asOf=')
+  })
+
+  it('forecast: uncalibrated=yes parses beside line= and force= (yes or no, a bare key is yes); no other command takes it', () => {
+    expect(parseCommand(['forecast', 'line=corn', 'uncalibrated=yes'])).toEqual({ cmd: 'forecast', args: { line: 'corn', uncalibrated: 'yes' } })
+    expect(parseCommand(['forecast', 'uncalibrated'])).toEqual({ cmd: 'forecast', args: { uncalibrated: 'yes' } })
+    expect(forecastOptions({})).toEqual({ lines: [...DEFAULT_FORECAST_LINES], force: false, uncalibrated: false })
+    expect(forecastOptions({ line: 'feed_wheat,corn', force: 'yes', uncalibrated: 'yes' })).toEqual({ lines: ['milling_wheat', 'corn'], force: true, uncalibrated: true })
+    expect(forecastOptions({ commodity: 'soymeal', uncalibrated: 'no' })).toEqual({ lines: ['soymeal'], force: false, uncalibrated: false })
+    expect(usage(() => forecastOptions({ uncalibrated: 'maybe' }))).toBe('uncalibrated=maybe: use uncalibrated=yes or uncalibrated=no')
+    expect(usage(() => forecastOptions({ line: 'malt', uncalibrated: 'yes' }))).toBe('malt has no listed future: no price forecast (a cost build-up applies)')
+    expect(usage(() => parseCommand(['score', 'uncalibrated=yes']))).toBe('score does not take uncalibrated=')
+    expect(usage(() => parseCommand(['backtest', 'uncalibrated=yes']))).toBe('backtest does not take uncalibrated=')
   })
 
   it('strategy: any line as named (feed wheat its own run, malt allowed), an as-of never in the future, backtest= and paths= checked', () => {
@@ -1026,7 +1082,8 @@ describe('the forecast jobs', () => {
   it('procurement.forecast closes each month once: the first run stores the due origin, the next answers already forecast, force runs it again keeping the first vintage', async () => {
     seedZc('2024-01-15')
     pinClock('2024-01-15T23:00:00Z')
-    expect(runJob(JOB_FORECAST, { line: 'corn' }).state).toBe('running')
+    // No backtest is stored here: uncalibrated asks for the models' own bands (Stage 10's guard refuses them otherwise).
+    expect(runJob(JOB_FORECAST, { line: 'corn', uncalibrated: true }).state).toBe('running')
     await settled(JOB_FORECAST)
     expect(lastRunOf(JOB_FORECAST)).toMatchObject({ state: 'succeeded', message: expect.stringMatching(/^procurement\.forecast: corn: live forecast for 2023-12-31 \(run \d+\) — 12 vintage\(s\) stored; calibration: no stored backtest/) })
     expect(getSetting(lastOriginKey('corn'), null)).toBe('2023-12-31')
@@ -1039,16 +1096,88 @@ describe('the forecast jobs', () => {
     )
     expect(calls).toHaveLength(1)
 
-    expect(runJob(JOB_FORECAST, { line: 'corn', force: true }).state).toBe('running')
+    expect(runJob(JOB_FORECAST, { line: 'corn', force: true, uncalibrated: true }).state).toBe('running')
     await settled(JOB_FORECAST)
     expect(lastRunOf(JOB_FORECAST).message).toMatch(/— 0 vintage\(s\) stored, 12 already stored for that origin \(the first vintage stays\)/)
     expect(readLive({ commodity: 'corn' })).toHaveLength(12)
   })
 
+  it('procurement.forecast without a calibrated backtest: each line answers not forecast (the guard), reported in the summary and never a failure, nothing stored; params.uncalibrated stores the models’ own bands', async () => {
+    seedZc('2024-01-15')
+    pinClock('2024-01-15T23:00:00Z')
+    const own = "the live bands are the models' own"
+    const noBacktest = uncalibratedMessage('corn', `calibration: no stored backtest — ${own}`, '2024-01-15', '2023-12-31')
+    expect(noBacktest).toBe(
+      `corn: not forecast — calibration: no stored backtest — ${own}; a live vintage is never backdated, so store a calibrated backtest (npm run proc:backtest -- line=corn) and forecast by 2024-01-31, or the 2023-12-31 origin is lost for good (npm run proc:forecast -- line=corn uncalibrated=yes stores the models' own bands for good instead)`,
+    )
+    expect(await zodIssuesOf(runForecastJob(ctx, { line: 'corn', uncalibrated: 'yes' }))).toEqual([['invalid_type', 'uncalibrated']])
+
+    expect(runJob(JOB_FORECAST, { line: 'corn' }).state).toBe('running')
+    await settled(JOB_FORECAST)
+    const one = lastJobRun(JOB_FORECAST)
+    expect(one).toMatchObject({ state: 'succeeded', message: `procurement.forecast: ${noBacktest}` })
+    expect(one.logs).toEqual([noBacktest])
+    const nothingStored = (): void => {
+      expect(listRuns({ kind: 'live' })).toEqual([])
+      expect(readLive()).toEqual([])
+      expect(getSetting(lastOriginKey('corn'), null)).toBeNull()
+      expect(calls.filter((c) => c[0] === 'forecast')).toEqual([])
+    }
+    nothingStored()
+
+    // Every price-run line, as the scheduler starts it: corn refused, the others their own state; the run still succeeds.
+    runJob(JOB_FORECAST)
+    await settled(JOB_FORECAST)
+    const needs = (line: string) => `${line}: needs 96 months of contract history; 0 available — no live forecast`
+    expect(lastRunOf(JOB_FORECAST)).toMatchObject({ state: 'succeeded', message: `procurement.forecast: ${[noBacktest, needs('milling_wheat'), needs('soymeal'), needs('sugar')].join(' · ')}` })
+    nothingStored()
+
+    // The stand-in's backtest names no conformal sidecar: it hands nothing over, and the reason changes with it.
+    runJob(JOB_BACKTEST, { line: 'corn' })
+    await settled(JOB_BACKTEST)
+    const [bt] = listRuns({ kind: 'backtest', commodity: 'corn' })
+    runJob(JOB_FORECAST, { line: 'corn' })
+    await settled(JOB_FORECAST)
+    const noState = uncalibratedMessage('corn', `calibration: backtest run ${bt.id} holds no conformal state (no backtest origin) — ${own}`, '2024-01-15', '2023-12-31')
+    expect(lastRunOf(JOB_FORECAST)).toMatchObject({ state: 'succeeded', message: `procurement.forecast: ${noState}` })
+    nothingStored()
+
+    // params.uncalibrated: the Stage 8 behaviour, the calibration note in the summary; the month closes.
+    runJob(JOB_FORECAST, { line: 'corn', uncalibrated: true })
+    await settled(JOB_FORECAST)
+    expect(lastRunOf(JOB_FORECAST)).toMatchObject({
+      state: 'succeeded',
+      message: expect.stringMatching(new RegExp(`^procurement\\.forecast: corn: live forecast for 2023-12-31 \\(run \\d+\\) — 12 vintage\\(s\\) stored; calibration: backtest run ${bt.id} holds no conformal state`)),
+    })
+    expect(readLive({ commodity: 'corn' })).toHaveLength(12)
+    expect(getSetting(lastOriginKey('corn'), null)).toBe('2023-12-31')
+    expect(calls.map((c) => c[0])).toEqual(['backtest', 'forecast'])
+  })
+
+  it('the CLI forecast command shares the guard: not forecast and exit 0 without a calibrated backtest; uncalibrated=yes stores and prints the fan', async () => {
+    seedZc('2024-01-15')
+    pinClock('2024-01-15T23:00:00Z')
+    const refused = await runCli(['forecast', 'line=corn'])
+    expect(refused.code).toBe(0)
+    expect(refused.err).toEqual([])
+    expect(refused.out).toContain(uncalibratedMessage('corn', "calibration: no stored backtest — the live bands are the models' own", '2024-01-15', '2023-12-31'))
+    expect(refused.tables).toEqual([])
+    expect(listRuns({ kind: 'live' })).toEqual([])
+    expect(calls).toEqual([])
+
+    const stored = await runCli(['forecast', 'line=corn', 'uncalibrated=yes'])
+    expect(stored.code).toBe(0)
+    expect(stored.out).toContainEqual(expect.stringMatching(/^corn: live forecast for 2023-12-31 \(run \d+\) — 12 vintage\(s\) stored; calibration: no stored backtest — the live bands are the models' own$/))
+    expect(stored.tables).toHaveLength(1) // the fan of the stored vintages
+    expect(readLive({ commodity: 'corn' })).toHaveLength(12)
+    expect(calls).toEqual([['forecast', '--data-dir', resolve(tmp, 'corn'), '--origin', '2023-12-31']])
+    expect(listRuns({ kind: 'live' })[0]?.jobRunId).toBeNull() // a command-line run
+  })
+
   it('procurement.score writes the actuals then scores the vintages whose month ended; nothing due is still a success', async () => {
     seedZc('2024-01-15')
     pinClock('2024-01-15T23:00:00Z')
-    runJob(JOB_FORECAST, { line: 'corn' })
+    runJob(JOB_FORECAST, { line: 'corn', uncalibrated: true }) // no backtest stored: the models' own bands, asked for
     await settled(JOB_FORECAST)
     seedZc('2024-02-20')
     vi.setSystemTime(new Date('2024-02-20T23:00:00Z'))
@@ -1082,7 +1211,8 @@ describe('the forecast jobs', () => {
       release()
       await settled(JOB_BACKTEST)
       expect(lastRunOf(JOB_BACKTEST).state).toBe('succeeded')
-      runJob(JOB_FORECAST, { line: 'corn' })
+      // The stand-in's backtest holds no conformal state: uncalibrated keeps this a forecast through run.py.
+      runJob(JOB_FORECAST, { line: 'corn', uncalibrated: true })
       await settled(JOB_FORECAST)
       expect(lastRunOf(JOB_FORECAST).state).toBe('succeeded')
     } finally {
@@ -1220,7 +1350,8 @@ describe('the forecast jobs', () => {
       // A forecast job runs: the decision backtest is refused before it reads or writes anything.
       let release!: () => void
       hold = new Promise<void>((r) => (release = r))
-      expect(runJob(JOB_FORECAST, { line: 'corn' }).state).toBe('running')
+      // No backtest is stored here: uncalibrated keeps the forecast running into run.py (Stage 10's guard would answer first).
+      expect(runJob(JOB_FORECAST, { line: 'corn', uncalibrated: true }).state).toBe('running')
       await vi.waitFor(() => expect(calls).toHaveLength(1), WAIT) // inside run.py
       for (const params of [{ kind: 'strategy' }, { kind: 'both' }]) {
         expect(runJob(JOB_BACKTEST, params).state).toBe('running')

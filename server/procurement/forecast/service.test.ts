@@ -444,7 +444,7 @@ describe('runLiveForecast', () => {
   it('hands the calibration over only when the sidecar on disk is the one the latest backtest stored', async () => {
     seedZc(AS_OF)
     expect(calibrationFor('corn')).toEqual({ path: null, backtestRunId: null, note: "calibration: no stored backtest — the live bands are the models' own" })
-    const first = await runLiveForecast(ctx, 'corn', { asOf: AS_OF, deps })
+    const first = await runLiveForecast(ctx, 'corn', { asOf: AS_OF, uncalibrated: true, deps }) // the Stage 8 behaviour, asked for (the guard refuses it otherwise)
     expect(calls[0].args).not.toContain('--calibration')
     expect(getRun(first.runId!)!.summary!.warnings).toEqual(["calibration: no stored backtest — the live bands are the models' own"])
     expect(first.message).toMatch(/; calibration: no stored backtest/)
@@ -460,22 +460,96 @@ describe('runLiveForecast', () => {
     expect(calibrationFor('sugar')).toEqual({ path: null, backtestRunId: sugar.runId, note: `calibration: backtest run ${sugar.runId} holds no conformal state (no backtest origin) — the live bands are the models' own` })
   })
 
+  it('the uncalibrated guard: no backtest, a backtest without conformal state, a sidecar that is not its run’s — the forecast is refused, nothing stored, the month open; a calibrated backtest then stores the same origin', async () => {
+    seedZc(AS_OF)
+    const dir = resolve(tmp, 'corn')
+    const own = "the live bands are the models' own"
+    const refused = (note: string) => ({
+      line: 'corn',
+      state: 'uncalibrated',
+      runId: null,
+      origin: LIVE_ORIGIN,
+      message:
+        `corn: not forecast — ${note}; a live vintage is never backdated, so store a calibrated backtest (npm run proc:backtest -- line=corn) and forecast by 2024-01-31, ` +
+        `or the ${LIVE_ORIGIN} origin is lost for good (npm run proc:forecast -- line=corn uncalibrated=yes stores the models' own bands for good instead)`,
+    })
+    const nothingStored = (): void => {
+      expect(listRuns({ kind: 'live' })).toEqual([]) // no run row
+      expect(readLive()).toEqual([])
+      expect(getSetting(lastOriginKey('corn'), null)).toBeNull() // the gate is not set: the month stays open
+      expect(calls.filter((c) => c.args[0] === 'forecast')).toEqual([]) // run.py forecast never started
+      expect(existsSync(join(dir, FOLDER_LOCK_FILE))).toBe(false)
+    }
+
+    // 1. No stored backtest. The guard sits after the export (and the waiting state): the hand-off is written, nothing else.
+    expect(await runLiveForecast(ctx, 'corn', { asOf: AS_OF, deps })).toEqual(refused(`calibration: no stored backtest — ${own}`))
+    nothingStored()
+    expect(existsSync(join(dir, 'manifest.json'))).toBe(true)
+    expect(artifact()).toBeUndefined() // nothing published
+
+    // 2. A succeeded backtest whose RESULT holds no conformal state (it names no sidecar).
+    const stateless: ForecastDeps['pipeline'] = fake((cmd, d, args) => (cmd === 'backtest' ? { ...backtestDoc(d, { evidence: ETS_WINS_SHORT }), params: { ...PARAMS, maxOrigins: null, calibrationSha256: null } } : forecastDoc(d, args)), calls)
+    const noState = await runBacktest(ctx, 'corn', { asOf: AS_OF, deps: { ...deps, pipeline: stateless } })
+    expect(getRun(noState.runId!)).toMatchObject({ status: 'succeeded' })
+    expect(await runLiveForecast(ctx, 'corn', { asOf: AS_OF, deps })).toEqual(refused(`calibration: backtest run ${noState.runId} holds no conformal state (no backtest origin) — ${own}`))
+    nothingStored()
+
+    // 3. A calibrated backtest whose sidecar was replaced since.
+    const bt = await runBacktest(ctx, 'corn', { asOf: AS_OF, deps })
+    writeFileSync(join(dir, CALIBRATION_FILE), '{"kind":"aci-state","version":2,"tampered":true}\n')
+    expect(await runLiveForecast(ctx, 'corn', { asOf: AS_OF, deps })).toEqual(refused(`calibration: the conformal state beside backtest run ${bt.runId}'s RESULT is not the one that run stored — ${own}`))
+    nothingStored()
+
+    // The month was left open: a calibrated backtest later in the month stores the refused origin, calibrated.
+    const good = await runBacktest(ctx, 'corn', { asOf: AS_OF, deps })
+    const out = await runLiveForecast(ctx, 'corn', { asOf: '2024-01-31', deps })
+    expect(out).toMatchObject({ state: 'stored', origin: LIVE_ORIGIN, stored: { live: { inserted: 48, ignored: 0 } } })
+    expect(out.message).toBe(`corn: live forecast for ${LIVE_ORIGIN} (run ${out.runId}) — 48 vintage(s) stored`)
+    expect(calls.at(-1)!.args).toEqual(['forecast', '--data-dir', dir, '--origin', LIVE_ORIGIN, '--calibration', join(dir, 'backtest_price_usd.json')])
+    expect(getRun(out.runId!)).toMatchObject({ kind: 'live', status: 'succeeded', params: { calibration: join(dir, 'backtest_price_usd.json') }, summary: { warnings: [] } })
+    expect(calibrationFor('corn')).toMatchObject({ backtestRunId: good.runId, note: null })
+    expect(getSetting(lastOriginKey('corn'), null)).toBe(LIVE_ORIGIN)
+  })
+
+  it('uncalibrated: true stores the models’ own bands with the calibration note, as Stage 8 did; the guard never touches a calibrated, a waiting or a gated line', async () => {
+    seedZc(AS_OF)
+    const dir = resolve(tmp, 'corn')
+    const note = "calibration: no stored backtest — the live bands are the models' own"
+    const out = await runLiveForecast({ ...ctx, runId: 9 }, 'corn', { asOf: AS_OF, uncalibrated: true, deps })
+    expect(out).toMatchObject({ line: 'corn', state: 'stored', origin: LIVE_ORIGIN, stored: { live: { inserted: 48, ignored: 0 } } })
+    expect(out.message).toBe(`corn: live forecast for ${LIVE_ORIGIN} (run ${out.runId}) — 48 vintage(s) stored; ${note}`)
+    expect(calls).toEqual([{ args: ['forecast', '--data-dir', dir, '--origin', LIVE_ORIGIN], dir, timeoutMs: 15 * 60_000 }])
+    expect(getRun(out.runId!)).toMatchObject({ kind: 'live', status: 'succeeded', jobRunId: 9, params: { origin: LIVE_ORIGIN, calibration: null }, summary: { warnings: [note] } })
+    expect(readLive({ commodity: 'corn', origin: LIVE_ORIGIN })).toHaveLength(48)
+    expect(getSetting(lastOriginKey('corn'), null)).toBe(LIVE_ORIGIN)
+    expect(artifact()!.byAsset.corn).toMatchObject({ liveOrigin: LIVE_ORIGIN })
+    // The gate answers before the guard: an origin already forecast is 'already forecast', whatever the calibration.
+    expect(await runLiveForecast(ctx, 'corn', { asOf: AS_OF, deps })).toEqual({ line: 'corn', state: 'already_forecast', runId: null, origin: LIVE_ORIGIN, message: `corn: already forecast for ${LIVE_ORIGIN}` })
+    // A line still waiting for its month's last settles waits, uncalibrated or not.
+    useTestDb()
+    seedZc('2023-12-29')
+    expect((await runLiveForecast(ctx, 'corn', { asOf: '2024-01-02', deps })).state).toBe('waiting')
+    expect(calls).toHaveLength(1)
+  })
+
   it('a forecast RESULT storeResult refuses (another line’s) leaves no vintage, fails the run and keeps the month open', async () => {
     seedZc(AS_OF)
     useFake({ forecast: { commodity: 'soymeal' } })
-    await expect(runLiveForecast(ctx, 'corn', { asOf: AS_OF, deps })).rejects.toThrow(/the RESULT is for soymeal price_usd/)
+    // No backtest is stored here: uncalibrated asks for the models' own bands (the guard refuses them otherwise).
+    await expect(runLiveForecast(ctx, 'corn', { asOf: AS_OF, uncalibrated: true, deps })).rejects.toThrow(/the RESULT is for soymeal price_usd/)
     expect(listRuns({ kind: 'live' })).toEqual([expect.objectContaining({ commodity: 'corn', status: 'failed' })])
     expect(readLive()).toEqual([])
     expect(getSetting(lastOriginKey('corn'), null)).toBeNull()
     useFake()
-    expect((await runLiveForecast(ctx, 'corn', { asOf: AS_OF, deps })).state).toBe('stored') // the month is still open
+    expect((await runLiveForecast(ctx, 'corn', { asOf: AS_OF, uncalibrated: true, deps })).state).toBe('stored') // the month is still open
   })
 
   it('a forecast RESULT holding a point at another origin than the one asked is refused whole: no vintage, the run failed, the month open', async () => {
     seedZc(AS_OF)
     // Every point at the month before the origin asked, each target month aligned to its own origin (the store would take them).
     deps.pipeline = fake((_cmd, dir, args) => forecastDoc(dir, args.map((a) => (a === LIVE_ORIGIN ? '2023-11-30' : a))), calls)
-    await expect(runLiveForecast(ctx, 'corn', { asOf: AS_OF, deps })).rejects.toThrow(
+    // No backtest is stored here: uncalibrated asks for the models' own bands (the guard refuses them otherwise).
+    await expect(runLiveForecast(ctx, 'corn', { asOf: AS_OF, uncalibrated: true, deps })).rejects.toThrow(
       `the forecast RESULT holds 48 point(s) at another origin than the one asked, ${LIVE_ORIGIN}: 2023-11-30 — nothing stored, the month stays open`,
     )
     expect(calls[0].args.slice(3, 5)).toEqual(['--origin', LIVE_ORIGIN])
@@ -489,17 +563,17 @@ describe('runLiveForecast', () => {
       Object.assign((doc.points as Record<string, unknown>[])[0], { origin: '2024-01-31', targetMonth: targetOf('2024-01-31', 1) })
       return doc
     }, calls)
-    await expect(runLiveForecast(ctx, 'corn', { asOf: AS_OF, deps })).rejects.toThrow(`holds 1 point(s) at another origin than the one asked, ${LIVE_ORIGIN}: 2024-01-31`)
+    await expect(runLiveForecast(ctx, 'corn', { asOf: AS_OF, uncalibrated: true, deps })).rejects.toThrow(`holds 1 point(s) at another origin than the one asked, ${LIVE_ORIGIN}: 2024-01-31`)
     expect(readLive()).toEqual([])
     expect(getSetting(lastOriginKey('corn'), null)).toBeNull()
     useFake()
-    expect((await runLiveForecast(ctx, 'corn', { asOf: AS_OF, deps })).state).toBe('stored')
+    expect((await runLiveForecast(ctx, 'corn', { asOf: AS_OF, uncalibrated: true, deps })).state).toBe('stored')
     expect(getSetting(lastOriginKey('corn'), null)).toBe(LIVE_ORIGIN)
   })
 
   it('an earlier as-of never forecasts a past origin, forced or not; the newest origin forecast gates even without its setting', async () => {
     seedZc(AS_OF)
-    await runLiveForecast(ctx, 'corn', { asOf: AS_OF, deps })
+    await runLiveForecast(ctx, 'corn', { asOf: AS_OF, uncalibrated: true, deps }) // no backtest stored: the models' own bands, asked for
     const older = ' — the due origin 2023-06-30 is older and is never forecast late (a vintage is never backdated'
     expect(await runLiveForecast(ctx, 'corn', { asOf: '2023-07-15', deps })).toEqual({ line: 'corn', state: 'already_forecast', runId: null, origin: LIVE_ORIGIN, message: `corn: already forecast for ${LIVE_ORIGIN}${older})` })
     expect(await runLiveForecast(ctx, 'corn', { asOf: '2023-07-15', force: true, deps })).toEqual({
@@ -542,7 +616,7 @@ describe('the hand-off folder lock', () => {
 
   it('a folder another live process works in refuses the backtest, the live forecast and the scoring before anything is exported or opened; the holder’s lock stays', async () => {
     seedZc(AS_OF)
-    await runLiveForecast(ctx, 'corn', { asOf: AS_OF, deps }) // vintages to score later
+    await runLiveForecast(ctx, 'corn', { asOf: AS_OF, uncalibrated: true, deps }) // vintages to score later (no backtest stored: the models' own bands, asked for)
     seedZc('2024-02-20')
     rmSync(join(tmp, 'corn', 'manifest.json'))
     const holder = JSON.stringify({ pid: process.ppid, token: 'feedfacecafebeef', command: 'backtest of corn', startedAt: '2024-02-20T10:00:00.000Z' })
@@ -605,7 +679,7 @@ describe('the hand-off folder lock', () => {
 describe('scoreLive', () => {
   it('writes the actuals, scores the vintages whose month ended against the stored actuals, and has nothing to score the second time', async () => {
     seedZc(AS_OF)
-    await runLiveForecast(ctx, 'corn', { asOf: AS_OF, deps })
+    await runLiveForecast(ctx, 'corn', { asOf: AS_OF, uncalibrated: true, deps }) // no backtest stored: the models' own bands, asked for
     seedZc('2024-02-20') // January 2024 is complete: its h = 1 vintages are due
     const out = await scoreLive(ctx, { asOf: '2024-02-20', deps })
     const dir = resolve(tmp, 'corn')
@@ -638,7 +712,7 @@ describe('scoreLive', () => {
 
   it('a line whose scoring fails is reported, its run failed, and nothing is stored for it', async () => {
     seedZc(AS_OF)
-    await runLiveForecast(ctx, 'corn', { asOf: AS_OF, deps })
+    await runLiveForecast(ctx, 'corn', { asOf: AS_OF, uncalibrated: true, deps }) // no backtest stored: the models' own bands, asked for
     seedZc('2024-02-20')
     const crash: ForecastDeps['pipeline'] = async () => {
       throw new Error('run.py score exited with 2: run.py score: live.csv: bad row')
@@ -710,7 +784,10 @@ function synthExport(dir: string): ForecastExport {
   return { dir, files, manifest: JSON.parse(readFileSync(files.manifest, 'utf8')) as ForecastExport['manifest'], counts: { target: 0, strip: 0, wasdePrice: 0, covariates: 0, regimes: 0 } }
 }
 
-describe('the real pipeline', () => {
+// The one test here that starts Python (synth.py, then run.py; resolveProcPython's import probe too). A plain
+// npm test runs it; PROC_SKIP_REAL_PIPELINE=1 skips it before its body runs, so a gate that must not start
+// Python (Stage 10's) keeps every other test of this file.
+describe.skipIf(process.env.PROC_SKIP_REAL_PIPELINE === '1')('the real pipeline', () => {
   it('runs run.py backtest --max-origins on a synth.py folder and stores its RESULT through storeResult', { timeout: 300_000 }, async ({ skip }) => {
     vi.stubEnv('PROC_PYTHON', process.env.PROC_PYTHON?.trim() || 'python')
     __resetProcPythonForTests()

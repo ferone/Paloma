@@ -427,6 +427,38 @@ describe('freshness: the procurement data layer', () => {
     expect(generic().map((r) => r.lastJob)).toEqual([DATA_REFRESH, DATA_REFRESH])
   })
 
+  it('lists the procurement jobs’ stores as generic tables, each named by the job that writes it, never by the domain’s latest job; the window checks have no job', () => {
+    const STORES = ['proc_forecast_live', 'proc_forecast_scores', 'proc_recommendations', 'proc_strategy_backtests', 'proc_marks']
+    // Appended after the data layer's two tables (Stage 10); the AI window checks are generated on demand and not exported.
+    expect(GENERIC_EXPORT_TABLES.slice(10)).toEqual(STORES)
+    expect(GENERIC_EXPORT_TABLES).not.toContain('proc_window_checks')
+    const stores = (today = '2026-11-12') => freshness(today).rows.filter((r) => STORES.includes(r.dataset))
+    // Empty: one '—' row each, no job named, no tolerance (the Data Center reads them Empty, then Reference).
+    expect(stores()).toEqual(STORES.map((dataset) => ({ dataset, source: '—', exists: true, rows: 0, symbols: 0, from: null, to: null, lastJob: null, ageDays: null, stale: false, maxAgeDays: null })))
+
+    // Every procurement job has succeeded, the data refresh the newest of all, and a later forecast failed: each table
+    // names its own writer's latest success (before Stage 10 the generic fallback 'procurement.%' would have named the refresh).
+    jobRun('procurement.backtest', 'succeeded', '2026-11-10 09:00:00')
+    jobRun('procurement.score', 'succeeded', '2026-11-11 22:40:00')
+    jobRun('procurement.forecast', 'succeeded', '2026-11-11 22:41:00')
+    jobRun('procurement.mark', 'succeeded', '2026-11-11 22:42:00')
+    jobRun('procurement.strategy', 'succeeded', '2026-11-11 22:43:00')
+    jobRun('procurement.data.refresh', 'succeeded', '2026-11-11 23:59:00')
+    jobRun('procurement.forecast', 'failed', '2026-11-12 01:00:00')
+    expect(Object.fromEntries(stores().map((r) => [r.dataset, r.lastJob]))).toEqual({
+      proc_forecast_live: { name: 'procurement.forecast', finishedAt: '2026-11-11T22:41:00Z' },
+      proc_forecast_scores: { name: 'procurement.backtest', finishedAt: '2026-11-10T09:00:00Z' },
+      proc_recommendations: { name: 'procurement.strategy', finishedAt: '2026-11-11T22:43:00Z' },
+      proc_strategy_backtests: { name: 'procurement.backtest', finishedAt: '2026-11-10T09:00:00Z' },
+      proc_marks: { name: 'procurement.mark', finishedAt: '2026-11-11T22:42:00Z' },
+    })
+
+    // Coverage reads each table's date column (export.ts dateColumn): the marks by as-of; the score rows carry none.
+    ensureProcurement()
+    getDb().exec(`INSERT INTO proc_marks (as_of, commodity, prices, coverage, exposure) VALUES ('2026-11-10', 'corn', '{}', '{}', '{}'), ('2026-11-11', 'corn', '{}', '{}', '{}'), ('2026-11-11', 'soymeal', '{}', '{}', '{}')`)
+    expect(stores().find((r) => r.dataset === 'proc_marks')).toEqual({ dataset: 'proc_marks', source: '—', exists: true, rows: 3, symbols: 0, from: '2026-11-10', to: '2026-11-11', lastJob: { name: 'procurement.mark', finishedAt: '2026-11-11T22:42:00Z' }, ageDays: 1, stale: false, maxAgeDays: null })
+  })
+
   it('shows what part B changes on the seeded database: the adapters’ sources and the three new datasets', () => {
     seedFrozenDatabase()
     const rows = freshness('2026-10-01').rows

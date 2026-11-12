@@ -55,7 +55,9 @@
 //   recommendation recorded with every benchmark null could never be scored. On a fresh demo
 //   database the lines whose chain is incomplete (the freight proxies npm run proc:data stores, the
 //   landed-params handling input) are reported under `unresolved` and recorded by the next run once
-//   the chain exists — the budgets already behave this way.
+//   the chain exists. The FY2027 budgets are built on the first run only (seedBudgets returns early
+//   once any FY2027 DEMO budget exists), so a line skipped then stays unbudgeted until the demo book
+//   is cleared and seeded again.
 // - clearDemo() is repo.deleteDemoRows(): every DEMO row goes, the audit rows stay (append-only) and
 //   are reported as kept, the AI window checks stay (a spend ledger; their card link turns NULL), live
 //   rows and the stored strip are untouched.

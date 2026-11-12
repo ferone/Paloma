@@ -547,7 +547,7 @@ export const GLOSSARY: GlossaryEntry[] = [
     aliases: ['p10 cap', 'p10', 'p10 rule', 'cap at p10', 'capped at p10', 'capped', 'low case', 'cap binding', 'over-hedging', 'over hedging', 'p10 cap breach'],
     short: 'Hard rule: price-protected cover may never exceed the P10 (low-case) requirement, so a demand shortfall never leaves the group over-hedged.',
     body: p(
-      'Demand is uncertain: **P10** is the low case, P50 the central and P90 the high. Cover above the low case is a position the business may not need — a speculative hedge if demand falls short. So the one policy rule that cannot be edited is: **price-protected tonnes ≤ P10 tonnes**.',
+      'Demand is uncertain: **P10** is the low case, P50 the central and P90 the high. Cover above the low case is a position the business may not need — a speculative hedge if demand falls short. So the one hard rule the policy editor cannot change is: **price-protected tonnes ≤ P10 tonnes** (the three BSP rules on FX hedges are fixed too).',
       `The cap is P10 ÷ P50 of the month. For a modeled month the P10–P90 band is ±${pct(HBAND.h1Pct)} one month out, ±${pct(HBAND.h12Pct)} at 12 months and ±${pct(HBAND.h24Pct)} at 24, so the cap is ${pct(1 - HBAND.h1Pct)}, ${pct(1 - HBAND.h12Pct)} and ${pct(1 - HBAND.h24Pct)}. The corridor's maximum becomes min(band max, cap); when the cap sits below the band minimum the floor drops to it and the month reads **Capped at P10**.`,
       `A breach raises an alert, the strategy engine clips any proposal at the cap, and an approval that would create or worsen a breach goes to the ${BREACH_TIER} whatever its size.`,
     ),
@@ -590,7 +590,7 @@ export const GLOSSARY: GlossaryEntry[] = [
     aliases: ['cfar', 'cfar95', 'cfar 95', 'cost at risk', 'cost-at-risk', 'p95', 'budget at risk', 'probability over budget', 'monte carlo', 'earnings at risk'],
     short: 'How much more than expected the next 12 months could cost in a bad case: the 95th percentile of the simulated cost minus its mean, in pesos.',
     body: p(
-      "CFaR95 = P95 − expected cost of the requirement over the horizon (12 months by default): what a 1-in-20 bad path adds to the average spend. It comes from a seeded **Monte Carlo** of correlated monthly moves in the five price factors, the FOB basis and the peso rates, centred on each month's reference cost (its budget, else the landed futures strip). Covered tonnes cost their locked price on every path; open tonnes move with the market and FX.",
+      "CFaR95 = P95 − expected cost of the requirement over the horizon (12 months by default): what a 1-in-20 bad path adds to the average spend. It comes from a seeded **Monte Carlo** of correlated monthly moves in the five price factors, the FOB basis and the peso rates, centred on each month's reference cost (its budget, else the landed futures strip). Covered tonnes carry no price shock (their price is locked), but still move with the peso when the month's FX leg is open (derivative cover, or a foreign-currency contract without a locked rate); open tonnes move with the market and FX.",
       "**P(cost > budget)** is the share of paths above the budget, not computed when a month lacks a budget row. The same seed always gives the same figures. On the Strategy page it runs twice on the same paths — the book as it stands, then with the recommended tonnes covered — so the difference is the risk the proposals remove. The decision backtest's *CFaR95 ₱/t* is another statistic: P95 − mean of its rolling 12-month cost per tonne.",
       'Limits: lognormal moves without jumps or mean reversion, volatilities from short histories shrunk toward priors, a basis never estimated — a drought or a war shock lies outside it.',
     ),
@@ -915,9 +915,9 @@ export const GLOSSARY: GlossaryEntry[] = [
     term: 'National share check',
     title: 'National share sanity check',
     aliases: ['national share', 'national balance', 'share of national', 'national share sanity', 'check scale', 'scale check', 'smc central', 'psd balance'],
-    short: "The modeled 12-month requirement as a share of the country's balance (USDA PSD, GAIN, WITS): a scale check, flagged outside 10–25 %.",
+    short: "The modeled 12-month requirement as a share of the country's balance (USDA PSD; World Bank WITS for malt): a scale check, flagged outside 10–25 %.",
     body: p(
-      "Because the volumes are modeled, the Requirements page checks their scale against the country: the line's 12-month central (the resolved P50 from the as-of month) ÷ the national balance — corn total domestic use, wheat imports, soybean meal imports, malt imports or centrifugal sugar production, from USDA PSD, GAIN and the World Bank's WITS.",
+      "Because the volumes are modeled, the Requirements page checks their scale against the country: the line's 12-month central (the resolved P50 from the as-of month) ÷ the national balance — corn total domestic use, wheat imports, soybean meal imports, malt imports or centrifugal sugar production, from USDA PSD (the World Bank's WITS for malt).",
       "A share outside **10–25 %** — the range a buyer of this size plausibly holds — gets a *Check scale* chip. It is a sanity check, not a forecast: if the share looks wrong, enter the client's real tonnage over the modeled cells. A window the stored months cover only partly is annualised (× 12 ÷ the months covered) and says so.",
     ),
     more: 'server/procurement/requirements.ts nationalShare, NATIONAL_TOTALS (approximate; refresh after each WASDE or PSD release; none for molasses or ethanol); src/features/procurement/pages/requirements-helpers.ts SHARE_BAND (lowPct 10, highPct 25), shareOutside.',

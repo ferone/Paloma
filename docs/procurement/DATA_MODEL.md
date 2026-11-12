@@ -78,8 +78,9 @@ and are not described here.
   `proc_coefficients`, `proc_policy_versions` and `proc_decision_outcomes` have none (outcomes
   are counted through their decisions; the demo seed writes policy v1 only).
 - The demo seed writes `tag = 'DEMO'` on every row it creates. `clearDemo` deletes by tag and
-  keeps the audit rows (the triggers would abort anyway); the sourced reference rows are
-  re-ensured afterwards, so a clear never leaves the reference tables empty.
+  keeps the audit rows (the triggers would abort anyway) and the AI window checks
+  (`proc_window_checks`: a spend ledger the monthly AI cap sums; their card link turns NULL); the
+  sourced reference rows are re-ensured afterwards, so a clear never leaves the reference tables empty.
 - A DEMO write never replaces a live row on the sourced reference tables (tariffs, freight routes,
   landed params, FX forwards, policy events) or on `proc_requirements`: the repository refuses it
   with a `ProcInvariantError` and the live row is untouched. A live write over a DEMO row promotes

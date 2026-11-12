@@ -271,3 +271,44 @@ policy ladder's case is discipline and risk, not timing.
   requirement in the horizon.
 - Cost at risk with the recommended cover against the book as it stands (95 % CFaR over twelve months): corn ₱4.2 B → ₱3.6 B,
   wheat ₱3.6 B → ₱2.2 B, soybean meal ₱5.0 B → ₱3.0 B; the chance that corn's cost exceeds budget moves from 44 % to 43 %.
+
+## 14. The AI window check (Stage 10)
+
+**Is this window aligned?** on a strategy card asks the AI analyst to judge that one proposal against the
+data the page shows. It is advisory: it never changes the card's action, tonnes, confidence, validation,
+clips, sizing or approval; it is not a lens of the decision engine (the recommendations are insert-only and
+the decision backtest can never contain a language model); and the page's AI summary never includes it, so
+the page reading's cache is untouched.
+
+- **What it reads.** The eight trusted blocks of the Strategy page for the card's commodity, in order —
+  Recommendations, Requirements & coverage, Prices & curve, Seasonality & windows, Landed cost (the line in
+  focus only: a feed wheat or molasses card is told it has no landed cost of its own), Cost at risk, WASDE
+  balance, COT positioning — each with its data date or NOT AVAILABLE; the glossary entries the card's words
+  call for, with the procurement core; and the card itself in full as PROPOSED WINDOW (line, month and lead,
+  the book — DEMO or live —, action, tonnes and tranches, instrument, confidence, validation, agreement and
+  window score, coverage, expected saving and worst case, the card's text, chips and policy rows, and its own
+  counter-argument).
+- **What it answers** (JSON, prompt version 1): a verdict (aligned, partly aligned, not aligned), the stance it
+  would take (buy now, layer in, wait), a thesis, up to five supporting points each citing a block and an
+  exact figure, up to three risks, **the strongest case against its own stance** (required), up to three
+  things to watch, and a confidence. The server marks each point *in the data* when every number it cites
+  appears in the blocks or the proposal (dates and month labels are figures of their own, a hyphen is never
+  a minus, a minus before a currency stays with the amount), counts an off-data thesis or dissent in the
+  footnote, and computes whether the stance agrees with the card. A reply with an invalid verdict, stance or
+  confidence, or an empty thesis or dissent, is stored as a failed attempt.
+- **Which cards.** Buy-now, layer and wait cards of the line's latest succeeded strategy run, made on the book
+  as it now stands, whose delivery month has not passed — never an SRA-regulated line (sugar, molasses: "the
+  SRA regime sets this line's cover, not the market"). Any other card says why instead of offering the button.
+- **Stored once, reused while nothing changed.** The cache key holds the prompt version, the line, the month and
+  action, a digest of the judged text, the book's tag, the newest data date and a digest of the eight block
+  texts — so a check goes stale whenever the data shown change, dated or not, and is shown dimmed with
+  Regenerate and its cost. The model is not in the key.
+- **Cost and the cap.** One check is about 4–5k prompt tokens (estimated as 7,000 + 900 completion), a few cents.
+  It shares the monthly AI cap with the assistant, the AI reports and the page readings (`monthSpendUsd` sums the
+  four tables); from 80 % of the cap the fallback model answers, and at 100 % the card shows the cap message in
+  place of every paid button (the POST would answer 402 without a call). A failed attempt is stored and billed
+  like a successful one. A demo clear keeps the checks: they are the spend record (their card link turns NULL).
+- **Endpoints.** `GET /api/procurement/strategy/recommendations/:id/window-check` never bills (fresh, or stale
+  with the latest check, the estimate and the model; ineligible with the reason; NotConfigured without an
+  OpenRouter key); `POST …/window-check {force?}` answers the stored fresh check unless `force`, else runs one
+  check. No admin PIN, like a page reading; the online demo gate lets a remote guest run one the same way.

@@ -97,13 +97,25 @@ to committee turns one into a draft contract or option, submits it and records t
 transaction. On the first real histories no timing rule beats buying ratably with significance, and every
 card says so. Signals, rules, the seam, the decision backtest and the first results: `STRATEGY.md`.
 
+Stage 10 note: the AI Analyst and the assistant read every procurement page from trusted server blocks
+(`server/procurement/ai-blocks.ts`: the same views the page shows, dated by their data, nothing when the
+module is off), and the assistant's glossary carries the module's 34 terms — each page lists its own under
+"Terms on this page", and a word with a fund sense (carry, basis) is explained in the procurement sense on
+these pages. A strategy card offers **Is this window aligned?**, an advisory AI check that states its
+strongest case against, is stored and reused while the card and its data are unchanged, shares the monthly
+AI cap and never changes the card (`STRATEGY.md` §14). The default schedule now runs the forecast scoring,
+the month's live forecast, the mark and the strategy after the data and quant jobs; a live forecast without
+a calibrated backtest is refused unless `uncalibrated=yes`; the Data Center's Run offers the backtest's kind
+(price forecasts, decision backtest or both) and exports the live forecasts, scores, recommendations,
+decision backtests and marks.
+
 ## 7. Demo dataset
 
 `DB_PATH=data/demo.db npm run proc:seed-demo` (never the real database; the seed refuses `gold.db`,
 and without `DB_PATH` it exits 1). Every demo row carries `tag='DEMO'` and the Demo-book chip; prices
 come from stored history or a dated snapshot table (`proc_price_snapshots`, dated 2026-11-06), never
 invented and never written into the market-data tables. Seeding twice yields identical counts (the audit
-rows stay and are reported); `clearDemo` deletes by tag, keeps the audit chain and refuses while a live
+rows stay and are reported); `clearDemo` deletes by tag, keeps the audit chain and the AI window checks (a spend ledger) and refuses while a live
 row still references a demo row. Run the server with the same `DB_PATH` and, for a procurement-only demo,
 `MODULES=procurement`. The 20–30 minute walk-through is in `DEMO.md` (Stage 11). A fresh demo database
 prices only what its snapshots cover: a decision whose three benchmarks all fail to resolve, and a

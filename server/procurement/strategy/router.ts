@@ -22,6 +22,14 @@
 // - GET /:line/cfar — the CFaR before / after stored by the latest run (never re-simulated on a read).
 // - POST /run { asOf?, line?, paths? } → 202 starting procurement.strategy; a future as-of is refused
 //   (400): a run dated in the future would make every later run stale for the seam.
+// - The AI window check of one card (Stage 10, ../ai/windowCheck.ts), registered BEFORE the /:line
+//   routes, no admin PIN (as the analyst's page reading): GET /recommendations/:id/window-check never
+//   bills — the fresh check of the card on the current data, else `stale` with the card's latest check,
+//   the estimate and the model; POST /recommendations/:id/window-check { force? } runs one paid check
+//   unless a fresh one exists (or `force`), 402 `capped` without a request when the monthly AI cap is
+//   used up, `failed` for a stored, billed failed attempt. Both answer NotConfigured (200) without an
+//   OpenRouter key, `ineligible` (200) with the reason for a card the check is not offered on, 404 for an
+//   unknown card and 400 for a malformed id or body. Advisory: nothing here changes a recommendation.
 import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 import type { Provenance } from '../../../shared/api.js'
@@ -29,6 +37,7 @@ import { PROC_COMMODITIES, commoditySchema, isoDateSchema, type ProcCommodityId 
 import type { CfarView, WindowCalendarView } from '../../../shared/procurement-views.js'
 import type { StrategyBacktestResult } from '../../../shared/procurement/strategy.js'
 import { UnknownJobError, runJob } from '../../jobs/registry.js'
+import { lookupWindowCheck, requestWindowCheck } from '../ai/windowCheck.js'
 import { currentPolicy } from '../repo.js'
 import { readCarrySignal } from './carry.js'
 import { strategyBacktestRead, type BacktestRead } from './recommend.js'
@@ -101,6 +110,10 @@ const FUTURE = 'the as-of must not be after today: a run dated in the future wou
 const asOfQuery = z.object({ asOf: isoDateSchema.refine(notFuture, { message: FUTURE }).optional() })
 /** POST /run: the job's params, the as-of never after today. */
 export const strategyRunBodySchema = strategyJobParamsSchema.refine((b) => b.asOf == null || notFuture(b.asOf), { message: FUTURE, path: ['asOf'] })
+/** The card a window-check route names. */
+const recommendationParams = z.object({ id: z.coerce.number().int().positive() })
+/** POST /recommendations/:id/window-check: only `force` (generate again although a fresh check exists). */
+export const windowCheckBodySchema = z.strictObject({ force: z.boolean().optional() })
 
 const emptyRun = (line: ProcCommodityId): string => `No strategy run yet for ${PROC_COMMODITIES[line].label}: ${STRATEGY_RUN_FIX}`
 
@@ -133,6 +146,25 @@ export function createStrategyRouter(wrap: StrategyRouteWrap): Router {
       const status = runJob(JOB_STRATEGY, body)
       const out: StrategyRunAccepted = { job: status.name, state: status.state, startedAt: status.startedAt, asOf: body.asOf ?? null, line: body.line ?? null }
       res.status(202).json(out)
+    }),
+  )
+
+  // The AI window check of one card (header), before the /:line routes.
+  router.get(
+    '/recommendations/:id/window-check',
+    route((req, res) => {
+      const { id } = recommendationParams.parse(req.params)
+      res.json(lookupWindowCheck(id))
+    }),
+  )
+
+  router.post(
+    '/recommendations/:id/window-check',
+    route(async (req, res) => {
+      const { id } = recommendationParams.parse(req.params)
+      const body = windowCheckBodySchema.parse(req.body ?? {})
+      const out = await requestWindowCheck(id, body)
+      res.status(out.httpStatus).json(out.body)
     }),
   )
 

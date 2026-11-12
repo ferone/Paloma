@@ -42,6 +42,24 @@ describe('budget', () => {
     expect(monthSpendUsd(now)).toBeCloseTo(0.85)
   })
 
+  it('counts the procurement AI window checks as the fourth table — succeeded or failed, this month only — and the cap reads them', () => {
+    useTestDb()
+    const db = getDb()
+    db.prepare("INSERT INTO ai_chat_messages (session_id, role, content, cost_usd, created_at) VALUES ('s1', 'assistant', 'a', 0.5, '2026-10-02T10:00:00Z')").run()
+    db.prepare("INSERT INTO ai_reports (kind, metal, model, prompt_hash, request, status, cost_usd, created_at) VALUES ('ask', 'gold', 'm', 'h', '{}', 'succeeded', 0.25, '2026-10-05T00:00:00Z')").run()
+    db.prepare("INSERT INTO ai_analyses (cache_key, route, asset, model, summary_digest, status, cost_usd, created_at) VALUES ('k', '/quant', 'gold', 'm', 'd', 'succeeded', 0.06, '2026-10-07T00:00:00Z')").run()
+    const wc = db.prepare("INSERT INTO proc_window_checks (cache_key, commodity, window_id, model, prompt_version, status, response, error, cost_usd, created_at) VALUES ('k', 'corn', '2027-03:layer', 'm', 1, ?, ?, ?, ?, ?)")
+    wc.run('succeeded', '{}', null, 0.034, '2026-10-09T00:00:00Z')
+    wc.run('failed', null, 'the reply had no verdict', 0.031, '2026-10-10T00:00:00Z')
+    wc.run('failed', null, 'OpenRouter HTTP 400', null, '2026-10-11T00:00:00Z')
+    wc.run('succeeded', '{}', null, 4, '2026-09-30T23:59:59Z')
+    const now = new Date('2026-10-15T12:00:00Z')
+    expect(monthSpendUsd(now)).toBeCloseTo(0.5 + 0.25 + 0.06 + 0.034 + 0.031)
+    // A month of window checks alone can use the cap up: every AI feature shares it.
+    wc.run('succeeded', '{}', null, 4.2, '2026-10-12T00:00:00Z')
+    expect(decideBudget(monthSpendUsd(now), SETTINGS).state).toBe('capped')
+  })
+
   it('defaults: cap $10, fallback model, main model from the AI settings', () => {
     useTestDb()
     const s = getAssistantSettings()

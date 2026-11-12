@@ -210,7 +210,7 @@ describe('RecommendationCard', () => {
         <RecommendationCard recommendation={layer} onAction={vi.fn()} />
       </AssistantCtx.Provider>,
     )
-    fireEvent.click(screen.getByRole('button', { name: 'Ask the AI analyst whether this window still holds' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discuss this card with the assistant' }))
     expect(open).toHaveBeenCalledWith(expect.stringMatching(/whether the layer in window for Mar ’27 corn still holds given the WASDE and COT release dates/))
   })
 

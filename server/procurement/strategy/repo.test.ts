@@ -1003,21 +1003,26 @@ describe('demo clear', () => {
     insertStrategyBacktests(demoBacktest, STRATEGY_IDS.map((s) => result(s)))
     const demoLp = newRun('lp', { tag: 'DEMO' })
     insertLpRun({ runId: demoLp, species: 'poultry', asOf: AS_OF, inputs: {}, solution: null, shadowPrices: null, breakevens: null, status: 'infeasible' })
-    insertWindowCheck({ cacheKey: 'k1', commodity: 'corn', windowId: '2027-03:layer', recommendationId: linked.id, model: 'm', fallback: false, promptVersion: 1, status: 'succeeded', response: {}, context: [], rawText: null, error: null, tokens: null, costUsd: 0.04, unsupportedCount: 0, serverAsOf: '2026-11-11' })
+    const demoCheck = insertWindowCheck({ cacheKey: 'k1', commodity: 'corn', windowId: '2027-03:layer', recommendationId: linked.id, model: 'm', fallback: false, promptVersion: 1, status: 'succeeded', response: {}, context: [], rawText: null, error: null, tokens: null, costUsd: 0.04, unsupportedCount: 0, serverAsOf: '2026-11-11' })
     const liveCheck = insertWindowCheck({ cacheKey: 'k2', commodity: 'corn', windowId: '2027-09:wait', recommendationId: other.id, model: 'm', fallback: false, promptVersion: 1, status: 'succeeded', response: {}, context: [], rawText: null, error: null, tokens: null, costUsd: 0.04, unsupportedCount: 0, serverAsOf: '2026-11-11', tag: 'live' })
     const liveRun = newRun()
     const [liveRec] = insertRecommendations(liveRun, [LAYER])
     done(liveRun)
 
-    expect(demoCounts()).toMatchObject({ proc_strategy_runs: 3, proc_recommendations: 2, proc_strategy_backtests: 5, proc_lp_runs: 1, proc_window_checks: 1, proc_approvals: 1, proc_decisions: 1 })
+    expect(demoCounts()).toMatchObject({ proc_strategy_runs: 3, proc_recommendations: 2, proc_strategy_backtests: 5, proc_lp_runs: 1, proc_approvals: 1, proc_decisions: 1 })
+    // The window checks are a spend ledger (the monthly AI cap sums them): never counted as demo rows, never cleared.
+    expect(demoCounts()).not.toHaveProperty('proc_window_checks')
     const deleted = deleteDemoRows()
-    expect(deleted).toMatchObject({ proc_window_checks: 1, proc_recommendations: 2, proc_strategy_backtests: 5, proc_lp_runs: 1, proc_strategy_runs: 3, proc_decisions: 1, proc_approvals: 1 })
+    expect(deleted).toMatchObject({ proc_recommendations: 2, proc_strategy_backtests: 5, proc_lp_runs: 1, proc_strategy_runs: 3, proc_decisions: 1, proc_approvals: 1 })
+    expect(deleted).not.toHaveProperty('proc_window_checks')
     expect(Object.entries(demoCounts()).filter(([t, n]) => n > 0 && t !== 'proc_audit_log')).toEqual([])
     expect(getRecommendation(linked.id)).toBeNull()
     expect(getStrategyRun(demoRun)).toBeNull()
     expect(getRecommendation(liveRec.id)).not.toBeNull()
     expect(latestRecommendations('corn')?.run.id).toBe(liveRun)
-    expect(getWindowCheck(liveCheck.id)).toMatchObject({ recommendationId: null, tag: 'live', costUsd: 0.04 }) // the billed row stays
+    // Both billed rows stay, each without its deleted card; the DEMO one keeps its tag.
+    expect(getWindowCheck(demoCheck.id)).toMatchObject({ recommendationId: null, tag: 'DEMO', costUsd: 0.04 })
+    expect(getWindowCheck(liveCheck.id)).toMatchObject({ recommendationId: null, tag: 'live', costUsd: 0.04 })
     expect(db.pragma('foreign_key_check')).toEqual([])
   })
 

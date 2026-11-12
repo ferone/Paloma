@@ -146,7 +146,7 @@ export function RecommendationCard({ recommendation: r, onAction, pending = fals
           onClick={() => assistant.open(askPrompt(`whether the ${RECOMMENDATION_ACTION_LABEL[r.action].toLowerCase()} window for ${monthLabel(r.deliveryMonth)} ${PROC_COMMODITIES[r.line].short.toLowerCase()} still holds given the WASDE and COT release dates`))}
           className="no-print mt-1.5 text-2xs text-faint underline decoration-dotted underline-offset-2 hover:text-brand"
         >
-          Ask the AI analyst whether this window still holds
+          Discuss this card with the assistant
         </button>
       )}
 

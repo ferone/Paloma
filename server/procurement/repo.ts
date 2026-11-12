@@ -1712,13 +1712,14 @@ export function acknowledgeAlert(id: number, by: Actor): Alert | null {
 // ---------------------------------------------------------------------------
 
 /**
- * Every proc_ table with a tag column, children before parents (the FK-safe delete order). The 087
- * strategy tables (written by strategy/repo.ts) lead: a window check before the recommendation it
- * read, a run's recommendations, backtest and LP rows before the run, and a recommendation before
- * the decision and the approval the seam linked it to (their foreign keys carry no ON DELETE action).
+ * Every proc_ table with a tag column, children before parents (the FK-safe delete order), but one:
+ * proc_window_checks is a spend ledger (the monthly AI cap sums its cost_usd), so a demo clear keeps
+ * its DEMO rows and the deleted card's recommendation_id turns NULL (087: ON DELETE SET NULL). The
+ * 087 strategy tables (written by strategy/repo.ts) lead: a run's recommendations, backtest and LP
+ * rows before the run, and a recommendation before the decision and the approval the seam linked it
+ * to (their foreign keys carry no ON DELETE action).
  */
 const TAGGED_TABLES = [
-  'proc_window_checks',
   'proc_recommendations',
   'proc_strategy_backtests',
   'proc_lp_runs',

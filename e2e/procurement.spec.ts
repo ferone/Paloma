@@ -441,6 +441,31 @@ test.describe('procurement', () => {
     await expect(page.getByRole('button', { name: /^Read this page/ })).toHaveCount(0)
   })
 
+  // Stage 10: the advisory AI window check under a strategy card. The e2e API blanks the OpenRouter key, so the
+  // card says so and offers no paid check, and the API answers not configured to the lookup and to the click alike.
+  test('the AI window check on a strategy card shows its not-configured state and never offers a paid check', async ({ page }) => {
+    const errors = watchConsole(page)
+    await openSection(page, '/procurement/strategy')
+    await expect(page.getByRole('heading', { name: 'Recommended actions' })).toBeVisible()
+    const view = await liveJson<StrategyLive>(page, '/api/procurement/views/strategy?asset=corn')
+    expect(view.recommendations.length, 'e2e/run-strategy.ts stored corn cards').toBeGreaterThan(0)
+    // The featured card's check (a later month's row looks its check up only once opened).
+    const check = page.getByRole('region', { name: /^AI window check, recommendation \d+$/ }).first()
+    await expect(check).toBeVisible()
+    await expect(check).toContainText('AI not configured: add an OpenRouter key in Settings → API keys')
+    await expect(check.getByRole('link', { name: 'Settings → API keys' })).toHaveAttribute('href', '/settings')
+    await expect(page.getByRole('button', { name: /Is this window aligned/ })).toHaveCount(0)
+    await expect(check.getByRole('button')).toHaveCount(0)
+    const id = view.recommendations[0].id
+    const url = `/api/procurement/strategy/recommendations/${id}/window-check`
+    for (const r of [await page.request.get(url), await page.request.post(url, { data: {} })]) {
+      expect(r.status()).toBe(200)
+      expect(await r.json()).toMatchObject({ status: 'not_configured', missing: ['OPENROUTER_API_KEY'] })
+    }
+    await page.waitForLoadState('networkidle').catch(() => {})
+    expect(errors, 'console errors').toEqual([])
+  })
+
   test('/procurement renders without horizontal overflow @mobile', async ({ page }) => {
     const errors = watchConsole(page)
     await openSection(page, '/procurement')

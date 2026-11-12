@@ -37,7 +37,11 @@ export default function AssistantPanel({ open, onClose, prefill, registry, fetch
   const qc = useQueryClient()
   const chat = useChat({
     fetchImpl,
-    onDone: (d: AssistantDone) => qc.setQueryData<AssistantUsage>(['assistant', 'usage'], (u) => (u ? { ...u, monthSpendUsd: d.monthSpendUsd, capUsd: d.capUsd } : u)),
+    onDone: (d: AssistantDone) => {
+      qc.setQueryData<AssistantUsage>(['assistant', 'usage'], (u) => (u ? { ...u, monthSpendUsd: d.monthSpendUsd, capUsd: d.capUsd } : u))
+      // The answer may cross the 80 % or 100 % line: re-read the usage so its state follows (the window check's paid buttons read it).
+      void qc.invalidateQueries({ queryKey: ['assistant', 'usage'] })
+    },
   })
   const [input, setInput] = useState('')
   const [web, setWeb] = useState(false)

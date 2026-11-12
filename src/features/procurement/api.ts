@@ -1,6 +1,8 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { z } from 'zod'
 import { isModuleDisabled } from '@shared/api'
+import type { AssistantUsage } from '@shared/assistant'
+import type { WindowCheckRequest, WindowCheckResponse } from '@shared/procurement/windowCheck'
 import type { AssetId } from '@shared/universe'
 import {
   LADDER_LABEL,
@@ -71,6 +73,7 @@ export const procKeys = {
   landedCost: (params: LandedCostQuoteParams | null) => [...ROOT, 'landed-cost', params] as const,
   approvals: () => [...ROOT, 'approvals'] as const,
   audit: () => [...ROOT, 'audit', 'verify'] as const,
+  windowCheck: (recommendationId: number) => [...ROOT, 'window-check', recommendationId] as const,
 }
 
 // ── Reads ───────────────────────────────────────────────────────────────────
@@ -174,6 +177,44 @@ export function useAuditVerify() {
   return useQuery({
     queryKey: procKeys.audit(),
     queryFn: async () => (await api.get<AuditVerifyResponse>(url(PROC_VIEW_PATHS.auditVerify))).data,
+  })
+}
+
+// ── AI window check of a strategy card (Stage 10): a free lookup per card, a paid check on a click ──
+
+const windowCheckUrl = (recommendationId: number) => url(`/strategy/recommendations/${recommendationId}/window-check`)
+
+/** GET …/window-check: the card's check on the current data, its stale one, why it is not offered, or NotConfigured. Never bills; `enabled` defers it until the card is on screen. */
+export function useWindowCheck(recommendationId: number, enabled = true) {
+  return useQuery({
+    queryKey: procKeys.windowCheck(recommendationId),
+    enabled,
+    staleTime: 60_000,
+    queryFn: async () => (await api.get<WindowCheckResponse>(windowCheckUrl(recommendationId))).data,
+  })
+}
+
+/**
+ * POST …/window-check: one paid check (or the fresh one already stored). 120 s timeout (a model with
+ * ~7k tokens in outlasts the 15 s default); the 402 `capped` answer is data, not an error. Advisory, so
+ * it invalidates nothing of the module: a fresh answer becomes the card's lookup, and the month's spend
+ * follows it in the assistant's usage — read again after every billed attempt (a new check or a failed
+ * one), after a capped answer and after a request that errored (a timed-out call may still have been
+ * billed), so the budget's state (fallback, capped) is the server's.
+ */
+export function useRequestWindowCheck(recommendationId: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (body: WindowCheckRequest) =>
+      (await api.post<WindowCheckResponse>(windowCheckUrl(recommendationId), body, { timeout: 120_000, validateStatus: (s) => s === 200 || s === 402 })).data,
+    onSuccess: (data) => {
+      if (data.status === 'fresh') {
+        qc.setQueryData(procKeys.windowCheck(recommendationId), data)
+        qc.setQueryData<AssistantUsage>(['assistant', 'usage'], (u) => (u ? { ...u, monthSpendUsd: data.monthSpendUsd, capUsd: data.capUsd } : u))
+      }
+      if ((data.status === 'fresh' && !data.cached) || data.status === 'failed' || data.status === 'capped') void qc.invalidateQueries({ queryKey: ['assistant', 'usage'] })
+    },
+    onError: () => void qc.invalidateQueries({ queryKey: ['assistant', 'usage'] }),
   })
 }
 

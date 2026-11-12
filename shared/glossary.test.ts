@@ -3,6 +3,14 @@ import { GLOSSARY, PROCUREMENT_PAGES, glossaryEntry, glossaryForPage, isProcurem
 import { DEFAULT_DOA, DEFAULT_HORIZON_BAND, DEFAULT_POLICY, MIN_SCORED_ORIGINS, PERSONAS, PERSONA_LABEL, PROC_COMMODITIES, TRANSITIONS } from './procurement.js'
 import { HEDGEHOG_BACKTEST_VINTAGES } from './procurement/forecast.js'
 import { SIGNAL_WEIGHTS, STRATEGY_LABEL } from './procurement/strategy.js'
+import {
+  WINDOW_CHECK_CONFIDENCES,
+  WINDOW_CHECK_INELIGIBLE,
+  WINDOW_CHECK_LIMITS,
+  WINDOW_CHECK_NOT_CONFIGURED_TEXT,
+  WINDOW_CHECK_PROMPT_VERSION,
+  WINDOW_CHECK_VERDICT_LABEL,
+} from './procurement/windowCheck.js'
 import { UNIVERSE } from './universe.js'
 
 // The shared glossary (Stage 10, decision 15): ids, links and the procurement entries' contract —
@@ -126,6 +134,28 @@ describe('glossary', () => {
     expect(glossaryEntry('cot-crowding').body).not.toContain('ethanol have no COT market')
     // the window check's eligibility includes decision 23's book tag
     expect(glossaryEntry('window-check').body).toContain("a buy-now, layer or wait card of the line's latest run, made on the book as it now stands (a demo book or a live one)")
+  })
+
+  it('states the AI window check as the code runs it (A5): labels, confidence, reasons, the not-configured wording, stale and billed attempts', () => {
+    const e = glossaryEntry('window-check')
+    for (const label of Object.values(WINDOW_CHECK_VERDICT_LABEL)) expect(e.body).toContain(`*${label}*`)
+    expect(e.body).toContain(`its confidence (${WINDOW_CHECK_CONFIDENCES[0]}, ${WINDOW_CHECK_CONFIDENCES[1]} or ${WINDOW_CHECK_CONFIDENCES[2]})`)
+    expect(e.body).toContain('supporting points each marked *in the data* or *not found in the data*')
+    expect(e.body).toContain('landed cost (of the line in focus only)')
+    expect(e.body).toContain('billed to the shared monthly AI budget (failed attempts too)')
+    expect(e.body).toContain('shows as stale, dimmed, with Regenerate and its cost')
+    // The key holds the blocks' text (an edit under the same date makes a check stale), and the capped card offers no paid button.
+    expect(e.body).toContain('once the data move on — a new figure, even one entered under the same date — the last check shows as stale')
+    expect(e.more).toContain("the book's tag, the data date and the text of the eight blocks, never the model")
+    expect(e.body).toContain("once the month's AI budget is used up the card says so in place of its paid button")
+    expect(e.more).toContain('a demo clear keeps them, without their cards: the cap sums them')
+    expect(WINDOW_CHECK_NOT_CONFIGURED_TEXT.startsWith('AI not configured')).toBe(true)
+    expect(e.body).toContain('*AI not configured*')
+    for (const reason of [WINDOW_CHECK_INELIGIBLE.replaced, WINDOW_CHECK_INELIGIBLE.bookChanged, WINDOW_CHECK_INELIGIBLE.regulated]) expect(e.more).toContain(`'${reason}'`)
+    expect(e.more).toContain(`WINDOW_CHECK_PROMPT_VERSION ${WINDOW_CHECK_PROMPT_VERSION}`)
+    expect(e.more).toContain(`about ${WINDOW_CHECK_LIMITS.estimatePromptTokens.toLocaleString('en-US')} prompt and ${WINDOW_CHECK_LIMITS.estimateCompletionTokens} completion tokens`)
+    expect(e.more).toContain('never the model')
+    expect(e.pages).toEqual(['/procurement/strategy'])
   })
 })
 

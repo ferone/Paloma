@@ -16,6 +16,7 @@ import { procErrorMessage, useStrategy, useSubmitRecommendation, useTransition a
 import { RangeBars } from '../components/RangeBars'
 import { RecommendationCard } from '../components/RecommendationCard'
 import { WindowCalendar } from '../components/WindowCalendar'
+import { WindowCheck } from '../components/WindowCheck'
 import { useDerivation } from '../components/derivation-context'
 import { ACTION_LABEL } from '../components/units'
 import { usePersona, useProcurementAsset } from '../hooks'
@@ -244,6 +245,7 @@ function CardBlock({ r, backtest, ctl, anchor = true }: { r: RecommendationView;
           </dl>
         )}
       </div>
+      <WindowCheck recommendationId={r.id} action={r.action} />
       {open && <ActionForm rec={r} action={open.action} onCancel={ctl.cancel} onDone={(text) => ctl.finish(r.id, text)} />}
       {ctl.done?.id === r.id && (
         <p role="status" className="text-xs text-foreground">

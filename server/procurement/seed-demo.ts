@@ -57,7 +57,8 @@
 //   landed-params handling input) are reported under `unresolved` and recorded by the next run once
 //   the chain exists — the budgets already behave this way.
 // - clearDemo() is repo.deleteDemoRows(): every DEMO row goes, the audit rows stay (append-only) and
-//   are reported as kept, live rows and the stored strip are untouched.
+//   are reported as kept, the AI window checks stay (a spend ledger; their card link turns NULL), live
+//   rows and the stored strip are untouched.
 // - The CLI refuses the real database: a resolved path whose basename is gold.db, or DB_PATH unset.
 import { basename } from 'node:path'
 import { dbPath } from '../db/client.js'
@@ -660,7 +661,7 @@ export async function seedDemo(opts: SeedOptions = {}): Promise<SeedReport> {
   }
 }
 
-/** Remove every DEMO row (repo deleteDemoRows): the audit rows stay and are reported as `proc_audit_log_kept`; live rows and the stored strip are untouched. */
+/** Remove every DEMO row (repo deleteDemoRows): the audit rows stay and are reported as `proc_audit_log_kept`, the AI window checks stay (a spend ledger; their card link turns NULL); live rows and the stored strip are untouched. */
 export function clearDemo(): Record<string, number> {
   return deleteDemoRows()
 }

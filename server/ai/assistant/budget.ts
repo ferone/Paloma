@@ -4,10 +4,13 @@ import { getDb } from '../../db/client.js'
 import { getSetting, readArtifact, setSetting } from '../../db/repo.js'
 import { cleanModelId, getAiSettings, isValidModelId } from '../settings.js'
 
-// Assistant budget: a monthly USD cap on OpenRouter spend (assistant chats +
-// AI analyst reports + page readings). At 80% of the cap the cheaper fallback
-// model answers; at 100% the assistant refuses until the next UTC month or a
-// higher cap. $10 covers both modules' page readings (≈ $0.02 each) for a month.
+// Assistant budget: a monthly USD cap on OpenRouter spend, summed over four tables:
+// ai_chat_messages (assistant chats), ai_reports (AI analyst reports), ai_analyses
+// (page readings) and proc_window_checks (the procurement strategy cards' AI window
+// checks, Stage 10). Failed attempts count: every table stores the cost of each try.
+// At 80% of the cap the cheaper fallback model answers; at 100% every AI feature
+// refuses until the next UTC month or a higher cap. $10 covers both modules' page
+// readings (≈ $0.02 each) for a month.
 
 export const DEFAULT_CAP_USD = 10
 export const DEFAULT_FALLBACK_MODEL = 'google/gemini-2.5-flash'
@@ -67,7 +70,7 @@ export function monthStartIso(now = new Date()): string {
   return `${now.toISOString().slice(0, 7)}-01T00:00:00Z`
 }
 
-/** OpenRouter spend this UTC month: assistant messages + AI analyst reports + page readings. */
+/** OpenRouter spend this UTC month: assistant messages + AI analyst reports + page readings + procurement window checks. */
 export function monthSpendUsd(now = new Date()): number {
   const since = monthStartIso(now)
   const row = getDb()
@@ -75,9 +78,10 @@ export function monthSpendUsd(now = new Date()): number {
       `SELECT
          (SELECT COALESCE(SUM(cost_usd), 0) FROM ai_chat_messages WHERE created_at >= ?) +
          (SELECT COALESCE(SUM(cost_usd), 0) FROM ai_reports WHERE created_at >= ?) +
-         (SELECT COALESCE(SUM(cost_usd), 0) FROM ai_analyses WHERE created_at >= ?) AS total`,
+         (SELECT COALESCE(SUM(cost_usd), 0) FROM ai_analyses WHERE created_at >= ?) +
+         (SELECT COALESCE(SUM(cost_usd), 0) FROM proc_window_checks WHERE created_at >= ?) AS total`,
     )
-    .get(since, since, since) as { total: number }
+    .get(since, since, since, since) as { total: number }
   return row.total
 }
 

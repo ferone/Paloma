@@ -1,7 +1,8 @@
 // Repository of the procurement STRATEGY tables (migration 087): strategy runs, the recommendations
 // of a recommend run, the decision-backtest rows of a backtest run, feed LP runs and AI window
 // checks. The ONLY place that reads or writes them (the demo clear of ../repo.ts deletes their DEMO
-// rows: TAGGED_TABLES). Decisions a reader must know:
+// rows, the AI window checks excepted — a spend ledger the monthly cap sums, their card link turning
+// NULL: TAGGED_TABLES). Decisions a reader must know:
 // - Run lifecycle, as forecast/repo.ts: createStrategyRun() opens a run 'running'; rows are added only
 //   while it runs (every insert* refuses a finished run, so a completed run never changes);
 //   completeStrategyRun() → 'succeeded' and failStrategyRun() → 'failed' leave 'running' only.
@@ -1385,5 +1386,21 @@ export function findLatestWindowCheck(commodity: ProcCommodityId, windowId: stri
   const row = getDb()
     .prepare(`SELECT ${WC_COLS} FROM proc_window_checks WHERE commodity = ? AND window_id = ? AND status = 'succeeded' ORDER BY id DESC LIMIT 1`)
     .get(commodity, windowId) as WindowCheckDbRow | undefined
+  return row == null ? null : toWindowCheck(row)
+}
+
+/**
+ * The newest SUCCEEDED check stored under a cache key, or null: the window check's freshness lookup
+ * (Stage 10, ai/windowCheck.ts: the key covers the prompt version, the line, the window, the judged
+ * text, the book's tag, the data date and the text of the blocks read, never the model).
+ */
+export function findFreshWindowCheckByKey(cacheKey: string): WindowCheckRecord | null {
+  const row = getDb().prepare(`SELECT ${WC_COLS} FROM proc_window_checks WHERE cache_key = ? AND status = 'succeeded' ORDER BY id DESC LIMIT 1`).get(cacheKey) as WindowCheckDbRow | undefined
+  return row == null ? null : toWindowCheck(row)
+}
+
+/** The newest SUCCEEDED check of one recommendation whatever its data day (shown as stale), or null. */
+export function findLatestWindowCheckForRecommendation(recommendationId: number): WindowCheckRecord | null {
+  const row = getDb().prepare(`SELECT ${WC_COLS} FROM proc_window_checks WHERE recommendation_id = ? AND status = 'succeeded' ORDER BY id DESC LIMIT 1`).get(recommendationId) as WindowCheckDbRow | undefined
   return row == null ? null : toWindowCheck(row)
 }

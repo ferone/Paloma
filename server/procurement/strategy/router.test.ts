@@ -1,7 +1,8 @@
 // HTTP tests of the strategy router (createStrategyRouter), mounted here by hand at
 // /api/procurement/strategy with the module's own error wrapper and an ensureProcurement middleware (the
 // real mount in server/procurement/router.ts is a later unit's): the empty states, the read routes over
-// a run stored by runStrategy, and POST /run with a stand-in for the procurement.strategy job. One fresh
+// a run stored by runStrategy, POST /run with a stand-in for the procurement.strategy job, and the AI
+// window check of a card (Stage 10) in every status, OpenRouter replaced by an injected fetch. One fresh
 // in-memory database per test; no network, no Python.
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -10,14 +11,19 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { getDb, useTestDb } from '../../db/client.js'
 import { upsertContractBars, upsertMacro } from '../../db/shared-repo.js'
 import { jobStatus, registerJob, type JobContext } from '../../jobs/registry.js'
-import { addMonths, monthRange } from '../../../shared/procurement.js'
+import { addMonths, monthRange, type ProcCommodityId } from '../../../shared/procurement.js'
+import type { ReleaseRow } from '../../../shared/procurement/releases.js'
 import type { StrategyBacktestResult } from '../../../shared/procurement/strategy.js'
+import { WINDOW_CHECK_INELIGIBLE, type WindowCheckResponse } from '../../../shared/procurement/windowCheck.js'
+import { NOT_CONFIGURED } from '../../ai/service.js'
+import { __setWindowCheckDeps } from '../ai/windowCheck.js'
+import { upsertReleases } from '../data/repo.js'
 import { tradingCoverMonth } from '../forecast/targets.js'
 import { contractSymbol } from '../prices.js'
 import { ensureProcurement, upsertBudgets, upsertRequirements } from '../repo.js'
 import { wrap } from '../router.js'
 import { carryPair } from './carry.js'
-import { completeStrategyRun, createStrategyRun, insertStrategyBacktests } from './repo.js'
+import { completeStrategyRun, createStrategyRun, insertRecommendations, insertStrategyBacktests, type RecommendationInput } from './repo.js'
 import { createStrategyRouter, type StrategyBacktestResponse, type StrategyCfarResponse, type StrategyLineResponse, type StrategyRunAccepted } from './router.js'
 import { readSeasonalSignal } from './seasonal.js'
 import { JOB_STRATEGY, NO_STRATEGY_BACKTEST, REGULATED_WORLD_PRICE_REASON, SUGAR_NO_BACKTEST, runStrategy } from './service.js'
@@ -350,5 +356,220 @@ describe('POST /run', () => {
     expect(busy.body).toMatchObject({ error: 'busy' })
     release()
     hold = null
+  })
+})
+
+describe('GET and POST /recommendations/:id/window-check (the AI window check, Stage 10)', () => {
+  const NOW = new Date('2026-11-12T12:00:00Z')
+  const RUN_AS_OF = '2026-11-05'
+  const SAVED = { key: process.env.OPENROUTER_API_KEY, modules: process.env.MODULES }
+  const FORBIDDEN = (async () => {
+    throw new Error('no network in this test')
+  }) as typeof fetch
+  const REPLY = {
+    verdict: 'aligned',
+    stance: 'layer',
+    thesis: 'The card layers 12,000 t into a month covered at 71.76% against an 85% target.',
+    supporting: [{ text: 'Cover is 71.76% against an 85% target.', evidence: 'PROPOSED WINDOW · 71.76%' }],
+    risks: ['No WASDE balance is stored.'],
+    dissent: 'The value chip is MODELED and the forecast tilt is absent, so waiting costs little.',
+    watch: ['The next WASDE'],
+    confidence: 'low',
+  }
+  /** OpenRouter as a counter: every call answers `reply` with `cost`. */
+  const ai = { calls: 0, reply: '', cost: 0 }
+  const fetchImpl = (async () => {
+    ai.calls++
+    return new Response(JSON.stringify({ choices: [{ message: { content: ai.reply }, finish_reason: 'stop' }], usage: { total_tokens: 7_400, cost: ai.cost } }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }) as typeof fetch
+
+  const LAYER: RecommendationInput = {
+    commodity: 'corn',
+    asOf: RUN_AS_OF,
+    deliveryMonth: '2027-03',
+    action: 'layer',
+    tonnes: 12_000,
+    tonnesRange: [8_000, 16_000],
+    instrument: 'cfr_basis_fix_futures',
+    tranches: { count: 1, cadenceDays: 7, completeBy: '2026-11-12' },
+    confidence: 'medium',
+    expectedSavingVsRatablePhpPerT: { mean: 420, ciLo: -110, ciHi: 950, n: 150 },
+    worstCasePhpPerT: -2_600,
+    validation: 'failed',
+    evidence: [{ kind: 'value', label: 'ZC 4-year inflation-adjusted percentile', value: '27th (buy below the 30th)', asOf: '2026-11-04', stance: 'supports', modeled: true, source: 'contract_bars ZCZ26' }],
+    counterArgument: 'The curve carries $5/t to March.',
+    agreementScore: 0.6,
+    clips: [],
+    coverage: { current: 71.76, target: 85, min: 70, max: 90.91, p10Cap: 90.91 },
+    policyVersion: 1,
+    text: 'Layer in 12,000 t of Mar 2027 corn as a CFR basis contract.',
+    modeled: true,
+    provenance: { source: 'proc_strategy_runs (2026-11-05)', asOf: RUN_AS_OF, modeled: true },
+    horizon: 5,
+    score: 1.5,
+    lead: 4,
+    requiredTier: 'head_procurement',
+  }
+
+  /** One card in its own recommend run of `commodity` (completed unless `running`); returns its id. */
+  function card(over: Partial<RecommendationInput> = {}, opts: { commodity?: ProcCommodityId; tag?: 'live' | 'DEMO'; running?: boolean; asOf?: string } = {}): number {
+    const commodity = opts.commodity ?? 'corn'
+    const asOf = opts.asOf ?? RUN_AS_OF
+    const run = createStrategyRun({ kind: 'recommend', commodity, asOf, params: {}, manifest: {}, policyVersion: 1, tag: opts.tag })
+    const [rec] = insertRecommendations(run, [{ ...LAYER, asOf, ...over, commodity }])
+    if (!opts.running) completeStrategyRun(run, { summary: {} })
+    return rec.id
+  }
+  const path = (id: number | string): string => `${P}/recommendations/${id}/window-check`
+  const rows = () => getDb().prepare('SELECT status, cost_usd AS cost FROM proc_window_checks ORDER BY id').all()
+  const checkId = (b: WindowCheckResponse): number => (b as { check: { id: number } }).check.id
+
+  /** WASDE-676 and -677 (10 November: after the run's as-of) of the corn tables. */
+  function insertWasde(): void {
+    const row = (attribute: string, region: string, vintage: string, pub: string, values: [number, number], unit: string): ReleaseRow[] =>
+      (['2025/26', '2026/27'] as const).map((marketYear, i) => ({ source: 'wasde', report: 'WASDE', seriesKey: `WASDE:Corn:${region}:${attribute}`, effectiveDate: i === 0 ? '2025-09-01' : '2026-09-01', pubTimestamp: pub, vintage, value: values[i], unit, meta: { marketYear, projEstFlag: i === 0 ? 'Est.' : 'Proj.' } }))
+    for (const [vintage, pub] of [
+      ['676', '2026-10-09T17:00:00Z'],
+      ['677', '2026-11-10T17:00:00Z'],
+    ] as const) {
+      upsertReleases([...row('Production', 'United States', vintage, pub, [16964, 15_893], 'Million Bushels'), ...row('Ending Stocks', 'United States', vintage, pub, [2095, 1_758], 'Million Bushels'), ...row('StocksToUse', 'United States', vintage, pub, [0.1273, 0.1082], 'ratio')])
+    }
+  }
+
+  beforeEach(() => {
+    ensureProcurement()
+    process.env.OPENROUTER_API_KEY = 'test-key'
+    delete process.env.MODULES
+    Object.assign(ai, { calls: 0, reply: JSON.stringify(REPLY), cost: 0.034 })
+    __setWindowCheckDeps({ fetchImpl, now: () => NOW })
+  })
+
+  afterAll(() => {
+    __setWindowCheckDeps({ fetchImpl: FORBIDDEN })
+    if (SAVED.key === undefined) delete process.env.OPENROUTER_API_KEY
+    else process.env.OPENROUTER_API_KEY = SAVED.key
+    if (SAVED.modules === undefined) delete process.env.MODULES
+    else process.env.MODULES = SAVED.modules
+  })
+
+  it('without an OpenRouter key both answer not configured (200) and nothing is called', async () => {
+    const id = card()
+    delete process.env.OPENROUTER_API_KEY
+    expect(await call('GET', path(id))).toEqual({ status: 200, body: NOT_CONFIGURED })
+    expect(await call('POST', path(id), {})).toEqual({ status: 200, body: NOT_CONFIGURED })
+    expect(ai.calls).toBe(0)
+    expect(rows()).toEqual([])
+  })
+
+  it('an unknown card is a 404; a malformed id or body a 400; nothing is called', async () => {
+    expect(await call('GET', path(999_999))).toEqual({ status: 404, body: { error: 'not_found', message: 'recommendation 999999 not found' } })
+    expect((await call('POST', path(999_999), {})).status).toBe(404)
+    const id = card()
+    for (const bad of ['abc', '0', '1.5']) expect((await call('GET', path(bad))).status, bad).toBe(400)
+    expect((await call('POST', path(id), { force: 'yes' })).status).toBe(400)
+    expect((await call('POST', path(id), { bogus: 1 })).status).toBe(400)
+    expect(ai.calls).toBe(0)
+  })
+
+  it('ineligible (200) with the reason, for each reason, on the GET and the POST, without a call', async () => {
+    const replaced = card()
+    card() // the newer corn run
+    const running = card({}, { running: true })
+    const demo = card({}, { commodity: 'soymeal', tag: 'DEMO' })
+    const restrict = card({ action: 'restrict' }, { commodity: 'milling_wheat' })
+    const sugar = card({}, { commodity: 'sugar' })
+    const past = card({ deliveryMonth: '2026-10', lead: 0 }, { commodity: 'feed_wheat', asOf: '2026-10-05' })
+    const cases: [number, string][] = [
+      [replaced, WINDOW_CHECK_INELIGIBLE.replaced],
+      [running, WINDOW_CHECK_INELIGIBLE.notSucceeded],
+      [demo, WINDOW_CHECK_INELIGIBLE.bookChanged],
+      [restrict, WINDOW_CHECK_INELIGIBLE.action],
+      [sugar, WINDOW_CHECK_INELIGIBLE.regulated],
+      [past, WINDOW_CHECK_INELIGIBLE.past],
+    ]
+    for (const [id, start] of cases) {
+      for (const method of ['GET', 'POST'] as const) {
+        const r = await call<{ status: string; reason: string }>(method, path(id), method === 'POST' ? {} : undefined)
+        expect(r.status, `${method} ${start}`).toBe(200)
+        expect(r.body.status, start).toBe('ineligible')
+        expect(r.body.reason.startsWith(start), `${r.body.reason} starts with ${start}`).toBe(true)
+      }
+    }
+    expect((await call('GET', path(sugar))).body).toEqual({ status: 'ineligible', reason: "the SRA regime sets this line's cover, not the market" })
+    expect((await call<{ reason: string }>('GET', path(past))).body.reason).toBe('its delivery month has passed (2026-10; today is 2026-11-12)')
+    expect(ai.calls).toBe(0)
+    expect(rows()).toEqual([])
+  })
+
+  it('fresh: the GET offers the click, the POST checks once (fresh, not cached), then the GET and a second POST serve it cached without a call', async () => {
+    const id = card()
+    const before = await call<WindowCheckResponse>('GET', path(id))
+    expect(before).toEqual({ status: 200, body: { status: 'stale', check: null, estimateUsd: null, model: expect.stringMatching(/\//) } })
+    const post = await call<WindowCheckResponse>('POST', path(id), {})
+    expect(post.status).toBe(200)
+    expect(post.body).toMatchObject({ status: 'fresh', cached: false, capUsd: 10, check: { recommendationId: id, windowId: '2027-03:layer', status: 'succeeded', verdict: 'aligned', stance: 'layer', agrees: true, confidence: 'low', costUsd: 0.034, serverAsOf: RUN_AS_OF } })
+    expect(ai.calls).toBe(1)
+    const got = await call<WindowCheckResponse>('GET', path(id))
+    expect(got.body).toMatchObject({ status: 'fresh', cached: true, capUsd: 10 })
+    expect(checkId(got.body)).toBe(checkId(post.body))
+    const again = await call<WindowCheckResponse>('POST', path(id), {})
+    expect(again.body).toMatchObject({ status: 'fresh', cached: true })
+    expect(checkId(again.body)).toBe(checkId(post.body))
+    expect(ai.calls).toBe(1)
+    expect(rows()).toEqual([{ status: 'succeeded', cost: 0.034 }])
+  })
+
+  it('force makes a new row with a new call', async () => {
+    const id = card()
+    const first = await call<WindowCheckResponse>('POST', path(id), {})
+    const forced = await call<WindowCheckResponse>('POST', path(id), { force: true })
+    expect(forced.body).toMatchObject({ status: 'fresh', cached: false })
+    expect(checkId(forced.body)).not.toBe(checkId(first.body))
+    expect(ai.calls).toBe(2)
+    expect(rows()).toEqual([
+      { status: 'succeeded', cost: 0.034 },
+      { status: 'succeeded', cost: 0.034 },
+    ])
+  })
+
+  it('stale with the latest: once a WASDE published after the run moves the data date, the GET serves the last check with the model a click would use', async () => {
+    const id = card()
+    const first = await call<WindowCheckResponse>('POST', path(id), {})
+    insertWasde()
+    const stale = await call<WindowCheckResponse>('GET', path(id))
+    expect(stale.status).toBe(200)
+    expect(stale.body).toMatchObject({ status: 'stale', estimateUsd: null, model: expect.stringMatching(/\//), check: { id: checkId(first.body), serverAsOf: RUN_AS_OF, verdict: 'aligned' } })
+    const next = await call<WindowCheckResponse>('POST', path(id), {})
+    expect(next.body).toMatchObject({ status: 'fresh', cached: false, check: { serverAsOf: '2026-11-10' } })
+    expect(ai.calls).toBe(2)
+  })
+
+  it('capped: 402 with the message and no call, nothing stored; the GET keeps answering', async () => {
+    const id = card()
+    getDb().prepare("INSERT INTO ai_chat_messages (session_id, role, content, cost_usd) VALUES ('s', 'assistant', 'x', 10)").run()
+    const r = await call<WindowCheckResponse>('POST', path(id), {})
+    expect(r.status).toBe(402)
+    expect(r.body).toEqual({ status: 'capped', message: 'The AI budget is used up ($10.00 of $10.00). It resets on the 1st (UTC), or raise the cap in Settings → Assistant.', monthSpendUsd: 10, capUsd: 10 })
+    expect(ai.calls).toBe(0)
+    expect(rows()).toEqual([])
+    expect((await call<WindowCheckResponse>('GET', path(id))).body).toMatchObject({ status: 'stale', check: null })
+  })
+
+  it('failed: an invalid reply is stored and billed (200 failed) and counted in the month’s spend; the GET still offers the click', async () => {
+    const id = card()
+    ai.reply = JSON.stringify({ ...REPLY, confidence: 'medium' })
+    ai.cost = 0.031
+    const r = await call<WindowCheckResponse>('POST', path(id), {})
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ status: 'failed', check: { recommendationId: id, status: 'failed', verdict: null, costUsd: 0.031, error: 'The reply\'s confidence "medium" is not one of high, moderate, low.' } })
+    expect(rows()).toEqual([{ status: 'failed', cost: 0.031 }])
+    expect((await call<WindowCheckResponse>('GET', path(id))).body).toMatchObject({ status: 'stale', check: null })
+    // The next click calls again (a failed row is never fresh), and the spend counts both attempts.
+    ai.reply = JSON.stringify(REPLY)
+    ai.cost = 0.034
+    const ok = await call<WindowCheckResponse>('POST', path(id), {})
+    expect(ok.body).toMatchObject({ status: 'fresh', cached: false })
+    expect((ok.body as { monthSpendUsd: number }).monthSpendUsd).toBeCloseTo(0.065)
+    expect(ai.calls).toBe(2)
   })
 })

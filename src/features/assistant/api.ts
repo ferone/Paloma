@@ -115,6 +115,9 @@ export function useReadPage() {
       if (isNotConfigured(data)) return
       qc.setQueryData(analystKey(normalizeRoute(req.route), req.asset ?? null, summaryDigest(req.page.summary)), data)
       if (data.status === 'fresh') qc.setQueryData<AssistantUsage>(['assistant', 'usage'], (u) => (u ? { ...u, monthSpendUsd: data.monthSpendUsd, capUsd: data.capUsd } : u))
+      // A billed reading (fresh or failed) may cross the 80 % or 100 % line: re-read the usage so its state
+      // (ok / fallback / capped) follows, which the window check's paid buttons read.
+      if (data.status === 'fresh' || data.status === 'failed') void qc.invalidateQueries({ queryKey: ['assistant', 'usage'] })
     },
   })
 }

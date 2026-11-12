@@ -656,6 +656,18 @@ export interface ContractFilter {
   tag?: ProcTag
 }
 
+/**
+ * The day's next free book id: CT-20261110-001, HG-20261110-002 … (contracts CT, hedges HG; `taken` holds
+ * the ids already in the book). Shared by the router's book creates and the strategy seam's drafts.
+ */
+export function nextBookId(prefix: 'CT' | 'HG', taken: ReadonlySet<string>): string {
+  const day = nowIso().slice(0, 10).replace(/-/g, '')
+  for (let n = 1; ; n++) {
+    const id = `${prefix}-${day}-${String(n).padStart(3, '0')}`
+    if (!taken.has(id)) return id
+  }
+}
+
 /** Contracts by line, entity, status list (an empty list matches none; omit it for all), delivery window and tag. */
 export function listContracts(f: ContractFilter = {}): Contract[] {
   const w = new Filter()

@@ -13,7 +13,10 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 // the corn item is found by its title); and the tests run in file order on one worker, so the
 // approval and the policy version they write stay in the throwaway database for the later tests,
 // a CI retry (one, on the same database) finds the corn item already approved and skips to the
-// final assertions, and the policy edit comes last.
+// final assertions, and the policy edit comes last. Stage 9: e2e/run-strategy.ts runs the strategy
+// once after the seed, so the Strategy tabs read stored runs, the Overview names the headline card and
+// the desk sends a REAL recommendation to committee (after the persona flow, which counts 6 approvals;
+// a retry sends the next card the server still offers).
 
 // Offline mode answers some live-quote endpoints with errors on purpose; the
 // browser logs those as failed resources. Anything else is a real failure.
@@ -25,6 +28,18 @@ const FX_BUDGET = '63.65'
 const FX_DERIVATION = 'Budget USD/PHP (12-month forward-strip average)'
 
 type Band = { p10: number; p50: number; p90: number }
+
+/** The fields of GET /views/strategy (shared/procurement-views.ts StrategyView) the Strategy specs read. */
+type StrategyLive = {
+  runId: number | null
+  calendar: { components: { gated: boolean }[] }
+  recommendations: { id: number; sizeT: number; allowedActions: string[] }[]
+  coverageGap: unknown[]
+  seasonal: unknown
+  landed: { totalPhpT: number; legs: { phpT: number }[]; byOrigin: unknown[] } | null
+  backtest: unknown
+  cfar: unknown
+}
 
 function watchConsole(page: Page): string[] {
   const errors: string[] = []
@@ -88,6 +103,14 @@ async function expectDerivationBody(dialog: Locator) {
 }
 
 test.describe('procurement', () => {
+  // The e2e API runs OFFLINE, so every live quote the top bar and the ticker poll answers 500, retried twice by the query
+  // client: several hundred failing requests a minute that, with the Stage 9 pages, push the suite past the API's
+  // 600-a-minute limiter (server/middleware/rate-limiter.ts) and turn a later page into a 429. The browser answers them
+  // itself with the API's own offline response, so they never reach the limiter; nothing in this spec reads a quote.
+  test.beforeEach(async ({ page }) => {
+    await page.route('**/api/quotes/**', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Failed to fetch quote' }) }))
+  })
+
   test('the overview renders the cockpit with its modeled figures, the horizon band, the FX tile and the demo chip', async ({ page }) => {
     const errors = watchConsole(page)
     await openSection(page, '/procurement')
@@ -267,6 +290,140 @@ test.describe('procurement', () => {
     }
     await expect(row.getByText('approved', { exact: true })).toBeVisible()
     await expect(row.getByRole('button', { name: 'Approve' })).toHaveCount(0)
+  })
+
+  // ── Stage 9: the Strategy page over the run e2e/run-strategy.ts stored after the seed ──────────────
+  // The e2e store holds no contract bars, so every weighted signal is gated and the cards rest on the
+  // coverage gap, priced off the dated snapshots. Every figure asserted is read off the live view in the
+  // same test (the run's ids and tonnes depend on the day the suite runs).
+
+  test('the Strategy page, Windows & actions: the stored run, the calendar with its gated signals, the cards, the coverage gap and the seasonal panel', async ({ page }) => {
+    const errors = watchConsole(page)
+    await openSection(page, '/procurement/strategy')
+    const view = await liveJson<StrategyLive>(page, '/api/procurement/views/strategy?asset=corn')
+    expect(view.runId, 'e2e/run-strategy.ts stored a corn run').not.toBeNull()
+    await expect(page.getByText(`run #${view.runId}`, { exact: true })).toBeVisible()
+    await expect(page.getByText('No strategy run yet', { exact: true })).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: 'Purchase windows — next 12 months' })).toBeVisible()
+    const calendar = page.getByRole('table', { name: /^Purchase-window scores by signal and month/ })
+    await expect(calendar).toBeVisible()
+    await expect(calendar.getByText('gated', { exact: true })).toHaveCount(view.calendar.components.filter((c) => c.gated).length)
+    await expect(page.getByRole('heading', { name: 'Recommended actions' })).toBeVisible()
+    // Every card with tonnes stays on screen under its own anchor; the months with nothing to do fold.
+    const shown = view.recommendations.filter((r) => r.sizeT > 0)
+    expect(shown.length, 'the run proposes tonnes for corn').toBeGreaterThan(0)
+    for (const r of shown) await expect(page.locator(`#rec-${r.id}`)).toBeVisible()
+    await expect(page.getByRole('table', { name: 'Coverage gap per month, Yellow corn' }).getByRole('row')).toHaveCount(1 + view.coverageGap.length)
+    await expect(page.getByRole('heading', { name: 'Seasonal pattern' })).toBeVisible()
+    if (view.seasonal == null) await expect(page.getByText(/^No seasonal envelope for Yellow corn: /)).toBeVisible()
+    await page.waitForLoadState('networkidle').catch(() => {})
+    expect(errors, 'console errors').toEqual([])
+  })
+
+  test('the Strategy page, Landed cost and Evidence: the waterfall at the selected FX with its FX vs budget leg and the origins; the decision backtest state and the cost at risk', async ({ page }) => {
+    const errors = watchConsole(page)
+    await openSection(page, '/procurement/strategy/landed-cost')
+    const view = await liveJson<StrategyLive>(page, '/api/procurement/views/strategy?asset=corn')
+    expect(view.landed, 'the e2e snapshots land corn at its budget origin').not.toBeNull()
+    await expect(page.getByRole('heading', { name: 'Landed cost build-up — CFR Manila to mill' })).toBeVisible()
+    await expect(page.getByLabel(/^Landed cost build-up for Yellow corn from United States at the spot rate: /)).toBeVisible()
+    await expect(page.getByText(/^FX vs budget: /).first()).toBeVisible()
+    // The legs the server serves sum to the total at the selected rate (decision 13).
+    const sum = view.landed!.legs.reduce((s, l) => s + l.phpT, 0)
+    expect(Math.abs(sum - view.landed!.totalPhpT)).toBeLessThan(1e-6)
+    await expect(page.getByRole('table', { name: 'Landed cost by origin, Yellow corn' }).getByRole('row')).toHaveCount(1 + view.landed!.byOrigin.length)
+    // The budget rate: the FX leg falls to zero and the chart is redrawn at it.
+    await page.getByRole('group', { name: 'FX rate' }).getByRole('button', { name: 'Budget' }).click()
+    await expect(page.getByLabel(/^Landed cost build-up for Yellow corn from United States at the budget rate: /)).toBeVisible()
+    // The leg owns the budget rate's derivation: it opens the drawer on that figure.
+    await page.getByRole('button', { name: /^FX vs budget: .* — show derivation$/ }).click()
+    const dialog = page.getByRole('dialog', { name: FX_DERIVATION })
+    await expect(dialog).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(page.getByRole('heading', { name: 'Substitution monitor — feed wheat vs corn' })).toBeVisible()
+
+    await openSection(page, '/procurement/strategy/evidence')
+    await expect(page.getByRole('heading', { name: 'Decision backtest — strategies on identical demand' })).toBeVisible()
+    if (view.backtest == null) await expect(page.getByText('No decision backtest of Yellow corn yet', { exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: /^Cost at risk — \d+ months, before and after the proposed actions$/ })).toBeVisible()
+    if (view.cfar != null) await expect(page.getByLabel('Cost at risk before and after')).toBeVisible()
+    await page.waitForLoadState('networkidle').catch(() => {})
+    expect(errors, 'console errors').toEqual([])
+  })
+
+  test('the Overview’s next action names the recommendation the run headlines and opens it on the Strategy page; a run that proposes nothing reads inside policy', async ({ page }) => {
+    await openSection(page, '/procurement')
+    const overview = await liveJson<{ rows: { asset: string; nextAction: { text: string; recommendationId: number | null } | null }[] }>(page, '/api/procurement/views/overview')
+    const corn = overview.rows.find((r) => r.asset === 'corn')?.nextAction
+    expect(corn?.recommendationId, 'the corn run headlines a recommendation').toBeTruthy()
+    const cockpit = page.getByRole('table', { name: /Procurement cockpit/ })
+    for (const r of overview.rows.filter((x) => x.nextAction != null && x.nextAction.recommendationId == null)) {
+      expect(r.nextAction!.text).toMatch(/^Inside policy: no purchase proposed \(strategy run of \d{4}-\d{2}-\d{2}\)$/)
+      await expect(cockpit.getByText(r.nextAction!.text, { exact: true })).toBeVisible()
+    }
+    const open = cockpit.getByRole('link', { name: `Open ${corn!.text}` })
+    await expect(open).toHaveAttribute('href', `/procurement/strategy#rec-${corn!.recommendationId}`)
+    await open.click()
+    await expect(page).toHaveURL(new RegExp(`/procurement/strategy#rec-${corn!.recommendationId}$`))
+    await expect(page.locator(`#rec-${corn!.recommendationId}`)).toBeVisible()
+  })
+
+  test('the desk sends a recommendation to committee: one approval in Book › Approvals, the card follows it, a second submit is refused', async ({ page }) => {
+    const errors = watchConsole(page)
+    // A fresh browser context acts as the desk (the persona store's default), as the API does without X-Persona.
+    await openSection(page, '/procurement/strategy')
+    const view = await liveJson<StrategyLive>(page, '/api/procurement/views/strategy?asset=corn')
+    // The server offers Send to committee only on a card its seam can draft today — priced off the covering contract's
+    // dated snapshot on this store. A retried run finds the card it sent linked (no submit) and takes the next one.
+    const pick = view.recommendations.find((r) => r.allowedActions.includes('submit'))
+    expect(pick, 'a corn card the desk may submit').toBeTruthy()
+    const card = page.locator(`#rec-${pick!.id}`)
+    await card.getByRole('button', { name: 'Send to committee' }).click()
+    const form = page.getByRole('form', { name: `Send to committee: recommendation ${pick!.id}` })
+    await form.getByLabel('Note').fill('e2e: per the committee')
+    await form.getByRole('button', { name: 'Confirm' }).click()
+    const done = card.getByRole('status')
+    await expect(done).toContainText(/^Send to committee: approval #\d+ \(.+\) — submitted, requires /)
+    const approvalId = Number(/approval #(\d+)/.exec((await done.innerText()) ?? '')?.[1])
+    expect(approvalId).toBeGreaterThan(0)
+    // The card now follows its approval: the maker may withdraw it, nobody may send it again.
+    await expect(card.getByRole('button', { name: 'Send to committee' })).toHaveCount(0)
+    await expect(card.getByRole('button', { name: 'Withdraw' })).toBeVisible()
+    const again = await page.request.post('/api/procurement/approvals/from-recommendation', { data: { recommendationId: pick!.id, note: null } })
+    expect(again.status()).toBe(409)
+    expect(((await again.json()) as { error: string }).error).toBe('already_linked')
+    const approval = await liveJson<{ id: number; title: string; state: string; evidence: { recommendationId?: number } }>(page, `/api/procurement/approvals/${approvalId}`)
+    expect(approval).toMatchObject({ id: approvalId, state: 'submitted', evidence: { recommendationId: pick!.id } })
+    const decisions = await liveJson<{ rows: { approvalId: number | null; kind: string }[] }>(page, '/api/procurement/decisions?commodity=corn')
+    expect(decisions.rows.filter((d) => d.approvalId === approvalId)).toEqual([expect.objectContaining({ kind: 'recommendation' })])
+
+    await openSection(page, '/procurement/book/approvals')
+    const queue = await liveJson<{ rows: unknown[] }>(page, '/api/procurement/approvals')
+    await expect(page.getByText(new RegExp(`· ${queue.rows.length} in total$`))).toBeVisible()
+    const row = page.getByRole('row').filter({ has: page.getByText(`#${approvalId}`, { exact: true }) })
+    await expect(row).toBeVisible()
+    await expect(row).toContainText(approval.title)
+    await expect(row.getByText('submitted', { exact: true })).toBeVisible()
+    await page.waitForLoadState('networkidle').catch(() => {})
+    expect(errors, 'console errors').toEqual([])
+  })
+
+  test('/procurement/strategy renders its three tabs without horizontal overflow @mobile', async ({ page }) => {
+    const errors = watchConsole(page)
+    const tabs: [string, string][] = [
+      ['/procurement/strategy', 'Recommended actions'],
+      ['/procurement/strategy/landed-cost', 'Landed cost by origin'],
+      ['/procurement/strategy/evidence', 'Decision backtest — strategies on identical demand'],
+    ]
+    for (const [path, heading] of tabs) {
+      await openSection(page, path)
+      await expect(page.getByRole('heading', { name: heading })).toBeVisible()
+      await page.waitForLoadState('networkidle').catch(() => {})
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+      expect(overflow, `horizontal overflow on ${path} (px)`).toBeLessThanOrEqual(1)
+    }
+    expect(errors, 'console errors').toEqual([])
   })
 
   test('the audit trail verifies the hash chain', async ({ page }) => {

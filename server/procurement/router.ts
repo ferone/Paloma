@@ -70,9 +70,15 @@
 //   calendarView: 7 days back to 60 ahead of now, `next` the first row after now), while the data
 //   layer's own surface — /data/* (series, releases, any calendar window and its PIN-gated edits,
 //   status, documents, POST /data/refresh) — is data/router.ts, mounted after the
-//   ensureProcurement middleware with this file's `wrap` handed in; POST
-//   /approvals/from-recommendation validates its body and answers 501 until Stage 9's strategy
-//   recommendations exist.
+//   ensureProcurement middleware with this file's `wrap` handed in.
+// - Stage 9: the strategy engine's surface (/strategy/*: a line's latest recommendations, windows,
+//   carry, value, backtest, CFaR and POST /strategy/run) is strategy/router.ts, mounted like the
+//   forecast router; GET /views/strategy is views.ts strategyView; POST
+//   /approvals/from-recommendation is the recommendation → decision → approval seam (views.ts
+//   approvalFromRecommendation, decision 12: one transaction; its own refusals — 404, 409
+//   already_linked / stale_recommendation (an older run, or a delivery month already past), 422
+//   nothing_to_submit / no_reference_price (no price, a regulated line, no USD/PHP rate) — map through
+//   `wrap` like a GovernanceError) answering the client's ApprovalRow with 201.
 import { Router, type Request, type Response } from 'express'
 import { basename } from 'node:path'
 import { z } from 'zod'
@@ -81,6 +87,7 @@ import {
   CONTRACT_STATUSES,
   HEDGE_STATUSES,
   HORIZON_BUCKETS,
+  ORIGINS,
   PERSONAS,
   PERSONA_LABEL,
   PROC_ACTIONS,
@@ -126,7 +133,7 @@ import {
   type ProcMeta,
   type RequirementsResponse,
 } from '../../shared/procurement.js'
-import type { AlertRecomputeResult, OverrideResult } from '../../shared/procurement-views.js'
+import { FX_MODES, type AlertRecomputeResult, type FxMode, type OverrideResult } from '../../shared/procurement-views.js'
 import { FORECAST_LINE_BY_ASSET } from '../../shared/procurement/forecast.js'
 import type { AssetId } from '../../shared/universe.js'
 import { dbPath } from '../db/client.js'
@@ -142,11 +149,12 @@ import { forecastSkillSummary, type ForecastSkillSummary } from './forecast/serv
 import { FX_FIX, audPhp, budgetRate, fxQuoteFor, governanceFx } from './fx.js'
 import { GovernanceError, personaOf, personaResponse, submit, transition } from './governance.js'
 import { registerProcurementJobs, simulateGroup } from './jobs.js'
-import { budgetsFromStrip, landedCostResponse, quoteLandedCost } from './landedCost.js'
+import { DEFAULT_ORIGINS, budgetsFromStrip, landedCostResponse, quoteLandedCost } from './landedCost.js'
 import * as repo from './repo.js'
 import { OverrideTargetError, applyOverride, overrideAllowed, recomputeDependents, requirementsResponse, revertOverride, writePlan } from './requirements.js'
 import { MAX_PATHS, MIN_PATHS } from './risk.js'
-import { approvalRow, bookView, derivationView, outlookView, overviewView, policyView, requirementsView } from './views.js'
+import { createStrategyRouter } from './strategy/router.js'
+import { RecommendationSeamError, approvalFromRecommendation, approvalRow, bookView, derivationView, outlookView, overviewView, policyView, requirementsView, strategyView } from './views.js'
 
 registerProcurementJobs()
 
@@ -170,7 +178,7 @@ export const wrap =
     } catch (err) {
       if (err instanceof z.ZodError) {
         res.status(400).json({ error: 'invalid', issues: err.issues.map((i) => ({ path: i.path.join('.'), message: i.message })) })
-      } else if (err instanceof GovernanceError) {
+      } else if (err instanceof GovernanceError || err instanceof RecommendationSeamError) {
         res.status(err.status).json(err.body())
       } else if (err instanceof repo.ProcNotFoundError) {
         res.status(404).json({ error: 'not_found', message: err.message })
@@ -212,15 +220,6 @@ const flagSchema = z.enum(['1', '0', 'true', 'false']).transform((v) => v === '1
 const asOfQuery = z.object({ asOf: isoDateSchema.optional() })
 const closeSchema = z.object({ closePrice: z.number().positive(), closeDate: isoDateSchema })
 
-/** The day's next free book id: CT-20261110-001, HG-20261110-002 … */
-function nextBookId(prefix: 'CT' | 'HG', taken: ReadonlySet<string>): string {
-  const day = today().replace(/-/g, '')
-  for (let n = 1; ; n++) {
-    const id = `${prefix}-${day}-${String(n).padStart(3, '0')}`
-    if (!taken.has(id)) return id
-  }
-}
-
 /** GET /requirements over an asset's lines: one response per line merged (rows, resolution, the coefficients read, one note per distinct note). */
 function mergeRequirements(parts: RequirementsResponse[]): RequirementsResponse {
   if (parts.length === 1) return parts[0]
@@ -251,6 +250,8 @@ router.use((_req, res, next) => {
 router.use('/data', createDataRouter(wrap))
 // The price forecasts' surface (Stage 8, forecast/router.ts): the same gate, middleware and wrapper.
 router.use('/forecast', createForecastRouter(wrap))
+// The strategy engine's surface (Stage 9, strategy/router.ts): the same gate, middleware and wrapper.
+router.use('/strategy', createStrategyRouter(wrap))
 
 // ---------------------------------------------------------------------------
 // Meta, persona
@@ -339,6 +340,24 @@ router.get(
     const q = z.object({ asset: assetSchema, asOf: isoDateSchema.optional() }).parse(query(req))
     if (FORECAST_LINE_BY_ASSET[q.asset] == null) return res.status(404).json({ error: 'not_found', message: `${q.asset} has no procurement price line to forecast` })
     res.json(outlookView(q.asset, { asOf: q.asOf, persona: personaOf(req) }))
+  }),
+)
+
+// The Strategy page (Stage 9): the asset's latest strategy runs, the landed tab at `origin` (an origin of the
+// asset's first line; its budget origin when omitted) and `fx` (FX_MODES, spot by default). `asOf` is read only
+// when no run is stored (the view is otherwise as of the line's latest run).
+const strategyQuery = z
+  .object({ asset: assetSchema, origin: z.enum(ORIGINS).optional(), fx: z.enum(FX_MODES as [FxMode, ...FxMode[]]).default('spot'), asOf: isoDateSchema.optional() })
+  .superRefine((q, ctx) => {
+    const line = commoditiesForAsset(q.asset)[0]
+    if (q.origin != null && line != null && !DEFAULT_ORIGINS[line].includes(q.origin)) ctx.addIssue({ code: 'custom', path: ['origin'], message: `${q.origin} is not an origin of ${line} (${DEFAULT_ORIGINS[line].join(', ') || 'none'})` })
+  })
+
+router.get(
+  '/views/strategy',
+  wrap((req, res) => {
+    const q = strategyQuery.parse(query(req))
+    res.json(strategyView(q.asset, q.origin ?? null, q.fx, { asOf: q.asOf, persona: personaOf(req) }))
   }),
 )
 
@@ -555,7 +574,7 @@ router.post(
     if (body.supplierId != null && !repo.getSupplier(body.supplierId)) return res.status(404).json({ error: 'not_found', message: `supplier ${body.supplierId} not found` })
     const at = nowIso()
     const row = repo.withTransaction(() => {
-      const id = nextBookId('CT', new Set(repo.listContracts().map((c) => c.id)))
+      const id = repo.nextBookId('CT', new Set(repo.listContracts().map((c) => c.id)))
       const draft: Contract = { id, ...body, status: 'draft', approvalId: null, tag: 'live', createdAt: at, updatedAt: at }
       const created = repo.upsertContract(draft)
       repo.auditProc({ entity: 'contract', entityId: id, action: 'create', actorPersona: persona, before: null, after: created })
@@ -597,7 +616,7 @@ router.post(
     const persona = personaOf(req)
     const body = hedgeInputSchema.parse(req.body)
     const row = repo.withTransaction(() => {
-      const id = nextBookId('HG', new Set(repo.listHedges().map((h) => h.id)))
+      const id = repo.nextBookId('HG', new Set(repo.listHedges().map((h) => h.id)))
       const draft: Hedge = { id, ...body, status: 'draft', closePrice: null, closeDate: null, approvalId: null, hedgeAccounted: false, tag: 'live' }
       const created = repo.upsertHedge(draft)
       repo.auditProc({ entity: 'hedge', entityId: id, action: 'create', actorPersona: persona, before: null, after: created })
@@ -901,12 +920,16 @@ router.post(
   }),
 )
 
+// The desk accepts a Strategy recommendation (decision 12): one transaction drafts the contract or call, submits it,
+// records the decision and links the recommendation (views.ts approvalFromRecommendation). The answer is the
+// client's ApprovalRow of the new approval, with the recommendation and the decision it was recorded as.
 router.post(
   '/approvals/from-recommendation',
   wrap((req, res) => {
-    personaOf(req)
-    approvalFromRecommendationSchema.parse(req.body)
-    res.status(501).json({ error: 'not_implemented', message: 'Strategy recommendations arrive in Stage 9' })
+    const persona = personaOf(req)
+    const body = approvalFromRecommendationSchema.parse(req.body)
+    const out = approvalFromRecommendation(body, persona)
+    res.status(201).json({ ...approvalRow(out.approval, persona, out.fx), recommendationId: out.recommendation.id, decisionId: out.decision.id, ...stamp(persona) })
   }),
 )
 

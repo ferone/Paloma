@@ -8,16 +8,34 @@
 // plan-only matrix (the client's figures, no model behind them) with a short window, and a second
 // seeded database for the probes that mutate the book (unpriced deliveries withholding the group
 // PPV, closed and expired hedges, the supplier count) and a pinned as-of (stock counts, group mark).
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import express from 'express'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
 import { getDb, useTestDb } from '../db/client.js'
-import { setSetting } from '../db/repo.js'
+import { readArtifact, setSetting, writeArtifact } from '../db/repo.js'
 import { upsertContractBars, upsertMacro } from '../db/shared-repo.js'
+import type { JobContext } from '../jobs/registry.js'
 import { mountRoutes } from '../routes/index.js'
-import { HEDGE_ROOT_SPECS, PERSONAS, addMonths, monthEnd, monthOf, monthRange, type Derivation, type ForecastMethodId, type MetricId, type ProcCommodityId } from '../../shared/procurement.js'
-import type { OutlookView, ProcOverview, RequirementsView } from '../../shared/procurement-views.js'
+import { ARTIFACTS, type ProcurementStrategyLite } from '../../shared/artifacts.js'
+import {
+  HEDGE_ROOT_SPECS,
+  PERSONAS,
+  PROC_COMMODITIES,
+  addMonths,
+  lotTonnes,
+  monthEnd,
+  monthOf,
+  monthRange,
+  type Contract,
+  type Derivation,
+  type ForecastMethodId,
+  type MetricId,
+  type ProcCommodityId,
+  type RequirementLine,
+} from '../../shared/procurement.js'
+import type { OutlookView, ProcOverview, RequirementsView, StrategyView } from '../../shared/procurement-views.js'
+import type { StrategyBacktestResult } from '../../shared/procurement/strategy.js'
 import {
   HORIZONS,
   HORIZON_BUCKET_IDS,
@@ -32,32 +50,59 @@ import {
 } from '../../shared/procurement/forecast.js'
 import { landedCost } from '../../shared/procurement/landedCost.js'
 import type { ReleaseRow } from '../../shared/procurement/releases.js'
-import { UNIVERSE } from '../../shared/universe.js'
+import { UNIVERSE, usdPerTonne } from '../../shared/universe.js'
 import { exposureView } from './exposure.js'
 import { DATA_LAST_RUN_KEY } from './data/drivers.js'
 import { upsertReleases, upsertSeries } from './data/repo.js'
 import { completeRun, createRun, failRun, promotedByHorizon, storeResult, validationByBucket, validationByHorizon } from './forecast/repo.js'
 import { tradingCoverMonth } from './forecast/targets.js'
+import { governanceFx } from './fx.js'
+import { transition } from './governance.js'
 import { PROCUREMENT_JOBS } from './jobs.js'
 import { budgetsFromStrip, resolveLandedInput } from './landedCost.js'
 import { contractSymbol } from './prices.js'
-import { getContract, getHedge, listBudgets, listRequirements, upsertBudgets, upsertContract, upsertHedge } from './repo.js'
+import {
+  appendPolicy,
+  currentPolicy,
+  getContract,
+  getHedge,
+  listApprovals,
+  listBudgets,
+  listContracts,
+  listDecisions,
+  listEntities,
+  listPolicyVersions,
+  listRequirements,
+  upsertBudgets,
+  upsertContract,
+  upsertHedge,
+  upsertPriceSnapshots,
+  upsertRequirements,
+} from './repo.js'
 import { applyOverride, revertOverride, writePlan } from './requirements.js'
 import { seedDemo } from './seed-demo.js'
+import { completeStrategyRun, createStrategyRun, getRecommendation, insertStrategyBacktests, latestRecommendations, type StoredRecommendation } from './strategy/repo.js'
+import { runStrategy, type StrategyRunSummary } from './strategy/service.js'
 import {
   OUTLOOK_LITE_NOTE,
   OUTLOOK_MALT_REASON,
   OUTLOOK_NO_LIVE_NOTE,
   SCORECARD_NOTE,
+  RecommendationSeamError,
   alertRoute,
+  approvalFromRecommendation,
   bookView,
   derivationView,
   ensoPhase,
   fxBudgetDerivation,
+  insidePolicyText,
   lineStatus,
+  nothingToSubmit,
   outlookView,
   overviewView,
   requirementsView,
+  seamDraft,
+  strategyView,
   type BookViewResponse,
 } from './views.js'
 
@@ -98,7 +143,7 @@ describe('empty database', () => {
     expect(o).toMatchObject({ asOf: AS_OF, persona: 'desk', authenticated: false, rows: [], alerts: [], demo: { seeded: false } })
     expect(o.totals).toEqual({ requirementT: 0, spendPhp: null, ppvYtdPhp: null, cfar95Php: null, earningsAtRiskPhp: null })
     expect(o.provenance.note).toMatch(/npm run proc:seed-demo/)
-    expect(o.provenance.note).toMatch(/Strategy arrives in Stage 9/)
+    expect(o.provenance.note).not.toMatch(/Stage 9/)
     expect(o.fx).toMatchObject({ bspRate: null, bspDate: null, bspSeries: 'weighted_avg', budgetDerivationId: 'fx_budget_rate', forward12m: 64.111 })
     expect(o.fx.budgetRate).toBeCloseTo(BUDGET_FX, 5)
     expect(o.fx.source).toMatch(/no USD\/PHP spot stored/)
@@ -1458,5 +1503,361 @@ describe('outlookView (Stage 8)', () => {
     expect(v.skill).toHaveLength(4)
     expect(v.skill.every((g) => g.cells.length === 12 && g.cells.every((c) => c.line === 'corn'))).toBe(true)
     expect(v.provenance.modeled).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Strategy (Stage 9): the view over the stored runs, the seam's drafts and the Overview's next action
+// ---------------------------------------------------------------------------
+
+const S_AS_OF = '2026-11-12'
+const S_NOOP: JobContext = { progress() {}, log() {}, runId: null }
+const S_PHP = 63.143
+const deskS = { asOf: S_AS_OF, persona: 'desk' as const }
+const headS = { asOf: S_AS_OF, persona: 'head_procurement' as const }
+
+/** Plan requirements of a line for 25 months from 2026-11. */
+function seedPlan(line: ProcCommodityId, entityId: RequirementLine['entityId'], p50: number, p10: number): void {
+  upsertRequirements(monthRange('2026-11', 25).map((month) => ({ id: `R-${line}-${month}`, entityId, commodity: line, month, scenario: 'base', source: 'plan', p10, p50, p90: p50 * 1.06, derivation: null, modelId: null, asOf: '2026-11-01', tag: 'live' })))
+}
+
+/** The dated corn strip the e2e database holds (ZCZ26 … ZCN27; none for ZCU27 or ZCZ27) and USD/PHP. */
+function seedCornSnapshots(): void {
+  const rows: [string, number][] = [
+    ['ZCZ26', 434.25],
+    ['ZCH27', 441.5],
+    ['ZCK27', 450],
+    ['ZCN27', 457.75],
+    ['USDPHP', S_PHP],
+  ]
+  upsertPriceSnapshots(rows.map(([symbol, price]) => ({ asOf: SNAP, symbol, price, source: 'CME settle (test snapshot)' })))
+}
+
+/** An approved USD fixed-price corn contract (counted by the ladder in its delivery month). */
+function approvedContract(over: Partial<Contract>): Contract {
+  const at = '2026-11-06T00:00:00Z'
+  return { id: 'T-CT', entityId: 'bmeg', commodity: 'corn', supplierId: null, origin: 'US', loadPort: null, dischargePort: null, incoterm: 'CFR', quantityT: 10_000, tolerancePct: 0.05, shipmentStart: '2026-12-01', shipmentEnd: '2026-12-20', deliveryMonth: '2026-12', priceType: 'fixed', currency: 'USD', fixedPrice: 230, basis: null, futuresRoot: null, futuresMonth: null, indexRef: null, fxRateLocked: null, quotaBucket: 'in', status: 'approved', approvalId: null, vessel: null, notes: null, tag: 'live', createdAt: at, updatedAt: at, ...over }
+}
+
+/** A strategy backtest row of corn (ladder_model, saving 420 PHP/t, CI −110…950, p 0.31). */
+function backtestRow(): StrategyBacktestResult {
+  return {
+    commodity: 'corn',
+    strategy: 'ladder_model',
+    periodFrom: '2020-07',
+    periodTo: '2026-10',
+    achievedPhpPerT: 19_180,
+    ratablePhpPerT: 19_600,
+    savingPhpPerT: { mean: 420, ciLo: -110, ciHi: 950 },
+    pBeatRatable: 0.6,
+    worst12m: -1_300,
+    cfar95: null,
+    turnover: 1.9,
+    permutation: { pValue: 0.31, nullMean: 40, null95: 410, nShifts: 53 },
+    regimes: [],
+    modeledComponents: ['freight'],
+    path: monthRange('2020-07', 76).map((month) => ({ month, achieved: 19_000, ratable: 19_400, coverage: 0.5 })),
+  }
+}
+
+const cornCard = (month: string): StoredRecommendation => latestRecommendations('corn')!.recommendations.find((r) => r.deliveryMonth === month)!
+const cardOf = (v: StrategyView, month: string, line: ProcCommodityId = 'corn') => v.recommendations.find((r) => r.line === line && r.deliveryMonth === month)!
+const legsSum = (v: StrategyView): number => v.landed!.legs.reduce((s, l) => s + l.phpT, 0)
+const fxLeg = (v: StrategyView) => v.landed!.legs.find((l) => l.key === 'fx')
+
+describe('strategyView, the seam and the next action (Stage 9)', () => {
+  beforeEach(() => {
+    useTestDb()
+    delete process.env.MODULES
+    // The view drafts each card at the submit day (today) and the seam dates its rows with it: pinned.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(`${S_AS_OF}T03:00:00Z`))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('without a run: the empty calendar, no card, the ladder as booked over twelve months; the landed cost null with its gap, no budget and no substitution said', () => {
+    seedPlan('corn', 'bmeg', 50_000, 47_000)
+    const v = strategyView('corn', null, 'spot', deskS)
+    expect(v).toMatchObject({ asset: 'corn', line: 'corn', lines: ['corn'], asOf: S_AS_OF, runId: null, policyVersion: 1, calendar: { months: [], components: [], total: [] }, carry: null, recommendations: [], landed: null, backtest: null, cfar: null, seasonal: null, substitution: null, persona: 'desk', authenticated: false })
+    expect(v.coverageGap.map((g) => g.month)).toEqual(monthRange('2026-11', 12))
+    expect(v.coverageGap[0]).toMatchObject({ r50: 50_000, priceProtectedPct: 0, targetPct: 100, effectiveMaxPct: 94, status: 'below_min' })
+    // Each figure missing is said, never filled: the landed gap, the budget months (decision 14), the substitution read.
+    expect(v.provenance.note).toMatch(/No landed cost for Yellow corn from US for delivery 2026-12: missing fx — no USD\/PHP rate stored on or before 2026-11-12/)
+    expect(v.provenance.note).toMatch(/no budget for Yellow corn 2026-11 → 2027-10/)
+    expect(v.provenance.note).toMatch(/Substitution: no substitution view: not one history date prices/)
+    expect(v.provenance.source).toMatch(/^proc_strategy_runs \(none\)/)
+  })
+
+  it('after a run: one card per stored month, sized from the run (B7), with its window, totals and the persona’s actions; the gap rows on the run’s months; the backtest the cards read', async () => {
+    seedPlan('corn', 'bmeg', 50_000, 47_000)
+    seedCornSnapshots()
+    // Aug-27 above its 70 % maximum: a hold at the minimum (0 t).
+    upsertContract(approvedContract({ id: 'T-CT-AUG', quantityT: 40_000, shipmentStart: '2027-07-10', shipmentEnd: '2027-07-31', deliveryMonth: '2027-08' }))
+    const bt = createStrategyRun({ kind: 'backtest', commodity: 'corn', asOf: '2026-11-11', params: {}, manifest: {}, policyVersion: 1 })
+    insertStrategyBacktests(bt, [backtestRow()])
+    completeStrategyRun(bt, { summary: { regimeRobust: false } })
+    const res = await runStrategy(S_NOOP, { asOf: S_AS_OF, today: S_AS_OF, line: 'corn', paths: 200 })
+    const stored = latestRecommendations('corn')!
+    const summary = stored.run.summary as unknown as StrategyRunSummary
+    const v = strategyView('corn', null, 'spot', deskS)
+    expect(v).toMatchObject({ runId: res.lines[0].runId, asOf: S_AS_OF, policyVersion: stored.run.policyVersion, carry: summary.carry })
+    expect(v.calendar).toEqual(summary.calendar)
+    expect(v.coverageGap.map((g) => g.month)).toEqual(v.calendar.months)
+    expect(v.recommendations.map((r) => r.id)).toEqual(stored.recommendations.map((r) => r.id))
+    for (const r of v.recommendations) {
+      const rec = stored.recommendations.find((x) => x.id === r.id)!
+      const sizing = summary.sizing.find((s) => s.month === rec.deliveryMonth)!
+      expect(r).toMatchObject({ runId: stored.run.id, asset: 'corn', line: 'corn', action: rec.action, deliveryMonth: rec.deliveryMonth, sizeT: rec.tonnes, sizeRangeT: rec.tonnesRange, instrument: rec.instrument, tranches: rec.tranches, confidence: rec.confidence, validation: rec.validation, clips: rec.clips, coverage: rec.coverage, requiredTier: rec.requiredTier, text: rec.text, modeled: true })
+      // The notional of no tonnes is 0; with tonnes it is the run's (null when the run could not price it).
+      expect([r.notionalPhp, r.notionalUsd, r.fxRate, r.ladder]).toEqual([rec.tonnes > 0 ? sizing.notionalPhp : 0, rec.tonnes > 0 ? sizing.notionalUsd : 0, sizing.usdPhp, sizing.ladder])
+      // The totals are the per-tonne figures × the tonnes; a 0 t card carries none.
+      const perT = rec.expectedSavingVsRatablePhpPerT
+      if (rec.tonnes > 0 && perT) {
+        expect(r.expectedSavingVsRatablePhp.value).toBeCloseTo(perT.mean * rec.tonnes, 6)
+        expect(r.expectedSavingVsRatablePhp.ciLow).toBeCloseTo(perT.ciLo * rec.tonnes, 6)
+        expect(r.worstCasePhp).toBeCloseTo(rec.worstCasePhpPerT! * rec.tonnes, 6)
+      } else expect([r.expectedSavingVsRatablePhp, r.worstCasePhp]).toEqual([{ value: null, ciLow: null, ciHigh: null }, null])
+    }
+    // A layer through a CFR basis contract: its window is its tranches; the desk may send it to committee.
+    const feb = cardOf(v, '2027-02')
+    expect(feb).toMatchObject({ action: 'layer', instrument: 'cfr_basis_fix_futures', approvalId: null, state: null, allowedActions: ['submit'], blockedReason: null })
+    expect(feb.window.to).toBe(feb.tranches.completeBy)
+    expect(feb.window.from >= S_AS_OF && feb.window.from < feb.window.to).toBe(true)
+    expect(feb.expectedSavingVsRatablePhp.value).toBeCloseTo(420 * feb.sizeT, 6)
+    // A hold at the minimum: nothing to submit; its review window ends with the as-of month.
+    const aug = cardOf(v, '2027-08')
+    expect(aug).toMatchObject({ action: 'restrict', sizeT: 0, instrument: 'none', allowedActions: [], blockedReason: 'No tonnes to submit: the recommendation is to hold the minimum', window: { from: S_AS_OF, to: '2026-11-30' } })
+    // Sep-27 has tonnes but no ZCU27 price: the run could not size it and the seam could not draft it — said, never a 0.
+    const sep = cardOf(v, '2027-09')
+    expect(sep.sizeT).toBeGreaterThan(0)
+    expect([sep.notionalPhp, sep.notionalUsd]).toEqual([null, null])
+    expect(sep.allowedActions).toEqual([])
+    expect(sep.blockedReason).toMatch(/^no ZCU27 settle on or before 2026-11-12 \(the contract covering 2027-09\)/)
+    // Another persona is told who submits.
+    expect(cardOf(strategyView('corn', null, 'spot', headS), '2027-02')).toMatchObject({ allowedActions: [], blockedReason: 'Only the desk can submit' })
+    // The line's strategy backtest, as the cards read it.
+    expect(v.backtest).toMatchObject({ line: 'corn', period: { from: '2020-07', to: '2026-10' }, nYears: 6.3, permutationP: 0.31, regimeRobust: false })
+    expect(v.backtest!.results.map((x) => x.strategy)).toEqual(['ladder_model'])
+    // B3: a newer attempt that stored no result never hides the backtest with results; the view names it beside it.
+    const attempt = createStrategyRun({ kind: 'backtest', commodity: 'corn', asOf: S_AS_OF, params: {}, manifest: {}, policyVersion: 1 })
+    completeStrategyRun(attempt, { summary: { reason: 'No decision backtest: the requirement profile misses a calendar month' } })
+    const later = strategyView('corn', null, 'spot', deskS)
+    expect(later.backtest).toMatchObject({ line: 'corn', permutationP: 0.31 })
+    expect(later.provenance.note).toContain(`Yellow corn: the latest strategy backtest attempt #${attempt} (as of ${S_AS_OF}) stored no result — No decision backtest: the requirement profile misses a calendar month; the backtest shown is run #${bt} (as of 2026-11-11)`)
+    // The Overview's next action is the artifact's: this run proposes tonnes (Feb-27 above), so its entry headlines one of the stored cards, served as is.
+    const artifact = readArtifact<ProcurementStrategyLite>(ARTIFACTS.procurementStrategy)!.data
+    const next = artifact.byAsset.corn!.nextAction
+    expect(next).not.toBeNull()
+    expect(stored.recommendations.map((r) => r.id)).toContain(next!.recommendationId)
+    expect(next!.text).not.toBe(insidePolicyText(S_AS_OF))
+    const o = overviewView(deskS)
+    expect(o.rows.find((x) => x.asset === 'corn')!.nextAction).toEqual(next)
+  })
+
+  it('the landed tab: the waterfall at the budget rate plus FX vs budget sums to the total at every FX mode; locked is the counted contracts’ lock, else the forward said; a domestic origin has no FX leg', async () => {
+    seedPlan('corn', 'bmeg', 50_000, 47_000)
+    seedCornSnapshots()
+    await runStrategy(S_NOOP, { asOf: S_AS_OF, today: S_AS_OF, line: 'corn', paths: 200 })
+    const at = (fx: 'spot' | 'forward' | 'budget' | 'locked', origin: 'US' | 'PH' | null = null) => strategyView('corn', origin, fx, deskS)
+    for (const mode of ['spot', 'forward', 'budget', 'locked'] as const) {
+      const v = at(mode)
+      expect(v.landed, mode).toMatchObject({ line: 'corn', origin: 'US', route: 'import', origins: ['PH', 'BR', 'AR', 'MM', 'VN', 'US'] })
+      expect(Math.abs(legsSum(v) - v.landed!.totalPhpT), mode).toBeLessThanOrEqual(1e-6)
+      expect(v.landed!.legs.filter((l) => l.key === 'fx'), mode).toHaveLength(1)
+      expect(fxLeg(v), mode).toMatchObject({ label: 'FX vs budget', modeled: false })
+      expect(v.provenance.note).toMatch(/Landed cost: Yellow corn from US \(the budget origin\) for delivery 2026-12 \(the Overview's month\)/)
+    }
+    const spot = at('spot').landed!
+    const budget = at('budget').landed!
+    expect(spot).toMatchObject({ fxMode: 'spot', fx: { kind: 'spot', usdPhp: S_PHP }, entityId: listEntities().find((e) => e.buys.includes('corn'))!.id })
+    expect(budget).toMatchObject({ fxMode: 'budget', fx: { kind: 'budget' } })
+    expect(budget.budgetFxRate).toBeCloseTo(BUDGET_FX, 5)
+    // FX vs budget = the total at the selected rate − the total at the budget rate, both resolved (never scaled).
+    expect(spot.legs.find((l) => l.key === 'fx')!.phpT).toBeCloseTo(spot.totalPhpT - budget.totalPhpT, 6)
+    expect(budget.legs.find((l) => l.key === 'fx')!).toMatchObject({ phpT: 0, derivationId: 'fx_budget_rate' })
+    expect(spot.legs.filter((l) => l.key !== 'fx')).toEqual(budget.legs.filter((l) => l.key !== 'fx'))
+    // The by-origin comparison at the selected rate: US priced as the waterfall; Myanmar has no policy basis.
+    const us = spot.byOrigin.find((o) => o.origin === 'US')!
+    expect(us.landedPhpT).toBeCloseTo(spot.totalPhpT, 6)
+    expect(us.deltaVsBestPhpT).toBeGreaterThanOrEqual(0)
+    const mm = spot.byOrigin.find((o) => o.origin === 'MM')!
+    expect(mm).toMatchObject({ landedPhpT: null, deltaVsBestPhpT: null })
+    expect(mm.missing).toContain('basis')
+    // Locked without a lock: the forward stands in and says so; with an approved USD contract locked in Dec-26, the lock.
+    expect(at('locked').landed!).toMatchObject({ fxMode: 'forward', fx: { source: expect.stringMatching(/no USD contract counted in 2026-12 locks its FX: the forward rate stands in/) } })
+    upsertContract(approvedContract({ id: 'T-CT-LOCK', fxRateLocked: 60.5 }))
+    const locked = at('locked')
+    expect(locked.landed!).toMatchObject({ fxMode: 'locked', fx: { kind: 'locked', usdPhp: 60.5 } })
+    expect(locked.landed!.fx.source).toMatch(/^USD\/PHP 60\.5 locked: the tonnage-weighted fxRateLocked of T-CT-LOCK \(10,000 t counted in 2026-12\)/)
+    expect(Math.abs(legsSum(locked) - locked.landed!.totalPhpT)).toBeLessThanOrEqual(1e-6)
+    // A domestic origin: priced in pesos, no FX leg, the legs still the total.
+    upsertMacro([{ seriesId: 'PH_CORN_FARMGATE_YELLOW', date: '2026-10-01', value: 17.5, source: 'psa' }])
+    const ph = at('spot', 'PH')
+    expect(ph.landed!).toMatchObject({ origin: 'PH', route: 'domestic' })
+    expect(fxLeg(ph)).toBeUndefined()
+    expect(Math.abs(legsSum(ph) - ph.landed!.totalPhpT)).toBeLessThanOrEqual(1e-6)
+  })
+
+  it('a multi-line asset serves each line’s cards under its own run; the CFaR and the backtest of the line in focus, or why there is none', async () => {
+    seedPlan('milling_wheat', 'smmi', 30_000, 28_000)
+    seedPlan('feed_wheat', 'bmeg', 20_000, 19_000)
+    const milling = await runStrategy(S_NOOP, { asOf: S_AS_OF, today: S_AS_OF, line: 'milling_wheat', paths: 200 })
+    const feed = await runStrategy(S_NOOP, { asOf: S_AS_OF, today: S_AS_OF, line: 'feed_wheat', paths: 200 })
+    const bt = createStrategyRun({ kind: 'backtest', commodity: 'milling_wheat', asOf: '2026-11-11', params: {}, manifest: {}, policyVersion: 1 })
+    completeStrategyRun(bt, { summary: { reason: 'no ZW contract bars: run npm run data:import-cf' } })
+    const v = strategyView('wheat', null, 'spot', deskS)
+    expect(v).toMatchObject({ asset: 'wheat', line: 'milling_wheat', lines: ['milling_wheat', 'feed_wheat'], runId: milling.lines[0].runId, backtest: null })
+    // The feed-energy pool's monitor applies to wheat too; milling wheat is outside the pool, so the reader ladders it (nothing prices here: no view).
+    expect(v.substitution).toBeNull()
+    expect(v.provenance.note).toMatch(/Substitution: no substitution view: not one history date prices/)
+    expect([...new Set(v.recommendations.filter((r) => r.line === 'milling_wheat').map((r) => r.runId))]).toEqual([milling.lines[0].runId])
+    expect([...new Set(v.recommendations.filter((r) => r.line === 'feed_wheat').map((r) => r.runId))]).toEqual([feed.lines[0].runId])
+    expect(v.recommendations).toHaveLength(24)
+    expect(v.provenance.note).toContain(`Milling wheat: strategy backtest #${bt} (as of 2026-11-11) stored no result — no ZW contract bars: run npm run data:import-cf`)
+    // Neither wheat line has a USD/PHP rate here: the run stored no CFaR and the view says why.
+    expect(v.cfar).toBeNull()
+    expect(v.provenance.note).toMatch(/Cost at risk of Milling wheat: /)
+    expect(v.provenance.note).toMatch(/no budget for Milling wheat 2026-11 → 2027-10 · no budget for Feed wheat 2026-11 → 2027-10/)
+  })
+
+  it('the seam’s drafts: nothing to submit for 0 t; a fixed-price FOB contract at the covering settle + the policy basis; a call as a buy option_call in whole lots at the overlay’s delta (the hedge branch)', async () => {
+    expect(nothingToSubmit({ action: 'wait', tonnes: 0, instrument: 'none' })).toBe('No tonnes to submit: the recommendation is to wait')
+    expect(nothingToSubmit({ action: 'restrict', tonnes: 0, instrument: 'none' })).toBe('No tonnes to submit: the recommendation is to hold the minimum')
+    expect(nothingToSubmit({ action: 'wait', tonnes: 12_000, instrument: 'call' })).toBeNull() // a wait's top-up to the minimum is submitted
+    expect(nothingToSubmit({ action: 'layer', tonnes: 500, instrument: 'collar' })).toMatch(/^Nothing to submit: a collar recommendation has no draft/)
+
+    seedPlan('corn', 'bmeg', 100_000, 94_000)
+    // A flat 400 history and ZCZ26 at 600: value at the restrict percentile, so Mar-27 tops up to its minimum through a call.
+    const bar = (symbol: string, date: string, close: number) => ({ symbol, date, open: null, high: null, low: null, close, volume: null, openInterest: null, source: 'databento' })
+    const rows = []
+    for (let m = '2022-08'; m <= '2026-10'; m = addMonths(m, 1)) {
+      const symbol = contractSymbol('ZC', tradingCoverMonth('ZC', m))
+      for (const day of [3, 4, 5, 6, 7]) rows.push(bar(symbol, `${m}-0${day}`, 400))
+    }
+    rows.push(bar('ZCZ26', '2026-11-11', 600), bar('ZCH27', '2026-11-11', 610))
+    upsertContractBars(rows)
+    upsertMacro(monthRange('2021-01', 70).map((m) => ({ seriesId: 'CPIAUCSL', date: `${m}-01`, value: 300, source: 'fred' })))
+    upsertMacro([{ seriesId: 'USDPHP_BSP', date: '2026-11-11', value: 63.04, source: 'bsp' }])
+    const setAt = new Date(Date.parse(`${listPolicyVersions()[0].setAt.replace(' ', 'T').replace(/Z?$/, 'Z')}`) + 1_000).toISOString().replace(/\.\d{3}Z$/, 'Z')
+    upsertBudgets([{ id: 'BUD-TEST-corn-2027-03', fiscalYear: 2027, version: 1, commodity: 'corn', month: '2027-03', budgetUsdT: 300, budgetPhpT: 300 * 63.65, fxAssumption: 63.65, components: { route: 'import', steps: [{ key: 'contract_price', usdT: 290 }], fobUsdT: 290 } as never, setAt, setBy: 'test', tag: 'live' }])
+    await runStrategy(S_NOOP, { asOf: S_AS_OF, today: S_AS_OF, line: 'corn', paths: 200 })
+    const buyer = listEntities().find((e) => e.buys.includes('corn'))!
+
+    // Nov-26 (lead 0): a fixed-price FOB contract at ZCZ26's settle + the US basis of the policy (50 USD/t).
+    const nov = cornCard('2026-11')
+    const fixed = seamDraft(nov, S_AS_OF)
+    if (!fixed.ok) throw fixed.error
+    expect(fixed.draft).toMatchObject({ subjectType: 'contract', action: 'buy_physical', input: { entityId: buyer.id, origin: 'US', incoterm: 'FOB', priceType: 'fixed', quantityT: nov.tonnes, deliveryMonth: '2026-11', shipmentStart: '2026-11-01', shipmentEnd: '2026-11-30', currency: 'USD', quotaBucket: 'in', fxRateLocked: null, supplierId: null } })
+    expect(fixed.draft.subjectType === 'contract' && fixed.draft.input.fixedPrice).toBeCloseTo(usdPerTonne('corn', 600)! + 50, 2)
+    expect(fixed.draft.priceSource).toMatch(/^fixed .* USD\/t FOB = ZCZ26 settle 600 .* on 2026-11-11 \(databento\)/)
+
+    // Mar-27: the call. The seam writes the hedge, submits it, records buy_call and links the card.
+    const mar = cornCard('2027-03')
+    expect(mar).toMatchObject({ action: 'wait', instrument: 'call' })
+    const out = approvalFromRecommendation({ recommendationId: mar.id, note: null }, 'desk')
+    const hedge = getHedge(out.subject.id)!
+    expect(out.subject.type).toBe('hedge')
+    expect(hedge).toMatchObject({ entityId: buyer.id, commodity: 'corn', instrument: 'option_call', root: 'ZC', contractMonth: '2027-03', side: 'buy', lots: Math.max(1, Math.round(mar.tonnes / lotTonnes('ZC'))), deltaSource: 'black76', tradeDate: S_AS_OF, linkedMonths: [{ month: '2027-03', share: 1 }], status: 'submitted', approvalId: out.approval.id, tag: 'live', executedVia: 'SMC' })
+    expect(hedge.delta).toBeGreaterThan(0)
+    expect(hedge.delta).toBeLessThan(1)
+    expect(hedge.price).toBe(610)
+    // Decision 4: the strike is the futures price the budget assumed — its contract-price leg (290 USD/t) less the FOB basis it included (50) — in ¢/bu.
+    expect(hedge.strike!).toBeCloseTo((290 - 50) / UNIVERSE.corn.tonneFactor!, 4)
+    expect(hedge.premium!).toBeGreaterThan(0)
+    expect(hedge.premium!).toBeLessThan(hedge.price)
+    expect(out.approval).toMatchObject({ subjectType: 'hedge', ladder: 'derivative', state: 'submitted', requiredTier: mar.requiredTier })
+    expect(out.decision).toMatchObject({ action: 'buy_call', kind: 'recommendation', targetMonth: '2027-03', approvalId: out.approval.id, asOf: S_AS_OF })
+    expect(getRecommendation(mar.id)).toMatchObject({ approvalId: out.approval.id, decisionId: out.decision.id })
+    // The card now follows its approval; a second submit is refused.
+    expect(cardOf(strategyView('corn', null, 'spot', deskS), '2027-03')).toMatchObject({ approvalId: out.approval.id, state: 'submitted', allowedActions: ['withdraw'] })
+    expect(() => approvalFromRecommendation({ recommendationId: mar.id }, 'desk')).toThrow(RecommendationSeamError)
+  })
+
+  it('a linked card names its approval’s tier and ladder, which bind once submitted (an escalation included), where the run sized the card on another price; its notional stays the run’s', async () => {
+    // P50 20 kt: the run sizes Nov-26 on its landed reference, above the Head's ₱320 M (the CFO); governance sizes the drafted FOB contract, under it (the Head).
+    seedPlan('corn', 'bmeg', 20_000, 18_800)
+    seedCornSnapshots()
+    await runStrategy(S_NOOP, { asOf: S_AS_OF, today: S_AS_OF, line: 'corn', paths: 200 })
+    const nov = cornCard('2026-11')
+    expect(nov).toMatchObject({ instrument: 'physical_fixed', requiredTier: 'cfo' })
+    const sizing = (latestRecommendations('corn')!.run.summary as unknown as StrategyRunSummary).sizing.find((s) => s.month === '2026-11')!
+    expect(cardOf(strategyView('corn', null, 'spot', deskS), '2026-11')).toMatchObject({ approvalId: null, requiredTier: 'cfo', ladder: 'physical', allowedActions: ['submit'] })
+    const out = approvalFromRecommendation({ recommendationId: nov.id }, 'desk')
+    // The precondition: the two sizings disagree on this card (service.ts sizes on the landed reference, governance on the draft).
+    expect(out.approval).toMatchObject({ state: 'submitted', ladder: 'physical', requiredTier: 'head_procurement' })
+    expect(out.approval.requiredTier).not.toBe(nov.requiredTier)
+    const linked = cardOf(strategyView('corn', null, 'spot', deskS), '2026-11')
+    expect(linked).toMatchObject({ approvalId: out.approval.id, state: 'submitted', requiredTier: 'head_procurement', ladder: 'physical', allowedActions: ['withdraw'] })
+    expect([linked.notionalPhp, linked.notionalUsd, linked.fxRate]).toEqual([sizing.notionalPhp, sizing.notionalUsd, sizing.usdPhp])
+    // The Head escalates: the approval's tier rises and the card follows it.
+    const up = transition(out.approval.id, 'escalate', 'head_procurement', { reason: 'test: the committee asks for the CFO' }, governanceFx(S_AS_OF))
+    expect(up.state).toBe('escalated')
+    expect(up.requiredTier).not.toBe('head_procurement')
+    expect(cardOf(strategyView('corn', null, 'spot', headS), '2026-11')).toMatchObject({ approvalId: out.approval.id, state: 'escalated', requiredTier: up.requiredTier })
+  })
+
+  it('a regulated line never drafts off ICE No. 11 (5b B1): sugar and molasses are refused for every instrument, even once the policy carries a basis for them, and the view offers nothing', async () => {
+    seedPlan('sugar', 'smb', 8_000, 7_500)
+    upsertPriceSnapshots([
+      { asOf: SNAP, symbol: 'SBH27', price: 15.1, source: 'ICE settle (test snapshot)' },
+      { asOf: SNAP, symbol: 'SBK27', price: 15, source: 'ICE settle (test snapshot)' },
+      { asOf: SNAP, symbol: 'USDPHP', price: S_PHP, source: 'BSP (test snapshot)' },
+    ])
+    await runStrategy(S_NOOP, { asOf: S_AS_OF, today: S_AS_OF, line: 'sugar', paths: 200 })
+    const stored = latestRecommendations('sugar')!.recommendations
+    // An admin adds a world-price FOB basis for both regulated lines: the settle, the basis and the FX would all price a draft now.
+    const cur = currentPolicy().policy
+    appendPolicy({ ...cur, defaultBasis: { ...cur.defaultBasis, sugar: { PH: { usdT: 30, note: 'test' } }, molasses: { PH: { usdT: 10, note: 'test' } } } }, 'admin', 'test: a world-price basis for the regulated lines')
+    const regulated = (line: ProcCommodityId): string => `${PROC_COMMODITIES[line].label} is an SRA-regulated line bought at the SRA price: ICE No. 11 is a world reference only and never prices a draft`
+    for (const r of strategyView('sugar', null, 'spot', deskS).recommendations.filter((x) => x.line === 'sugar')) {
+      expect(r.allowedActions, r.deliveryMonth).toEqual([])
+      if (r.sizeT >= 1 && r.instrument !== 'none') expect(r.blockedReason, r.deliveryMonth).toBe(regulated('sugar'))
+    }
+    // The engine gives a regulated card no world-price tonnes; hand-made buys show the seam refuses one whatever the instrument.
+    const base = stored[0]
+    const variants: StoredRecommendation[] = [
+      { ...base, action: 'buy_now', instrument: 'physical_fixed', tonnes: 5_000 },
+      { ...base, action: 'layer', instrument: 'cfr_basis_fix_futures', tonnes: 5_000 },
+      { ...base, action: 'wait', instrument: 'call', tonnes: 5_000 },
+      { ...base, commodity: 'molasses', action: 'buy_now', instrument: 'physical_fixed', tonnes: 5_000 },
+    ]
+    for (const rec of variants) {
+      const d = seamDraft(rec, S_AS_OF)
+      expect(d.ok, `${rec.commodity} ${rec.instrument}`).toBe(false)
+      if (!d.ok) expect(d.error, `${rec.commodity} ${rec.instrument}`).toMatchObject({ status: 422, code: 'no_reference_price', message: regulated(rec.commodity) })
+    }
+  })
+
+  it('without any USD/PHP rate the desk is offered nothing to send: every card with tonnes names the FX gap governance would refuse it on, and the seam refuses before writing', async () => {
+    seedPlan('corn', 'bmeg', 50_000, 47_000)
+    seedCornSnapshots()
+    await runStrategy(S_NOOP, { asOf: S_AS_OF, today: S_AS_OF, line: 'corn', paths: 200 })
+    getDb().prepare('DELETE FROM proc_fx_forwards').run()
+    getDb().prepare(`DELETE FROM proc_price_snapshots WHERE symbol = 'USDPHP'`).run()
+    const fxGap = `no USD/PHP rate to size the peso notional: none stored on or before ${S_AS_OF} — run npm run data:yahoo (Yahoo PHP=X) or npm run proc:data (BSP)`
+    const withTonnes = strategyView('corn', null, 'spot', deskS).recommendations.filter((r) => r.sizeT >= 1 && r.instrument !== 'none')
+    // Fixed-price and CFR basis cards alike: the FX gap is named before the settle or the freight is read.
+    expect(withTonnes.some((r) => r.instrument === 'physical_fixed') && withTonnes.some((r) => r.instrument === 'cfr_basis_fix_futures')).toBe(true)
+    for (const r of withTonnes) expect(r, r.deliveryMonth).toMatchObject({ allowedActions: [], blockedReason: fxGap })
+    const counts = { contracts: listContracts().length, approvals: listApprovals().length, decisions: listDecisions().length }
+    expect(() => approvalFromRecommendation({ recommendationId: cornCard('2026-11').id }, 'desk')).toThrow(fxGap)
+    expect({ contracts: listContracts().length, approvals: listApprovals().length, decisions: listDecisions().length }).toEqual(counts)
+  })
+
+  it('overviewView: the next action is the artifact’s, "Inside policy" when its run proposes nothing, null only for an asset without an entry; the runs’ dates are named when they are not the as-of', () => {
+    seedPlan('corn', 'bmeg', 50_000, 47_000)
+    seedPlan('malt', 'smb', 5_000, 4_700)
+    const none = overviewView(deskS)
+    expect(none.rows.map((r) => r.nextAction)).toEqual([null, null, null, null, null])
+    expect(none.provenance.note).not.toMatch(/Next actions/)
+    const entry = (asOf: string, line: ProcCommodityId, nextAction: { text: string; recommendationId: number | null } | null) => ({ asOf, line, nextAction, deliveryMonth: '2027-02', tonnes: nextAction ? 42_500 : 0, action: nextAction ? ('layer' as const) : ('wait' as const), confidence: 'low' as const, validation: 'untested' as const, cfar95Php: null })
+    const lite: ProcurementStrategyLite = { asOf: S_AS_OF, byAsset: { corn: entry(S_AS_OF, 'corn', { text: 'Layer in 42,500 t of Feb-27 corn', recommendationId: 7 }), barley: entry('2026-11-11', 'malt', null) } }
+    writeArtifact(ARTIFACTS.procurementStrategy, lite)
+    const o = overviewView(deskS)
+    const by = Object.fromEntries(o.rows.map((r) => [r.asset, r.nextAction]))
+    expect(by).toEqual({ corn: { text: 'Layer in 42,500 t of Feb-27 corn', recommendationId: 7 }, wheat: null, soymeal: null, sugar: null, barley: { text: 'Inside policy: no purchase proposed (strategy run of 2026-11-11)', recommendationId: null } })
+    expect(o.provenance.note).toMatch(/Next actions: the latest strategy run of each asset \(as of 2026-11-11, 2026-11-12\), not pinned to the as-of 2026-11-12/)
   })
 })

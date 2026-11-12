@@ -1,7 +1,7 @@
 // HTTP tests of the procurement router through mountRoutes — the real mounting order (module gate,
 // admin pre-registrations, domain router) on a throwaway express app — one fresh in-memory DB per
 // test, the persona asserted by the X-Persona header and the admin PIN flow of settings.test.ts.
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import express from 'express'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
@@ -9,14 +9,36 @@ import { getDb, useTestDb } from '../db/client.js'
 import { __resetAdminForTests } from '../lib/admin.js'
 import { setEnabledModules } from '../lib/modules.js'
 import { mountRoutes } from '../routes/index.js'
-import { DEFAULT_HORIZON_BAND, DEFAULT_POLICY, PERSONAS, PROC_COMMODITY_IDS, type Alert, type Approval, type Contract, type Derivation, type FreightRoute, type ProcMeta, type RequirementLine, type TariffRate } from '../../shared/procurement.js'
-import type { ApprovalRow, OutlookView, PolicyView } from '../../shared/procurement-views.js'
+import { DEFAULT_HORIZON_BAND, DEFAULT_POLICY, PERSONAS, PROC_COMMODITY_IDS, monthRange, type Alert, type Approval, type Contract, type Decision, type Derivation, type FreightRoute, type ProcMeta, type RequirementLine, type TariffRate } from '../../shared/procurement.js'
+import type { ApprovalRow, OutlookView, PolicyView, StrategyView } from '../../shared/procurement-views.js'
 import { tariffFor } from '../../shared/procurement/landedCost.js'
+import type { JobContext } from '../jobs/registry.js'
 import { createRun, storeResult } from './forecast/repo.js'
 import { budgetRate } from './fx.js'
-import { demoCounts, ensureProcurement, landedParamsFor, listCoefficients, listTariffs, upsertConsumptionModel, upsertContract, upsertPriceSnapshots, upsertRequirements, type ConsumptionModelSpec } from './repo.js'
+import { resolveLandedInput } from './landedCost.js'
+import {
+  deleteDemoRows,
+  demoCounts,
+  ensureProcurement,
+  getContract,
+  landedParamsFor,
+  listApprovals,
+  listCoefficients,
+  listContracts,
+  listDecisions,
+  listEntities,
+  listTariffs,
+  upsertConsumptionModel,
+  upsertContract,
+  upsertPriceSnapshots,
+  upsertRequirements,
+  type ConsumptionModelSpec,
+} from './repo.js'
 import { modeledRowsFor } from './requirements.js'
 import type { ProcOverviewResponse } from './router.js'
+import { getRecommendation, latestRecommendations, type StoredRecommendation } from './strategy/repo.js'
+import type { StrategyLineResponse } from './strategy/router.js'
+import { runStrategy } from './strategy/service.js'
 import { OUTLOOK_MALT_REASON } from './views.js'
 
 const P = '/api/procurement'
@@ -376,13 +398,6 @@ describe('approval flow over HTTP', () => {
     expect(unknown.body.issues?.[0].path).toBe('action')
     expect((await call('GET', `${P}/approvals/999`)).status).toBe(404)
     expect((await call('POST', `${P}/approvals/abc/approve`, {})).status).toBe(400)
-  })
-
-  it('POST /approvals/from-recommendation validates its body and answers 501 until Stage 9', async () => {
-    expect((await call('POST', `${P}/approvals/from-recommendation`, {})).status).toBe(400)
-    const r = await call<ErrorBody>('POST', `${P}/approvals/from-recommendation`, { recommendationId: 1 })
-    expect(r.status).toBe(501)
-    expect(r.body).toMatchObject({ error: 'not_implemented', message: 'Strategy recommendations arrive in Stage 9' })
   })
 
   it('a malformed body or query is a zod 400 with the issues', async () => {
@@ -791,5 +806,280 @@ describe('coefficient edits', () => {
     expect(short.body.issues?.[0].path).toBe('profile')
     expect((await call<Req>('GET', path)).body.resolved[0].p50).toBeCloseTo(flatP50, 6)
     expect((await call<Rows<{ id: string; value: number }>>('GET', `${P}/coefficients`)).body.rows.find((c) => c.id === 'corn_share_feed')?.value).toBe(0.5)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Stage 9: the /strategy mount, GET /views/strategy and the recommendation → decision → approval seam
+// ---------------------------------------------------------------------------
+
+const S_AS_OF = '2026-11-12'
+const NOOP: JobContext = { progress() {}, log() {}, runId: null }
+type SeamBody = ApprovalBody & { recommendationId: number; decisionId: string }
+type StrategyBody = StrategyView & { persona: string; authenticated: boolean }
+
+/**
+ * A corn book the engine can recommend on without contract bars (the e2e shape): plan requirements of
+ * 50 kt a month from 2026-11 (P10 47 kt), the dated snapshots of ZCZ26, ZCH27, ZCK27 and ZCN27 and
+ * USD/PHP (none for ZCU27 or ZCZ27: the Aug–Oct-27 cards cannot be drafted), and an approved 40 kt
+ * fixed-price contract on Aug-27 (above its 70 % maximum: a hold at the minimum, 0 t). `from` moves the
+ * plan's first month (its rows dated the 1st of it) and `snapAsOf` the snapshots' date.
+ */
+function seedStrategyBook(tag: 'live' | 'DEMO' = 'live', o: { from?: string; snapAsOf?: string } = {}): void {
+  ensureProcurement()
+  const from = o.from ?? '2026-11'
+  upsertRequirements(monthRange(from, 25).map((month) => ({ id: `R-corn-${month}`, entityId: 'bmeg', commodity: 'corn', month, scenario: 'base', source: 'plan', p10: 47_000, p50: 50_000, p90: 53_000, derivation: null, modelId: null, asOf: `${from}-01`, tag })))
+  upsertPriceSnapshots(
+    [
+      ['ZCZ26', 434.25],
+      ['ZCH27', 441.5],
+      ['ZCK27', 450],
+      ['ZCN27', 457.75],
+      ['USDPHP', PHP],
+    ].map(([symbol, price]) => ({ asOf: o.snapAsOf ?? SNAP, symbol: String(symbol), price: Number(price), source: 'CME settle (test snapshot)', tag })),
+  )
+  const at = '2026-11-06T00:00:00Z'
+  const aug: Contract = { id: 'T-CT-AUG', entityId: 'bmeg', commodity: 'corn', supplierId: null, origin: 'US', loadPort: null, dischargePort: null, incoterm: 'CFR', quantityT: 40_000, tolerancePct: 0.05, shipmentStart: '2027-07-10', shipmentEnd: '2027-07-31', deliveryMonth: '2027-08', priceType: 'fixed', currency: 'USD', fixedPrice: 230, basis: null, futuresRoot: null, futuresMonth: null, indexRef: null, fxRateLocked: null, quotaBucket: 'in', status: 'approved', approvalId: null, vessel: null, notes: null, tag, createdAt: at, updatedAt: at }
+  upsertContract(aug)
+}
+
+/** The corn card of a delivery month in the line's latest run. */
+const card = (month: string): StoredRecommendation => latestRecommendations('corn')!.recommendations.find((r) => r.deliveryMonth === month)!
+
+/** What a refused seam call must leave untouched. */
+const bookCounts = () => ({ contracts: listContracts().length, approvals: listApprovals().length, decisions: listDecisions().length })
+
+describe('strategy (Stage 9): the /strategy mount, GET /views/strategy and POST /approvals/from-recommendation', () => {
+  beforeEach(() => {
+    // The seam dates its rows the submit day (today) and the view drafts at it: pinned, so the run's months stay ahead of it.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(`${S_AS_OF}T03:00:00Z`))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('mounts the strategy router behind the module gate with the module’s wrapper; GET /views/strategy validates asset, origin and fx', async () => {
+    const line = await call<StrategyLineResponse>('GET', `${P}/strategy/corn`)
+    expect(line.status).toBe(200)
+    expect(line.body).toMatchObject({ line: 'corn', runId: null, message: 'No strategy run yet for Yellow corn: run procurement.strategy (Data Center → Jobs) or npm run proc:strategy' })
+    const bad = await call<ErrorBody>('GET', `${P}/strategy/barley`)
+    expect(bad.status).toBe(400)
+    expect(bad.body.error).toBe('invalid')
+    for (const q of ['asset=gold', '', 'asset=corn&origin=CA', 'asset=corn&origin=XX', 'asset=corn&fx=bogus', 'asset=corn&asOf=2026-13-01']) {
+      const r = await call<ErrorBody>('GET', `${P}/views/strategy?${q}`)
+      expect(r.status, q).toBe(400)
+      expect(r.body.error, q).toBe('invalid')
+    }
+    expect((await call<ErrorBody>('GET', `${P}/views/strategy?asset=corn&origin=CA`)).body.issues?.[0]).toMatchObject({ path: 'origin', message: expect.stringMatching(/^CA is not an origin of corn/) })
+    const empty = await call<StrategyBody>('GET', `${P}/views/strategy?asset=corn&asOf=${S_AS_OF}`, undefined, { persona: 'cfo' })
+    expect(empty.status).toBe(200)
+    expect(empty.body).toMatchObject({ asset: 'corn', line: 'corn', lines: ['corn'], asOf: S_AS_OF, runId: null, recommendations: [], persona: 'cfo', authenticated: false, calendar: { months: [], components: [], total: [] } })
+    const wheat = await call<StrategyBody>('GET', `${P}/views/strategy?asset=wheat&origin=CA&fx=locked`)
+    expect(wheat.status).toBe(200)
+    expect(wheat.body.lines).toEqual(['milling_wheat', 'feed_wheat'])
+    setEnabledModules(['fund'])
+    expect((await call('GET', `${P}/strategy/corn`)).status).toBe(403)
+    expect((await call('GET', `${P}/views/strategy?asset=corn`)).status).toBe(403)
+    expect((await call('POST', `${P}/approvals/from-recommendation`, { recommendationId: 1 })).status).toBe(403)
+  })
+
+  it('refuses before writing: a malformed body or persona 400, an unknown recommendation 404, nothing to submit 422, a month without a reference price 422, an older run 409 stale_recommendation naming the latest', async () => {
+    seedStrategyBook()
+    expect((await call('POST', `${P}/approvals/from-recommendation`, {})).status).toBe(400)
+    expect((await call('POST', `${P}/approvals/from-recommendation`, { recommendationId: 'x' })).status).toBe(400)
+    const first = await runStrategy(NOOP, { asOf: S_AS_OF, today: S_AS_OF, line: 'corn', paths: 200 })
+    const old = card('2027-02')
+    expect(old.runId).toBe(first.lines[0].runId)
+    const persona = await call<ErrorBody>('POST', `${P}/approvals/from-recommendation`, { recommendationId: old.id }, { persona: 'ceo' })
+    expect(persona.status).toBe(400)
+    expect(persona.body.error).toBe('invalid_persona')
+    const before = bookCounts()
+
+    const missing = await call<ErrorBody>('POST', `${P}/approvals/from-recommendation`, { recommendationId: 999_999 })
+    expect(missing.status).toBe(404)
+    expect(missing.body).toMatchObject({ error: 'not_found', message: 'recommendation 999999 not found' })
+
+    // The Aug-27 month sits above its maximum: a hold at the minimum with 0 t — nothing to submit, whatever the persona.
+    const hold = card('2027-08')
+    expect(hold).toMatchObject({ action: 'restrict', instrument: 'none', tonnes: 0 })
+    const nothing = await call<ErrorBody>('POST', `${P}/approvals/from-recommendation`, { recommendationId: hold.id })
+    expect(nothing.status).toBe(422)
+    expect(nothing.body).toMatchObject({ error: 'nothing_to_submit', message: 'No tonnes to submit: the recommendation is to hold the minimum' })
+
+    // Sep-27 is covered by ZCU27, which has no settle and no snapshot: the draft cannot be priced.
+    const sep = card('2027-09')
+    expect(sep.tonnes).toBeGreaterThan(0)
+    const noPrice = await call<ErrorBody>('POST', `${P}/approvals/from-recommendation`, { recommendationId: sep.id })
+    expect(noPrice.status).toBe(422)
+    expect(noPrice.body.error).toBe('no_reference_price')
+    expect(noPrice.body.message).toMatch(/^no ZCU27 settle on or before 2026-11-12 \(the contract covering 2027-09\)/)
+
+    // A second run makes the first one's cards stale: refused, naming the latest run.
+    const second = await runStrategy(NOOP, { asOf: S_AS_OF, today: S_AS_OF, line: 'corn', paths: 200 })
+    const latestId = second.lines[0].runId!
+    expect(latestId).not.toBe(old.runId)
+    const stale = await call<ErrorBody>('POST', `${P}/approvals/from-recommendation`, { recommendationId: old.id })
+    expect(stale.status).toBe(409)
+    expect(stale.body).toMatchObject({ error: 'stale_recommendation', recommendationId: old.id, runId: old.runId, latestRunId: latestId, latestAsOf: S_AS_OF })
+    expect(stale.body.message).toBe(`recommendation ${old.id} is from strategy run #${old.runId} (as of ${S_AS_OF}); the latest strategy run of Yellow corn is #${latestId} (as of ${S_AS_OF}): submit one of its recommendations`)
+    expect(bookCounts()).toEqual(before)
+    expect(getRecommendation(old.id)).toMatchObject({ approvalId: null, decisionId: null })
+  })
+
+  it('the desk submits a card: one draft CFR basis contract, its approval and decision, the card linked; Book › Approvals shows it, the Head escalates, the CFO approves; a second submit is 409 and creates nothing', async () => {
+    seedStrategyBook()
+    await runStrategy(NOOP, { asOf: S_AS_OF, today: S_AS_OF, line: 'corn', paths: 200 })
+    // Feb-27 (M3: target 85 % of P50, under the P10 cap): a layer through a CFR basis contract on ZCH27.
+    const rec = card('2027-02')
+    expect(rec).toMatchObject({ action: 'layer', instrument: 'cfr_basis_fix_futures' })
+    const view = await call<StrategyBody>('GET', `${P}/views/strategy?asset=corn`)
+    expect(view.body.recommendations.find((r) => r.id === rec.id)).toMatchObject({ approvalId: null, state: null, allowedActions: ['submit'], blockedReason: null })
+
+    const sent = await call<SeamBody>('POST', `${P}/approvals/from-recommendation`, { recommendationId: rec.id, note: 'per the committee' }, { persona: 'desk' })
+    expect(sent.status).toBe(201)
+    const buyer = listEntities().find((e) => e.buys.includes('corn'))!
+    const contract = getContract(sent.body.subjectId)!
+    expect(contract).toMatchObject({ entityId: buyer.id, commodity: 'corn', origin: 'US', incoterm: 'CFR', priceType: 'basis', futuresRoot: 'ZC', futuresMonth: '2027-03', deliveryMonth: '2027-02', shipmentStart: '2027-02-01', shipmentEnd: '2027-02-28', currency: 'USD', quotaBucket: 'in', fxRateLocked: null, supplierId: null, status: 'submitted', approvalId: sent.body.id, tag: 'live' })
+    expect(contract.quantityT).toBe(rec.tonnes)
+    // The CFR premium over futures: the policy's US FOB basis (50 USD/t) + the route's freight as the landed resolver prices it at the submit day.
+    const freight = resolveLandedInput({ commodity: 'corn', origin: 'US', month: '2027-02', asOf: S_AS_OF, fxKind: 'spot', entityId: buyer.id }).input?.freightUsdT ?? Number.NaN
+    expect(freight).toBeGreaterThan(0)
+    expect(contract.basis).toBe(Math.round((50 + freight) * 100) / 100)
+    expect(contract.id).toMatch(/^CT-20261112-\d{3}$/)
+    expect(sent.body).toMatchObject({ subjectType: 'contract', subjectId: contract.id, state: 'submitted', ladder: 'physical', requiredTier: 'cfo', makerPersona: 'desk', policyBreach: false, line: 'corn', asset: 'corn', allowedActions: ['withdraw'], persona: 'desk', authenticated: false, recommendationId: rec.id })
+    expect(sent.body.title).toBe(`Corn ${Math.round(rec.tonnes).toLocaleString('en-US')} t US CFR, ZCH27 + $${contract.basis}/t, Feb-2027`)
+    expect(sent.body.evidence).toMatchObject({ recommendationId: rec.id, runId: rec.runId, runAsOf: S_AS_OF, deliveryMonth: '2027-02', action: 'layer', instrument: 'cfr_basis_fix_futures', tonnes: rec.tonnes, recommendation: rec.text, note: 'per the committee', requestedBy: 'desk' })
+    // Readable in Book › Approvals (one line per key): the seam's keys are scalars; governance adds its own sizing objects.
+    for (const [k, x] of Object.entries(sent.body.evidence)) if (!['notional', 'policyBreachReasons', 'policyUnjudged'].includes(k)) expect(x === null || typeof x !== 'object', k).toBe(true)
+    expect(sent.body.notionalPhp).toBeGreaterThan(320_000_000)
+    expect(sent.body.notionalPhp).toBeLessThan(1_600_000_000)
+    const decision = listDecisions({ commodity: 'corn' }).find((d) => d.id === sent.body.decisionId) as Decision
+    expect(decision).toMatchObject({ asOf: S_AS_OF, kind: 'recommendation', action: 'buy_physical', targetMonth: '2027-02', tonnes: rec.tonnes, approvalId: sent.body.id, entityId: buyer.id, tag: 'live', forecastRunId: null })
+    expect(decision.rationale).toBe(rec.text)
+    expect(decision.signals).toMatchObject({ recommendationId: rec.id, runId: rec.runId })
+    expect(getRecommendation(rec.id)).toMatchObject({ approvalId: sent.body.id, decisionId: decision.id })
+    const audit = await call<Rows<{ entity: string; action: string; actorPersona: string; context: Record<string, unknown> }>>('GET', `${P}/audit?limit=20`)
+    expect(audit.body.rows.find((r) => r.entity === 'contract' && r.action === 'create')).toMatchObject({ actorPersona: 'desk', context: { recommendationId: rec.id, runId: rec.runId } })
+
+    // A second click: 409, and nothing new is written.
+    const counts = bookCounts()
+    const again = await call<ErrorBody>('POST', `${P}/approvals/from-recommendation`, { recommendationId: rec.id }, { persona: 'desk' })
+    expect(again.status).toBe(409)
+    expect(again.body).toMatchObject({ error: 'already_linked', approvalId: sent.body.id, decisionId: decision.id, state: 'submitted' })
+    expect(bookCounts()).toEqual(counts)
+
+    // Book › Approvals: the Head is refused above the limit, escalates; the CFO approves; the card follows the approval.
+    const book = await call<{ approvals: (ApprovalRow & { blocked: Record<string, string> })[] }>('GET', `${P}/views/book`, undefined, { persona: 'head_procurement' })
+    const row = book.body.approvals.find((a) => a.id === sent.body.id)!
+    expect(row).toMatchObject({ title: sent.body.title, state: 'submitted', allowedActions: ['reject', 'escalate'] })
+    expect(row.blocked.approve).toMatch(/requires CFO$/)
+    expect((await call<ErrorBody>('POST', `${P}/approvals/${sent.body.id}/approve`, {}, { persona: 'head_procurement' })).body.error).toBe('doa_exceeded')
+    expect((await call<ApprovalBody>('POST', `${P}/approvals/${sent.body.id}/escalate`, { reason: 'above my authority' }, { persona: 'head_procurement' })).body).toMatchObject({ state: 'escalated', requiredTier: 'cfo' })
+    expect((await call<ApprovalBody>('POST', `${P}/approvals/${sent.body.id}/approve`, { reason: 'within the plan' }, { persona: 'cfo' })).body).toMatchObject({ state: 'approved', decidedBy: 'cfo' })
+    const after = await call<StrategyBody>('GET', `${P}/views/strategy?asset=corn`, undefined, { persona: 'desk' })
+    expect(after.body.recommendations.find((r) => r.id === rec.id)).toMatchObject({ approvalId: sent.body.id, state: 'approved', allowedActions: ['execute'], blockedReason: null })
+    const asHead = await call<StrategyBody>('GET', `${P}/views/strategy?asset=corn`, undefined, { persona: 'head_procurement' })
+    expect(asHead.body.recommendations.find((r) => r.id === rec.id)).toMatchObject({ state: 'approved', allowedActions: ['supersede'] })
+    expect((await call<{ ok: boolean }>('GET', `${P}/audit/verify`)).body.ok).toBe(true)
+  })
+
+  it('rolls everything back on a refusal after the first write — the Head (403, after the draft), the decision’s insert and the link (after the approval) — leaving no contract, approval or decision, the card unlinked and the chain whole; without a USD/PHP rate the card is refused before writing, as the view says', async () => {
+    seedStrategyBook()
+    await runStrategy(NOOP, { asOf: S_AS_OF, today: S_AS_OF, line: 'corn', paths: 200 })
+    const rec = card('2027-02')
+    const before = bookCounts()
+    // governance.submit refuses the Head after the seam wrote the draft contract and its audit row.
+    const head = await call<ErrorBody>('POST', `${P}/approvals/from-recommendation`, { recommendationId: rec.id }, { persona: 'head_procurement' })
+    expect(head.status).toBe(403)
+    expect(head.body).toMatchObject({ error: 'persona_not_allowed', message: 'Only the desk can submit (X-Persona head_procurement)' })
+    expect(bookCounts()).toEqual(before)
+    expect(getRecommendation(rec.id)).toMatchObject({ approvalId: null, decisionId: null })
+    // The view says the same before anyone tries: only the desk is offered Send to committee.
+    const asHead = await call<StrategyBody>('GET', `${P}/views/strategy?asset=corn`, undefined, { persona: 'head_procurement' })
+    expect(asHead.body.recommendations.find((r) => r.id === rec.id)).toMatchObject({ allowedActions: [], blockedReason: 'Only the desk can submit' })
+
+    // A refusal after submit(): a test trigger aborts the decision's insert (the approval is written by then), then
+    // the link, the LAST step (the decision too). Each attempt leaves the book, the card and the chain as they were.
+    for (const [table, op] of [
+      ['proc_decisions', 'INSERT'],
+      ['proc_recommendations', 'UPDATE'],
+    ] as const) {
+      getDb().exec(`CREATE TRIGGER test_refuse_seam BEFORE ${op} ON ${table} BEGIN SELECT RAISE(ABORT, 'test: ${table} refused'); END`)
+      const late = await call<ErrorBody>('POST', `${P}/approvals/from-recommendation`, { recommendationId: rec.id }, { persona: 'desk' })
+      getDb().exec('DROP TRIGGER test_refuse_seam')
+      expect(late.status, table).toBe(409)
+      expect(late.body, table).toMatchObject({ error: 'conflict', message: expect.stringContaining(`test: ${table} refused`), code: 'SQLITE_CONSTRAINT_TRIGGER' })
+      expect(bookCounts(), table).toEqual(before)
+      expect(getRecommendation(rec.id), table).toMatchObject({ approvalId: null, decisionId: null })
+      expect((await call<{ ok: boolean }>('GET', `${P}/audit/verify`)).body.ok, table).toBe(true)
+    }
+    // The same card then goes through, and the chain continues from the rows that stood.
+    const sent = await call<SeamBody>('POST', `${P}/approvals/from-recommendation`, { recommendationId: rec.id }, { persona: 'desk' })
+    expect(sent.status).toBe(201)
+    expect(getRecommendation(rec.id)).toMatchObject({ approvalId: sent.body.id, decisionId: sent.body.decisionId })
+    expect((await call<{ ok: boolean }>('GET', `${P}/audit/verify`)).body.ok).toBe(true)
+
+    // No USD/PHP at all: every seam draft is in USD and governance sizes it in pesos at that tick, so the view
+    // withholds Send to committee and the seam refuses before writing, in governance's own sentence.
+    const nov = card('2026-11')
+    expect(nov).toMatchObject({ action: 'layer', instrument: 'physical_fixed' })
+    getDb().prepare('DELETE FROM proc_fx_forwards').run()
+    getDb().prepare(`DELETE FROM proc_price_snapshots WHERE symbol = 'USDPHP'`).run()
+    const fxGap = `no USD/PHP rate to size the peso notional: none stored on or before ${S_AS_OF} — run npm run data:yahoo (Yahoo PHP=X) or npm run proc:data (BSP)`
+    const view = await call<StrategyBody>('GET', `${P}/views/strategy?asset=corn`, undefined, { persona: 'desk' })
+    expect(view.body.recommendations.find((r) => r.id === nov.id)).toMatchObject({ allowedActions: [], blockedReason: fxGap })
+    const counts = bookCounts()
+    const unsized = await call<ErrorBody>('POST', `${P}/approvals/from-recommendation`, { recommendationId: nov.id }, { persona: 'desk' })
+    expect(unsized.status).toBe(422)
+    expect(unsized.body).toMatchObject({ error: 'no_reference_price', message: fxGap })
+    expect(bookCounts()).toEqual(counts)
+    expect(getRecommendation(nov.id)).toMatchObject({ approvalId: null, decisionId: null })
+    expect((await call<{ ok: boolean }>('GET', `${P}/audit/verify`)).body.ok).toBe(true)
+  })
+
+  it('a card whose delivery month has passed is not offered and is refused before writing (409 stale_recommendation): the latest run of last month, read on the next business day', async () => {
+    // A run on the last business day of October; the next one has not run yet on Monday 2 November.
+    vi.setSystemTime(new Date('2026-10-30T03:00:00Z'))
+    seedStrategyBook('live', { from: '2026-10', snapAsOf: '2026-10-28' })
+    await runStrategy(NOOP, { asOf: '2026-10-30', today: '2026-10-30', line: 'corn', paths: 200 })
+    const oct = card('2026-10')
+    expect(oct).toMatchObject({ instrument: 'physical_fixed' })
+    expect(oct.tonnes).toBeGreaterThan(0)
+    const nov = card('2026-11')
+    expect(nov.tonnes).toBeGreaterThan(0)
+    vi.setSystemTime(new Date('2026-11-02T03:00:00Z'))
+    const passed = 'delivery month 2026-10 has passed (submit day 2026-11-02): run procurement.strategy (Data Center → Jobs) or npm run proc:strategy for a current recommendation'
+    const view = await call<StrategyBody>('GET', `${P}/views/strategy?asset=corn`, undefined, { persona: 'desk' })
+    expect(view.body.asOf).toBe('2026-10-30')
+    expect(view.body.recommendations.find((r) => r.id === oct.id)).toMatchObject({ approvalId: null, allowedActions: [], blockedReason: passed })
+    // The run is still the line's latest: its current and later months stay the desk's to send.
+    expect(view.body.recommendations.find((r) => r.id === nov.id)).toMatchObject({ allowedActions: ['submit'], blockedReason: null })
+    const before = bookCounts()
+    const sent = await call<ErrorBody>('POST', `${P}/approvals/from-recommendation`, { recommendationId: oct.id }, { persona: 'desk' })
+    expect(sent.status).toBe(409)
+    expect(sent.body).toMatchObject({ error: 'stale_recommendation', message: passed, recommendationId: oct.id, runId: oct.runId, runAsOf: '2026-10-30', deliveryMonth: '2026-10', submitDay: '2026-11-02' })
+    expect(bookCounts()).toEqual(before)
+    expect(getRecommendation(oct.id)).toMatchObject({ approvalId: null, decisionId: null })
+    expect((await call<{ ok: boolean }>('GET', `${P}/audit/verify`)).body.ok).toBe(true)
+  })
+
+  it('takes the book’s tag: on an all-DEMO book the run, the draft, its approval and the decision are DEMO (a demo clear removes them together)', async () => {
+    seedStrategyBook('DEMO')
+    await runStrategy(NOOP, { asOf: S_AS_OF, today: S_AS_OF, line: 'corn', paths: 200 })
+    const rec = card('2027-02')
+    expect(rec.tag).toBe('DEMO')
+    const sent = await call<SeamBody>('POST', `${P}/approvals/from-recommendation`, { recommendationId: rec.id }, { persona: 'desk' })
+    expect(sent.status).toBe(201)
+    expect(sent.body.tag).toBe('DEMO')
+    expect(getContract(sent.body.subjectId)!.tag).toBe('DEMO')
+    expect(listDecisions({ commodity: 'corn' }).find((d) => d.id === sent.body.decisionId)!.tag).toBe('DEMO')
+    expect(demoCounts()).toMatchObject({ proc_approvals: 1, proc_decisions: 1 })
+    // A demo clear removes them together: no live row points into them, so nothing is refused and nothing is left.
+    expect(() => deleteDemoRows()).not.toThrow()
+    expect(getRecommendation(rec.id)).toBeNull()
+    expect(latestRecommendations('corn')).toBeNull()
+    expect(getContract(sent.body.subjectId)).toBeNull()
+    expect(bookCounts()).toEqual({ contracts: 0, approvals: 0, decisions: 0 })
   })
 })

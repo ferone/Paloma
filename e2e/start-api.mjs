@@ -1,8 +1,10 @@
 // Starts the API for the end-to-end suite against a throwaway database:
 // data/e2e.db is recreated and seeded with the demo ledger and the procurement demo
-// book on every run, the scheduler is off and Yahoo runs offline, so the suite never
-// touches the real data/gold.db and never triggers a paid data pull. Seeding fetches
-// free Yahoo closes, so the first step needs internet access.
+// book on every run, then the strategy engine runs once over it (e2e/run-strategy.ts:
+// the decision backtest and the recommend run of every line), the scheduler is off and
+// Yahoo runs offline, so the suite never touches the real data/gold.db and never
+// triggers a paid data pull. Seeding fetches free Yahoo closes, so the first step
+// needs internet access.
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, rmSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -33,6 +35,10 @@ const procSeed = 'server/procurement/seed-demo.ts'
 if (existsSync(resolve(procSeed))) {
   const proc = spawnSync('npx', ['tsx', procSeed], { env, stdio: 'inherit', shell })
   if (proc.status !== 0) process.exit(proc.status ?? 1)
+  // Stage 9: one strategy run over the seeded book (offline, the API's env), so the Strategy specs read stored
+  // recommendations and the submit flow sends a real one. It refuses any database but e2e.db.
+  const strategy = spawnSync('npx', ['tsx', 'e2e/run-strategy.ts'], { env, stdio: 'inherit', shell })
+  if (strategy.status !== 0) process.exit(strategy.status ?? 1)
 } else console.warn('[e2e] procurement seeder not found; procurement specs will see the not-seeded state')
 
 const api = spawn('npx', ['tsx', 'server/index.ts'], { env, stdio: 'inherit', shell })

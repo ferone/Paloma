@@ -1,9 +1,12 @@
 // BFF of the Commodity Procurement pages (contract.md §3.4c, Stage 6 part 1): composes the Stage 5
 // services into the view shapes of shared/procurement-views.ts — overviewView (the CFO cockpit),
-// requirementsView (the plan matrix), bookView (positions, coverage, MTM, approvals, audit, policy)
-// and derivationView (the drawer) — and owns the two row mappers the domain router already serves
-// under /policy and /approvals (policyView, approvalRow), moved here so the Book reads the same
-// sentences without re-wrapping those paths. Decisions a reader must know:
+// requirementsView (the plan matrix), bookView (positions, coverage, MTM, approvals, audit, policy),
+// derivationView (the drawer), outlookView (Stage 8) and strategyView (Stage 9, with the
+// recommendation → decision → approval seam, approvalFromRecommendation: see the Strategy section's
+// header) — and owns the two row mappers the domain router already serves under /policy and
+// /approvals (policyView, approvalRow), moved here so the Book reads the same sentences without
+// re-wrapping those paths. The Overview's next action is the procurement:strategy artifact's
+// (decision 16, B6). Decisions a reader must know:
 // - One ladder pass per view: coverageFor({ asOf }) once, handed to exposureView as the mark job
 //   does, so the overview status, the book ladders and the MTM never disagree. "Next N months" is
 //   the hub's: the first N cells from the as-of month (the requirements matrix spans the as-of
@@ -58,6 +61,7 @@
 //   hold both legs, else [] with the job that fills them.
 import { basename } from 'node:path'
 import type { Provenance } from '../../shared/api.js'
+import type { z } from 'zod'
 import {
   BUSINESS_UNITS,
   FORECAST_METHODS,
@@ -68,13 +72,19 @@ import {
   PROC_ASSETS,
   PROC_COMMODITIES,
   PROC_COMMODITY_IDS,
+  QUOTA_LINES,
   addMonths,
+  checkTransition,
   commoditiesForAsset,
+  contractInputSchema,
+  decisionInputSchema,
   doaLimitPhp,
   figureState,
+  hedgeInputSchema,
   isFxHedge,
   isProcCommodity,
   lotTonnes,
+  monthEnd,
   monthOf,
   monthRange,
   monthsAhead,
@@ -84,12 +94,15 @@ import {
   type ApprovalLadder,
   type ApprovalSubject,
   type BudgetRow,
+  type BusinessUnit,
   type Coefficient,
   type Contract,
   type CoverageCell,
   type ConfidenceTier,
   type CoverageStatus,
   type Currency,
+  type Decision,
+  type DecisionAction,
   type Derivation,
   type DerivationInput,
   type FigureState,
@@ -108,9 +121,12 @@ import {
   type ProcAuditEntry,
   type ProcCommodityId,
   type ProcPolicyVersion,
+  type ProcState,
+  type QuotaBucket,
   type RequirementLine,
   type ResolvedRequirement,
   type SourceRef,
+  type WaterfallStep,
 } from '../../shared/procurement.js'
 import type {
   ApprovalRow,
@@ -118,14 +134,18 @@ import type {
   BookView,
   CoefficientView,
   ContractRow,
+  CoverageGapRow,
   DoaLimitView,
   FanView,
+  FxMode,
   FxTile,
   HedgeRow,
   LadderView,
+  LandedCostView,
   LandedSnapshot,
   MtmRow,
   NationalShareRow,
+  OriginComparisonRow,
   OutlookView,
   OverrideLogRow,
   PolicyView,
@@ -133,6 +153,7 @@ import type {
   ProcOverview,
   ProcOverviewLine,
   ProcOverviewRow,
+  RecommendationView,
   RegimeFlag,
   RegimeStrip,
   RequirementCell,
@@ -140,8 +161,13 @@ import type {
   SeasonalityPrior,
   SkillCell,
   SkillGrid,
+  StrategyView,
   SupplierRow,
+  WaterfallLeg,
+  WindowCalendarView,
 } from '../../shared/procurement-views.js'
+import { ARTIFACTS, type ProcurementStrategyAssetLite, type ProcurementStrategyLite } from '../../shared/artifacts.js'
+import type { RecommendationAction, StrategyInstrument } from '../../shared/procurement/strategy.js'
 import { DRIVER_FIX } from '../../shared/procurement/drivers.js'
 import {
   FORECAST_LINE_BY_ASSET,
@@ -164,30 +190,40 @@ import {
   type QuantileKey,
   type ValidationStatus,
 } from '../../shared/procurement/forecast.js'
-import { landedCost } from '../../shared/procurement/landedCost.js'
+import { landedCost, tariffFor } from '../../shared/procurement/landedCost.js'
 import { procSeries } from '../../shared/procurement/series.js'
 import { MONTH_CODES, UNIVERSE, usdPerTonne, type AssetId } from '../../shared/universe.js'
 import { dbPath } from '../db/client.js'
-import { readDailyBars } from '../db/repo.js'
+import { readArtifact, readDailyBars } from '../db/repo.js'
 import { readMacro } from '../db/shared-repo.js'
+import { bookTag } from './alerts.js'
 import { coverageFor } from './coverage.js'
 import { releaseLine, trackedReleaseState, type ReleaseState } from './data/calendar.js'
 import { driversView } from './data/drivers.js'
 import { SEASON_CENTRE_MONTH, ensoState } from './data/enso.js'
 import { readReleases, readSeries } from './data/repo.js'
 import { STOCKS_TO_USE, wasdeSeriesKey } from './data/wasde.js'
+import { recordDecision } from './decisions.js'
 import { commodityHedgeMtm, expiredWorthless, exposureView, fiscalYearOf, fxLegMtmPhp, ppvAttribution, realisedPnlUsd, type PpvComponents } from './exposure.js'
 import { wasdeStocksToUseCovariate } from './forecast/covariates.js'
 import { gateByBucket, gateByHorizon, getRun, latestLiveOrigin, latestRun, readFva, readLive, readPoints, readScores, type BucketGate, type ForecastRunRecord, type HorizonGate } from './forecast/repo.js'
 import { WASDE_COMMODITY_BY_ASSET, futuresStrip } from './forecast/strip.js'
 import { buildTargetSeries, priceTargetSeries, readRootContractBars, targetRootOf } from './forecast/targets.js'
-import { FX_FIX, budgetRate, dateOf, fxForward, fxQuoteFor, fxRate, governanceFx } from './fx.js'
-import { actionsFor, type GovernanceFx } from './governance.js'
-import { BUDGET_ORIGINS, complete, resolveLandedInput } from './landedCost.js'
-import { macroLatest, rootOf, settleFor } from './prices.js'
+import { FX_FIX, budgetRate, dateOf, fxForward, fxQuoteFor, fxRate, governanceFx, type FxKind } from './fx.js'
+import { actionsFor, submit, type GovernanceFx } from './governance.js'
+import { BUDGET_ORIGINS, DEFAULT_ORIGINS, SETTLES_FIX, complete, resolveLandedInput, type ResolvedLanded } from './landedCost.js'
+import { contractSymbol, coveringMonth, macroLatest, rootOf, settleFor } from './prices.js'
 import type { PolicyEvent } from './reference-data.js'
 import * as repo from './repo.js'
 import { EMPTY_REQUIREMENTS_NOTE, coefficientDerivation, derivationDetail, nationalShare, overrideAllowed, resolveByEntity, resolveRequirements } from './requirements.js'
+import { backtestViewOf } from './strategy/backtest/engine.js'
+import { STRATEGY_MONTHS, coverageGapRow } from './strategy/coverage.js'
+import { optionOverlayFor } from './strategy/options.js'
+import { MIN_TONNES, ladderOfInstrument } from './strategy/policy.js'
+import { getRecommendation, latestRecommendations, latestStrategyBacktests, latestStrategyRun, linkRecommendation, type StoredRecommendation, type StrategyRun } from './strategy/repo.js'
+import { readSeasonalSignal } from './strategy/seasonal.js'
+import { STRATEGY_RUN_FIX, type StrategyRunSummary } from './strategy/service.js'
+import { readSubstitution } from './strategy/substitution.js'
 
 // ---------------------------------------------------------------------------
 // Shared helpers
@@ -198,8 +234,6 @@ export const REQUIREMENT_MONTHS = 24
 export const SUMMARY_MONTHS = 12
 /** Policy events starting within this many days ahead of the as-of join the regime strip. */
 export const REGIME_LOOKAHEAD_DAYS = 120
-/** What the pages read until the strategy engine lands (Stage 9). */
-export const NEXT_ACTION_NOTE = 'Strategy arrives in Stage 9: no next action is served yet'
 /**
  * The Requirements page's demand scorecard. A quarter is scored only against recorded actual offtake, from a demand
  * forecast stored before it; the forecast store holds price targets only (no demand target is built), so the sentence
@@ -663,7 +697,7 @@ export function overviewView(opts: ViewOptions): ProcOverview {
   const asOfMonth = monthOf(asOf)
   const to = addMonths(asOfMonth, SUMMARY_MONTHS - 1)
   const seeded = repo.listRequirements().length > 0
-  const notes: string[] = [NEXT_ACTION_NOTE]
+  const notes: string[] = []
   const fx = fxTile(asOf)
   notes.push(...fx.notes)
   const { mark: group, note: markNote } = groupMarkAsOf(asOf)
@@ -682,6 +716,8 @@ export function overviewView(opts: ViewOptions): ProcOverview {
   const coverage = coverageFor({ asOf })
   const exposure = exposureView(asOf, { coverage })
   if (exposure.provenance.note) notes.push(exposure.provenance.note)
+  const strategy = strategyNextActions(asOf)
+  if (strategy.note) notes.push(strategy.note)
   const ladders = new Map(coverage.ladders.map((l) => [l.commodity, l]))
   const exposures = new Map(exposure.byCommodity.map((x) => [x.commodity, x]))
   /** Lines with delivered contracts the exposure view could not price: the group PPV is withheld while any exists (header). */
@@ -729,7 +765,7 @@ export function overviewView(opts: ViewOptions): ProcOverview {
       policyStatus: worstLineStatus(lines.map((l) => l.policyStatus)),
       ppvYtdPhp: unpriced.length > 0 || priced.length === 0 ? null : priced.reduce((s, x) => s + (x.ppv ?? 0), 0),
       cfar95Php: cfarOfAsset(group, lineIds),
-      nextAction: null,
+      nextAction: strategy.nextAction(asset),
     }
   })
   const ppv = rows.filter((r) => r.ppvYtdPhp != null)
@@ -2011,5 +2047,757 @@ export function outlookView(asset: AssetId, opts: ViewOptions): OutlookView {
     trackRecordBuilding,
     emptyReason: null,
     provenance: provenance(source, dataThrough ?? asOf, { modeled: landedPhpT != null, note: [...new Set([...notes, ...regimeNotes])].join(' · ') }),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Strategy (Stage 9): the Overview's next action, GET /views/strategy and the seam
+// ---------------------------------------------------------------------------
+// Decisions a reader must know (data/scratch/stage9/facts.md decisions 9, 12, 13, 16, 20 and 5b):
+// - The view reads the stored runs, one per line (strategy/repo.ts latestRecommendations: the latest
+//   SUCCEEDED recommend run of each line of the asset and its rows); it never re-runs the engine. It
+//   serves the cards of every line, and for the line in focus (the asset's first line) the calendar,
+//   the carry read and the CFaR its run summary stored. Each card's notional, FX and ladder come from
+//   summary.sizing (B7), joined by delivery month. The view is AS OF that run (another line's run may be
+//   older: its cards name it) and its live reads take the same as-of: the ladder as booked for the
+//   coverage-gap rows (the run's twelve months M0..M11, decision 9), the seasonal block, the
+//   substitution read, the landed cost and the line's latest strategy backtest (B3: the latest one with
+//   results; a newer attempt that stored none is named in the note). Without any run the as-of is the
+//   request's (today by default), the calendar is empty (the page names the job) and every other block
+//   is still read.
+// - A card's expected saving and worst case are the per-tonne figures × its tonnes (null for a 0 t card).
+//   Its window is the tranches' span (starting after a release blackout), or for 0 t the review window
+//   from the as-of to the end of the as-of month (the ladder's next monthly roll). A 0 t card's notional
+//   is 0; a card with tonnes the run could not price (malt: no reference price) has none. The frozen
+//   type says number; the JSON then carries null and the page prints a dash, never an invented 0.
+// - Actions (decision 12). A linked card carries its approval's state, the persona's actions and the
+//   headline refusal (approvalRow over actionsFor), and its approval's requiredTier and ladder: they bind
+//   once submitted (governance sized the drafted subject at the submit day, and an escalation raises the
+//   tier), while its notional stays the run's sizing (B7). An unlinked card with nothing to submit (no
+//   tonnes or no instrument: a wait or a hold at the minimum) says so. Otherwise only the desk may submit
+//   (TRANSITIONS.draft), and only when the seam can draft it today: the SAME seamDraft() the seam writes
+//   from runs dry, so a card it would refuse (a delivery month already past, a regulated line, malt, a
+//   month without a settle, no USD/PHP rate to size it) shows the reason instead of a button.
+// - Landed cost (decision 13): the line in focus, the origin asked for or its budget origin
+//   (BUDGET_ORIGINS), delivery month M1 (the Overview's month), at the unit the budgets are built at. The
+//   legs are the waterfall at the BUDGET rate with its 'fx' step (0 by construction) replaced by "FX vs
+//   budget" = the total at the selected rate − the total at the budget rate. Both totals come from two
+//   resolver runs, never from scaling, so the legs sum to the total at the selected rate. 'locked' is the
+//   tonnage-weighted fxRateLocked of the USD contracts the ladder counts in that month (an AUD lock is
+//   not a USD/PHP rate), else the forward rate with its source saying so; fxMode is the kind served. A
+//   price chain the resolver cannot complete is landed null with the gaps named: a legs-only total is
+//   not a landed cost.
+// - The seam (approvalFromRecommendation) runs in ONE outer transaction: 404, 409 already_linked, 409
+//   stale_recommendation (naming the line's latest run), then the draft's refusals, all before any write
+//   (422 nothing_to_submit, 409 stale_recommendation for a delivery month already past, 422
+//   no_reference_price when it cannot be priced or sized, governance's own code), governance.submit as the
+//   asserted persona (the desk only: governance's guard), recordDecision with the approval and the
+//   forecast run, and linkRecommendation LAST. Any throw rolls every row back. The subject, the approval
+//   and the decision take bookTag() and are dated the submit day; the evidence keeps the run's dates.
+
+/** B6: the next action of an asset whose latest strategy run proposes nothing to submit. */
+export const insidePolicyText = (asOf: string): string => `Inside policy: no purchase proposed (strategy run of ${asOf})`
+
+/** The artifact entry of an asset; null when the artifact holds none (or a malformed one). */
+function strategyEntry(art: ProcurementStrategyLite | null, asset: AssetId): ProcurementStrategyAssetLite | null {
+  const byAsset: unknown = art?.byAsset
+  if (byAsset == null || typeof byAsset !== 'object') return null
+  const e = (byAsset as Partial<Record<AssetId, unknown>>)[asset]
+  return e != null && typeof e === 'object' && typeof (e as ProcurementStrategyAssetLite).asOf === 'string' ? (e as ProcurementStrategyAssetLite) : null
+}
+
+/**
+ * The Overview's next action per asset (decision 16, B6), read from the procurement:strategy artifact
+ * (no domain import): the entry's own next action, "Inside policy: …" when its run proposes nothing, and
+ * null (the page's "No strategy run yet" sentence) only for an asset without an entry. The note names
+ * the runs' as-ofs when they are not the Overview's.
+ */
+function strategyNextActions(asOf: string): { nextAction: (asset: AssetId) => ProcOverviewRow['nextAction']; note: string | null } {
+  const art = readArtifact<ProcurementStrategyLite>(ARTIFACTS.procurementStrategy)?.data ?? null
+  const nextAction = (asset: AssetId): ProcOverviewRow['nextAction'] => {
+    const e = strategyEntry(art, asset)
+    if (e == null) return null
+    const n = e.nextAction
+    if (n != null && typeof n.text === 'string' && n.text !== '') return { text: n.text, recommendationId: typeof n.recommendationId === 'number' ? n.recommendationId : null }
+    return { text: insidePolicyText(e.asOf), recommendationId: null }
+  }
+  const dates = [
+    ...new Set(
+      PROC_ASSETS.flatMap((a) => {
+        const e = strategyEntry(art, a)
+        return e ? [e.asOf] : []
+      }),
+    ),
+  ].sort()
+  const note = dates.some((d) => d !== asOf) ? `Next actions: the latest strategy run of each asset (as of ${dates.join(', ')}), not pinned to the as-of ${asOf}` : null
+  return { nextAction, note }
+}
+
+/** Codes of the seam's own refusals (decision 12); governance's (403, 422 on sizing) stay GovernanceError. */
+export type SeamErrorCode = 'not_found' | 'already_linked' | 'stale_recommendation' | 'nothing_to_submit' | 'no_reference_price' | 'no_buyer'
+
+/** A refusal of POST /approvals/from-recommendation with its status; `body()` is the JSON the router answers ({ error, message, …extra }). */
+export class RecommendationSeamError extends Error {
+  constructor(
+    readonly status: 404 | 409 | 422,
+    readonly code: SeamErrorCode,
+    message: string,
+    readonly extra: Record<string, unknown> = {},
+  ) {
+    super(message)
+    this.name = 'RecommendationSeamError'
+  }
+  body(): Record<string, unknown> {
+    return { error: this.code, message: this.message, ...this.extra }
+  }
+}
+
+/** The instruments the seam drafts (decisions 11 and 12): one contract or one call. */
+type SeamInstrument = 'physical_fixed' | 'cfr_basis_fix_futures' | 'call'
+const isSeamInstrument = (i: StrategyInstrument): i is SeamInstrument => i === 'physical_fixed' || i === 'cfr_basis_fix_futures' || i === 'call'
+const ACTION_PHRASE: Record<RecommendationAction, string> = { buy_now: 'buy now', layer: 'layer in', wait: 'wait', restrict: 'hold the minimum' }
+const round2 = (x: number): number => Math.round(x * 100) / 100
+const cut = (s: string, n: number): string => (s.length <= n ? s : `${s.slice(0, n - 1)}…`)
+
+export type ContractDraftInput = z.output<typeof contractInputSchema>
+export type HedgeDraftInput = z.output<typeof hedgeInputSchema>
+
+/** A seam draft before it is written: the book row's input (the hub's schemas parsed it), the decision's action and what it was priced off. */
+export type SeamDraft =
+  | { subjectType: 'contract'; input: ContractDraftInput; action: DecisionAction; priceSource: string }
+  | { subjectType: 'hedge'; input: HedgeDraftInput; action: DecisionAction; priceSource: string }
+
+export type SeamDraftResult = { ok: true; draft: SeamDraft } | { ok: false; error: RecommendationSeamError }
+
+/**
+ * Why a recommendation has nothing to submit (decision 12): no tonnes or no instrument to draft (a wait
+ * or a hold at the minimum — a wait's top-up to the minimum carries tonnes and IS submitted), or an
+ * instrument the seam never drafts; null when it has something. PURE.
+ */
+export function nothingToSubmit(rec: Pick<StoredRecommendation, 'action' | 'tonnes' | 'instrument'>): string | null {
+  if (rec.instrument === 'none' || !(rec.tonnes >= MIN_TONNES)) return `No tonnes to submit: the recommendation is to ${ACTION_PHRASE[rec.action]}`
+  if (!isSeamInstrument(rec.instrument)) return `Nothing to submit: a ${rec.instrument} recommendation has no draft (the seam drafts a fixed-price or CFR basis contract, or a call)`
+  return null
+}
+
+/** The unit a seam draft is booked to (decision 12): the first business unit that buys the line (decisions.ts defaultBuyer's rule, the unit landedCost.ts prices at without an entity). */
+function seamBuyer(line: ProcCommodityId): BusinessUnit | null {
+  return repo.listEntities().find((e) => e.buys.includes(line)) ?? null
+}
+
+const refusal = (status: 404 | 409 | 422, code: SeamErrorCode, message: string, extra: Record<string, unknown> = {}): { ok: false; error: RecommendationSeamError } => ({
+  ok: false,
+  error: new RecommendationSeamError(status, code, message, extra),
+})
+/** governance's own test of a usable rate (usdPhpOf): a finite number above 0. */
+const hasRate = (x: number | null | undefined): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0
+
+/**
+ * The draft book subject a recommendation becomes (decision 12), built from the stores at `asOf` (the
+ * submit day) WITHOUT writing anything: the seam writes it, the view runs it dry so the desk sees Send to
+ * committee only on a card the seam can draft and governance can size. Defaults the recommendation does
+ * not carry: the first unit that buys the line, its budget origin (BUDGET_ORIGINS), the quota bucket 'in'
+ * where the line needs one, the delivery month as the shipment window, USD, no FX lock, no supplier.
+ * - physical_fixed → an FOB contract at the covering contract's settle (prices.ts settleFor: contract
+ *   bars, then the dated snapshot) + the policy's FOB basis at the origin, the price the landed resolver
+ *   uses there.
+ * - cfr_basis_fix_futures → a CFR basis contract on the covering contract, the basis = that FOB basis + the
+ *   route's freight as the landed resolver prices it (the CFR premium over futures).
+ * - call → a buy option_call on the covering contract: the cap-at-budget overlay (optionOverlayFor: the
+ *   budget's strike, the Black-76 premium and delta) in whole lots of the card's tonnes.
+ * Refused, in this order, before any settle is read: nothing to submit (422); a delivery month
+ * before the submit day's month (409 stale_recommendation: recordDecision cannot pre-register a benchmark
+ * for a month already past, and the next run recommends the current months); an SRA-regulated line (5b B1:
+ * ICE No. 11 never prices a regulated purchase); no unit buying the line, no reference route or no listed
+ * future; then no USD/PHP rate (every draft is in USD and governance sizes its peso notional at that tick:
+ * its own sentence). A missing price is 422 no_reference_price naming the gap; the settle is the covering
+ * contract's own, never a later month's, because governance sizes a basis contract off its own futures
+ * month.
+ */
+export function seamDraft(rec: StoredRecommendation, asOf: string, ctx: { policy?: ProcPolicyVersion; fx?: GovernanceFx } = {}): SeamDraftResult {
+  const nothing = nothingToSubmit(rec)
+  if (nothing != null) return refusal(422, 'nothing_to_submit', nothing)
+  const instrument = rec.instrument as SeamInstrument
+  const line = rec.commodity
+  const spec = PROC_COMMODITIES[line]
+  const month = rec.deliveryMonth
+  if (month < monthOf(asOf)) {
+    return refusal(409, 'stale_recommendation', `delivery month ${month} has passed (submit day ${asOf}): ${STRATEGY_RUN_FIX} for a current recommendation`, {
+      recommendationId: rec.id,
+      runId: rec.runId,
+      runAsOf: rec.asOf,
+      deliveryMonth: month,
+      submitDay: asOf,
+    })
+  }
+  if (spec.priceBasis === 'regulated') return refusal(422, 'no_reference_price', `${spec.label} is an SRA-regulated line bought at the SRA price: ICE No. 11 is a world reference only and never prices a draft`)
+  const buyer = seamBuyer(line)
+  if (buyer == null) return refusal(422, 'no_buyer', `no business unit buys ${spec.label}: a draft is booked to the first unit that buys the line`)
+  const origin = BUDGET_ORIGINS[line]
+  if (origin == null) return refusal(422, 'no_reference_price', `${spec.label} has no reference route (no free reference price): there is no price to draft a purchase at`)
+  const root = rootOf(line)
+  if (root == null) return refusal(422, 'no_reference_price', `${spec.label} has no listed future: no reference settle to price a draft (it is priced by supplier contract)`)
+  const fx = ctx.fx ?? governanceFx(asOf)
+  if (!hasRate(fx.usdPhp)) return refusal(422, 'no_reference_price', `no USD/PHP rate to size the peso notional: none stored on or before ${asOf} — ${FX_FIX}`)
+  const policy = ctx.policy ?? repo.currentPolicy()
+  const from = `recommendation #${rec.id} (strategy run #${rec.runId} as of ${rec.asOf})`
+  if (instrument === 'call') {
+    const ov = optionOverlayFor(line, month, asOf, { tonnes: rec.tonnes, usdPhp: fx.usdPhp, policy: policy.policy })
+    if (!ov.priced) return refusal(422, 'no_reference_price', ov.reason)
+    const lots = Math.max(1, Math.round(rec.tonnes / lotTonnes(ov.root)))
+    const priceSource = `cap-at-budget call on ${ov.contract.symbol}: forward ${num(ov.forward.quote)} ${ov.unit} (${ov.forward.source}, ${ov.forward.date}), strike ${num(ov.strike.quote)} ${ov.unit} (the budget's futures leg), premium ${num(ov.premium.quote)} ${ov.unit}, Black-76 delta ${num(ov.delta, 4)} (modeled); ${lots} lots`
+    const input = hedgeInputSchema.parse({
+      entityId: buyer.id,
+      commodity: line,
+      instrument: 'option_call',
+      root: ov.root,
+      contractMonth: ov.contract.month,
+      side: 'buy',
+      lots,
+      notionalUsd: null,
+      price: ov.forward.quote,
+      strike: ov.strike.quote,
+      premium: ov.premium.quote,
+      delta: ov.delta,
+      deltaSource: 'black76',
+      tradeDate: asOf,
+      counterparty: null,
+      linkedMonths: [{ month, share: 1 }],
+      executedVia: 'SMC',
+      docThresholdMet: null,
+      notes: cut(`Drafted from ${from}: ${priceSource}`, 1000),
+    })
+    return { ok: true, draft: { subjectType: 'hedge', input, action: 'buy_call', priceSource } }
+  }
+  const basis = policy.policy.defaultBasis[line]?.[origin]
+  if (basis == null) return refusal(422, 'no_reference_price', `no default FOB basis for ${line} from ${origin} in the policy (defaultBasis): the settle alone is not a price`)
+  const covering = coveringMonth(root, month)
+  const symbol = contractSymbol(root, covering)
+  const settle = settleFor(root, covering, asOf)
+  if (settle == null) return refusal(422, 'no_reference_price', `no ${symbol} settle on or before ${asOf} (the contract covering ${month}): ${SETTLES_FIX}, or store a dated proc_price_snapshots row`)
+  const usdT = usdPerTonne(spec.asset, settle.price)
+  if (usdT == null || !(usdT > 0)) return refusal(422, 'no_reference_price', `${symbol} settle ${settle.price} on ${settle.asOf} is not a price in USD/t`)
+  const settleLine = `${symbol} settle ${num(settle.price)} ${UNIVERSE[spec.asset].unitLabel} on ${settle.asOf} (${settle.source}) = ${num(usdT, 2)} USD/t`
+  const basisLine = `FOB basis ${num(basis.usdT)} USD/t (policy v${policy.version} defaultBasis ${line} ${origin}, modeled)`
+  const base = {
+    entityId: buyer.id,
+    commodity: line,
+    supplierId: null,
+    origin,
+    loadPort: null,
+    dischargePort: null,
+    quantityT: rec.tonnes,
+    shipmentStart: `${month}-01`,
+    shipmentEnd: monthEnd(month),
+    deliveryMonth: month,
+    currency: 'USD',
+    fxRateLocked: null,
+    quotaBucket: QUOTA_LINES.includes(line) && origin !== 'PH' ? 'in' : 'na',
+    vessel: null,
+  }
+  if (instrument === 'physical_fixed') {
+    const fixedPrice = round2(usdT + basis.usdT)
+    const priceSource = `fixed ${num(fixedPrice, 2)} USD/t FOB = ${settleLine} + ${basisLine}`
+    const input = contractInputSchema.parse({ ...base, incoterm: 'FOB', priceType: 'fixed', fixedPrice, notes: cut(`Drafted from ${from}: ${priceSource}`, 1000) })
+    return { ok: true, draft: { subjectType: 'contract', input, action: 'buy_physical', priceSource } }
+  }
+  const r = resolveLandedInput({ commodity: line, origin, month, asOf, fxKind: 'spot', entityId: buyer.id })
+  const freight = r.input?.freightUsdT ?? null
+  if (freight == null) {
+    const gap = r.gaps.find((g) => g.key === 'freight') ?? r.gaps[0]
+    return refusal(422, 'no_reference_price', `the CFR premium of ${spec.label} from ${origin} cannot be priced: ${quoted(gap?.note ?? 'the landed resolver priced no freight')}`)
+  }
+  const cfr = round2(basis.usdT + freight)
+  const freightLine = r.sources.find((s) => s.startsWith('freight ')) ?? `freight ${num(freight, 2)} USD/t`
+  const priceSource = `CFR basis ${num(cfr, 2)} USD/t over ${symbol} = ${basisLine} + ${freightLine}; ${settleLine}`
+  const input = contractInputSchema.parse({ ...base, incoterm: 'CFR', priceType: 'basis', basis: cfr, futuresRoot: root, futuresMonth: covering, notes: cut(`Drafted from ${from}: ${priceSource}`, 1000) })
+  return { ok: true, draft: { subjectType: 'contract', input, action: 'buy_physical', priceSource } }
+}
+
+/** What POST /approvals/from-recommendation wrote. */
+export interface SeamResult {
+  approval: Approval
+  decision: Decision
+  /** The recommendation, now linked to the approval and the decision. */
+  recommendation: StoredRecommendation
+  subject: { type: 'contract' | 'hedge'; id: string }
+  /** The FX tick governance sized the approval at (the router maps the row with it). */
+  fx: GovernanceFx
+}
+
+/** Write the drafted subject and its 'create' audit row as POST /contracts and POST /hedges do (the persona, the subject's tag). */
+function writeSeamDraft(draft: SeamDraft, persona: Persona, tag: repo.ProcTag, rec: StoredRecommendation): SeamResult['subject'] {
+  const at = new Date().toISOString()
+  const context = { recommendationId: rec.id, runId: rec.runId }
+  if (draft.subjectType === 'contract') {
+    const id = repo.nextBookId('CT', new Set(repo.listContracts().map((c) => c.id)))
+    const created = repo.upsertContract({ id, ...draft.input, status: 'draft', approvalId: null, tag, createdAt: at, updatedAt: at })
+    repo.auditProc({ entity: 'contract', entityId: id, action: 'create', actorPersona: persona, before: null, after: created, context, tag })
+    return { type: 'contract', id }
+  }
+  const id = repo.nextBookId('HG', new Set(repo.listHedges().map((h) => h.id)))
+  const created = repo.upsertHedge({ id, ...draft.input, status: 'draft', closePrice: null, closeDate: null, approvalId: null, hedgeAccounted: false, tag })
+  repo.auditProc({ entity: 'hedge', entityId: id, action: 'create', actorPersona: persona, before: null, after: created, context, tag })
+  return { type: 'hedge', id }
+}
+
+/**
+ * POST /approvals/from-recommendation (decision 12; section header): in ONE transaction, refuse an
+ * unknown recommendation (404), one already submitted (409 already_linked), one whose run is not the
+ * line's latest succeeded recommend run (409 stale_recommendation, naming that run), one with nothing
+ * to submit (422 nothing_to_submit) and one whose delivery month has passed (409 stale_recommendation);
+ * draft its subject (422 no_reference_price without a price or a USD/PHP rate: seamDraft); submit
+ * it as `persona` (governance: the desk only); record the decision with the approval, the forecast run
+ * the card's gate was read from and the book's tag; link the recommendation LAST. `asOf` is the submit
+ * day (today by default): the subject, the approval and the decision are dated it.
+ */
+export function approvalFromRecommendation(body: { recommendationId: number; note?: string | null }, persona: Persona, opts: { asOf?: string } = {}): SeamResult {
+  repo.ensureProcurement()
+  const asOf = dateOf(opts.asOf ?? today())
+  const fx = governanceFx(asOf)
+  return repo.withTransaction(() => {
+    const rec = getRecommendation(body.recommendationId)
+    if (rec == null) throw new RecommendationSeamError(404, 'not_found', `recommendation ${body.recommendationId} not found`)
+    if (rec.approvalId != null || rec.decisionId != null) {
+      const a = rec.approvalId == null ? null : repo.getApproval(rec.approvalId)
+      throw new RecommendationSeamError(409, 'already_linked', `recommendation ${rec.id} was already submitted: approval #${rec.approvalId}${a ? ` (${a.state})` : ''}, decision ${rec.decisionId} — a recommendation is submitted once`, {
+        recommendationId: rec.id,
+        approvalId: rec.approvalId,
+        decisionId: rec.decisionId,
+        state: a?.state ?? null,
+      })
+    }
+    const latest = latestStrategyRun('recommend', rec.commodity)
+    if (latest == null || latest.id !== rec.runId) {
+      const which = latest == null ? `no succeeded strategy run of ${label(rec.commodity)} is stored` : `the latest strategy run of ${label(rec.commodity)} is #${latest.id} (as of ${latest.asOf})`
+      throw new RecommendationSeamError(409, 'stale_recommendation', `recommendation ${rec.id} is from strategy run #${rec.runId} (as of ${rec.asOf}); ${which}: submit one of its recommendations`, {
+        recommendationId: rec.id,
+        runId: rec.runId,
+        latestRunId: latest?.id ?? null,
+        latestAsOf: latest?.asOf ?? null,
+      })
+    }
+    const d = seamDraft(rec, asOf, { policy: repo.currentPolicy(), fx })
+    if (!d.ok) throw d.error
+    const tag = bookTag()
+    const subject = writeSeamDraft(d.draft, persona, tag, rec)
+    const summary = (latest.summary ?? null) as Partial<StrategyRunSummary> | null
+    const forecastRunId = summary?.forecast?.backtestRunId ?? null
+    const card = { action: rec.action, instrument: rec.instrument, tonnes: rec.tonnes, tonnesRange: rec.tonnesRange, confidence: rec.confidence, validation: rec.validation, requiredTier: rec.requiredTier, score: rec.score, horizon: rec.horizon, lead: rec.lead }
+    // The approval's evidence stays readable as the Book prints it (one line per key): the full snapshot — chips, clips,
+    // coverage — is the decision's signals and the recommendation row the approval links back to.
+    const evidence = {
+      recommendationId: rec.id,
+      runId: rec.runId,
+      runAsOf: rec.asOf,
+      deliveryMonth: rec.deliveryMonth,
+      action: rec.action,
+      instrument: rec.instrument,
+      tonnes: rec.tonnes,
+      confidence: rec.confidence,
+      validation: rec.validation,
+      forecastRunId,
+      priceSource: d.draft.priceSource,
+      recommendation: rec.text,
+    }
+    const approval = submit({ subjectType: subject.type, subjectId: subject.id, evidence, ...(body.note ? { note: body.note } : {}) }, persona, fx, { asOf })
+    const decisionBody = decisionInputSchema.parse({
+      commodity: rec.commodity,
+      entityId: d.draft.input.entityId,
+      kind: 'recommendation',
+      targetMonth: rec.deliveryMonth,
+      action: d.draft.action,
+      tonnes: rec.tonnes,
+      rationale: cut(rec.text, 2000),
+      signals: { recommendationId: rec.id, runId: rec.runId, runAsOf: rec.asOf, recommendation: card, chips: rec.evidence, clips: rec.clips, coverage: rec.coverage, forecast: summary?.forecast ?? null, subject, priceSource: d.draft.priceSource },
+    })
+    const decision = recordDecision(decisionBody, persona, { asOf, approvalId: approval.id, forecastRunId, tag })
+    const recommendation = linkRecommendation(rec.id, { approvalId: approval.id, decisionId: decision.id })
+    return { approval, decision, recommendation, subject, fx }
+  })
+}
+
+// --- The Strategy view -------------------------------------------------------
+
+type SizingEntry = StrategyRunSummary['sizing'][number]
+
+/** A stored run's summary as the views read it (a field a run did not store reads undefined). */
+const summaryOf = (run: StrategyRun | null | undefined): Partial<StrategyRunSummary> | null => (run?.summary ?? null) as Partial<StrategyRunSummary> | null
+
+/** A figure the run could not price, in a field the frozen card types as number (section header): null in the JSON, never 0. */
+const unpricedOr = (x: number | null | undefined): number => (x ?? null) as unknown as number
+
+/** The card's window (section header): the tranches' span, else the review window to the end of the as-of month. */
+function cardWindow(rec: StoredRecommendation): { from: string; to: string } {
+  const t = rec.tranches
+  if (rec.tonnes > 0 && t.count > 0) return { from: plusDays(t.completeBy, -t.count * t.cadenceDays), to: t.completeBy }
+  return { from: rec.asOf, to: monthEnd(monthOf(rec.asOf)) }
+}
+
+interface CardContext {
+  persona: Persona
+  fx: GovernanceFx
+  /** The submit day the dry-run draft is priced at. */
+  today: string
+  policy: ProcPolicyVersion
+}
+
+/** The persona's actions on a card (decision 12; section header); `a` is the card's stored approval (null when unlinked or not stored). */
+function cardActions(rec: StoredRecommendation, a: Approval | null, ctx: CardContext): Pick<RecommendationView, 'approvalId' | 'state' | 'allowedActions' | 'blockedReason'> {
+  if (rec.approvalId != null) {
+    if (a == null) return { approvalId: rec.approvalId, state: null, allowedActions: [], blockedReason: `approval #${rec.approvalId} is not stored` }
+    const row = approvalRow(a, ctx.persona, ctx.fx)
+    return { approvalId: a.id, state: a.state, allowedActions: row.allowedActions, blockedReason: row.blockedReason }
+  }
+  const unlinked = { approvalId: null, state: null as ProcState | null }
+  const nothing = nothingToSubmit(rec)
+  if (nothing != null) return { ...unlinked, allowedActions: [], blockedReason: nothing }
+  if (!checkTransition('draft', 'submit', ctx.persona, { ladder: ladderOfInstrument(rec.instrument), isMaker: true, withinLimit: true }).ok) return { ...unlinked, allowedActions: [], blockedReason: 'Only the desk can submit' }
+  const d = seamDraft(rec, ctx.today, { policy: ctx.policy, fx: ctx.fx })
+  if (!d.ok) return { ...unlinked, allowedActions: [], blockedReason: d.error.message }
+  return { ...unlinked, allowedActions: ['submit'], blockedReason: null }
+}
+
+/** A stored recommendation as the card the page renders (section header). */
+function recommendationView(rec: StoredRecommendation, asset: AssetId, sizing: SizingEntry | undefined, ctx: CardContext): RecommendationView {
+  const t = rec.tonnes
+  const perT = rec.expectedSavingVsRatablePhpPerT
+  const has = t > 0
+  // Once submitted, the approval's routing binds (section header): governance sized the drafted subject, and an escalation raises its tier.
+  const approval = rec.approvalId == null ? null : repo.getApproval(rec.approvalId)
+  return {
+    id: rec.id,
+    runId: rec.runId,
+    asset,
+    line: rec.commodity,
+    action: rec.action,
+    deliveryMonth: rec.deliveryMonth,
+    sizeT: t,
+    sizeRangeT: rec.tonnesRange,
+    instrument: rec.instrument,
+    window: cardWindow(rec),
+    tranches: rec.tranches,
+    confidence: rec.confidence,
+    validation: rec.validation,
+    evidence: rec.evidence,
+    counterArgument: rec.counterArgument,
+    agreementScore: rec.agreementScore,
+    clips: rec.clips,
+    coverage: rec.coverage,
+    expectedSavingVsRatablePhp: has && perT != null ? { value: perT.mean * t, ciLow: perT.ciLo * t, ciHigh: perT.ciHi * t } : { value: null, ciLow: null, ciHigh: null },
+    worstCasePhp: has && rec.worstCasePhpPerT != null ? rec.worstCasePhpPerT * t : null,
+    // The notional of no tonnes is 0; a card with tonnes the run could not price has none (null, never 0).
+    notionalUsd: has ? unpricedOr(sizing?.notionalUsd) : 0,
+    notionalPhp: has ? unpricedOr(sizing?.notionalPhp) : 0,
+    fxRate: unpricedOr(sizing?.usdPhp),
+    ladder: approval?.ladder ?? sizing?.ladder ?? ladderOfInstrument(rec.instrument),
+    requiredTier: approval?.requiredTier ?? rec.requiredTier,
+    ...cardActions(rec, approval, ctx),
+    policyVersion: rec.policyVersion,
+    text: rec.text,
+    modeled: true,
+  }
+}
+
+/** Consecutive months as spans ('2026-11 → 2027-01, 2027-03'). */
+function monthSpans(months: readonly string[]): string {
+  const spans: string[][] = []
+  for (const m of [...months].sort()) {
+    const last = spans[spans.length - 1]
+    if (last && monthsAhead(last[last.length - 1], m) === 1) last.push(m)
+    else spans.push([m])
+  }
+  return spans.map((s) => (s.length === 1 ? s[0] : `${s[0]} → ${s[s.length - 1]}`)).join(', ')
+}
+
+/** The lock of fx=locked (decision 13): the tonnage-weighted fxRateLocked of the USD contracts the ladder counts in the month; null when none locks. */
+function lockedRate(line: ProcCommodityId, cell: CoverageCell | null): { usdPhp: number; tonnes: number; ids: string[] } | null {
+  if (cell == null || cell.contractIds.length === 0) return null
+  const counted = new Set(cell.contractIds)
+  const locked = repo.listContracts({ commodity: line }).filter((c) => counted.has(c.id) && c.currency === 'USD' && c.fxRateLocked != null && c.fxRateLocked > 0 && c.quantityT > 0)
+  const tonnes = locked.reduce((s, c) => s + c.quantityT, 0)
+  if (!(tonnes > 0)) return null
+  return { usdPhp: locked.reduce((s, c) => s + c.quantityT * (c.fxRateLocked ?? 0), 0) / tonnes, tonnes, ids: locked.map((c) => c.id) }
+}
+
+/** An input's FX at the lock: the USD leg moved to the locked rate; an AUD leg crossed on it (its AUD/USD cross kept). */
+function atLock(fx: FxQuote, lock: { usdPhp: number; tonnes: number; ids: string[] }, month: string): FxQuote {
+  const toPhp = fx.currency === 'USD' ? lock.usdPhp : fx.currency === 'PHP' ? 1 : (fx.toPhp * lock.usdPhp) / fx.usdPhp
+  return {
+    currency: fx.currency,
+    toPhp,
+    usdPhp: lock.usdPhp,
+    kind: 'locked',
+    asOf: null,
+    source: `USD/PHP ${num(lock.usdPhp)} locked: the tonnage-weighted fxRateLocked of ${lock.ids.join(', ')} (${grp(lock.tonnes)} t counted in ${month})${fx.currency === 'AUD' ? `; AUD crossed on it (${fx.source})` : ''}`,
+  }
+}
+
+interface LandedRun {
+  origin: Origin
+  r: ResolvedLanded | null
+  input: LandedCostInput | null
+  res: LandedCostResult | null
+  /** A stored row the pure formula refused. */
+  error: string | null
+}
+
+/** One origin's landed cost at an FX mode (decision 13): the resolver at the mode's kind, the lock applied for 'locked' (the forward standing in, said, without one). */
+function landedRun(line: ProcCommodityId, origin: Origin, month: string, asOf: string, entityId: BusinessUnit['id'] | undefined, mode: FxMode, lock: ReturnType<typeof lockedRate>): LandedRun {
+  const kind: FxKind = mode === 'locked' ? 'forward' : mode
+  try {
+    const r = resolveLandedInput({ commodity: line, origin, month, asOf, fxKind: kind, entityId })
+    let input = r.input
+    if (input != null && mode === 'locked' && input.fx.kind !== 'locked') {
+      input = lock != null ? { ...input, fx: atLock(input.fx, lock, month) } : { ...input, fx: { ...input.fx, source: `${input.fx.source} · no USD contract counted in ${month} locks its FX: the forward rate stands in for the locked rate` } }
+    }
+    return { origin, r, input, res: input ? landedCost(input) : null, error: null }
+  } catch (err) {
+    return { origin, r: null, input: null, res: null, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+const priced = (run: LandedRun): run is LandedRun & { r: ResolvedLanded; input: LandedCostInput; res: LandedCostResult } => run.res != null && run.input != null && run.r != null && complete(run.res)
+
+/** Why an origin is not landed: the formula's refusal, else the resolver's gaps with the first note. */
+function landedGap(run: LandedRun): string {
+  if (run.error != null) return `not priced: ${run.error}`
+  const gaps = [...new Set([...(run.r?.missing ?? []), ...(run.res?.missing ?? [])])]
+  return `missing ${gaps.join(', ') || 'a price'}${run.r?.notes.length ? ` — ${run.r.notes[0]}` : ''}`
+}
+
+/** Where a waterfall step's number comes from, off the resolver's source lines. */
+function legSource(key: WaterfallStep['key'], r: ResolvedLanded, input: LandedCostInput): SourceRef | null {
+  const line = (prefix: string): SourceRef | null => {
+    const s = r.sources.find((x) => x.startsWith(prefix))
+    return s ? { name: s, url: null, date: null } : null
+  }
+  switch (key) {
+    case 'contract_price':
+    case 'millsite':
+      return r.priceSource ? { name: r.priceSource, url: null, date: r.priceAsOf } : null
+    case 'freight':
+      return line('freight ')
+    case 'premium':
+      return line('premium ')
+    case 'duty':
+      return input.tariff ? { name: input.tariff.source, url: null, date: null } : null
+    case 'fx':
+    case 'fx_cross':
+      return { name: input.fx.source, url: null, date: input.fx.asOf }
+    case 'vat':
+      return null
+    default:
+      return line('params ')
+  }
+}
+
+const FX_WORD: Record<FxQuote['kind'], string> = { spot: 'spot', forward: 'forward', budget: 'budget', locked: 'locked' }
+
+/**
+ * The Landed cost tab (decision 13; section header): the line in focus at an origin, delivery month M1,
+ * the selected FX mode, the waterfall at the budget rate plus "FX vs budget", the origins compared at the
+ * selected rate. Null (the reason in `notes`) for a line without a reference price or an incomplete chain.
+ */
+function landedView(line: ProcCommodityId, asked: Origin | null, mode: FxMode, asOf: string, cells: readonly CoverageCell[], notes: string[]): LandedCostView | null {
+  const spec = PROC_COMMODITIES[line]
+  if (spec.priceBasis === 'none') {
+    notes.push(`No landed cost for ${spec.label}: no reference price (bought-in)`)
+    return null
+  }
+  const origins = DEFAULT_ORIGINS[line].filter(isOrigin)
+  const budgetOrigin = BUDGET_ORIGINS[line]
+  const origin = asked ?? (isOrigin(budgetOrigin) ? budgetOrigin : (origins[0] ?? null))
+  if (origin == null) {
+    notes.push(`No landed cost for ${spec.label}: no origin is quoted for the line`)
+    return null
+  }
+  const month = addMonths(monthOf(asOf), 1)
+  const buyer = seamBuyer(line)
+  const lock = mode === 'locked' ? lockedRate(line, cells.find((c) => c.month === month) ?? null) : null
+  const runs = new Map<Origin, LandedRun>()
+  const at = (o: Origin): LandedRun => {
+    const hit = runs.get(o)
+    if (hit) return hit
+    const run = landedRun(line, o, month, asOf, buyer?.id, mode, lock)
+    runs.set(o, run)
+    return run
+  }
+  const sel = at(origin)
+  if (!priced(sel)) {
+    notes.push(`No landed cost for ${spec.label} from ${origin} for delivery ${month}: ${quoted(landedGap(sel))}`)
+    return null
+  }
+  const bud = mode === 'budget' ? sel : landedRun(line, origin, month, asOf, buyer?.id, 'budget', null)
+  const budP = priced(bud) && bud.res.route === sel.res.route ? bud : null
+  const base = budP ?? sel
+  const selFx = sel.input.fx
+  const budFx = budP?.input.fx ?? null
+  const delta = budP ? sel.res.ddpMillPhpT - budP.res.ddpMillPhpT : 0
+  const fxNote =
+    budFx == null
+      ? `no budget-rate landed cost to compare with (${quoted(landedGap(bud))}): the FX vs budget leg is 0`
+      : mode === 'budget'
+        ? `at the budget rate ${num(budFx.usdPhp)} PHP/USD: no FX difference (${quoted(budFx.source)})`
+        : `${FX_WORD[selFx.kind]} ${num(selFx.usdPhp)} vs budget ${num(budFx.usdPhp)} PHP/USD: the landed cost at the ${FX_WORD[selFx.kind]} rate less the same legs at the budget rate (${quoted(budFx.source)})`
+  const legs: WaterfallLeg[] = base.res.steps.map((s) =>
+    s.key === 'fx'
+      ? { key: 'fx', label: 'FX vs budget', phpT: delta, usdT: delta / selFx.usdPhp, modeled: false, derivationId: budFx?.kind === 'budget' ? FX_BUDGET_ID : null, source: { name: selFx.source, url: null, date: selFx.asOf }, note: fxNote }
+      : { key: s.key, label: s.label, phpT: s.phpT, usdT: s.usdT, modeled: s.modeled, derivationId: null, source: legSource(s.key, base.r, base.input), note: s.note },
+  )
+  const tariffs = repo.listTariffs(line)
+  const routes = repo.listFreightRoutes()
+  const quotaBucket: QuotaBucket = QUOTA_LINES.includes(line) ? 'in' : 'na'
+  const compared = origins.map(at)
+  const totals = compared.filter(priced).map((x) => x.res.ddpMillPhpT)
+  const best = totals.length ? Math.min(...totals) : null
+  const byOrigin: OriginComparisonRow[] = compared.map((run) => {
+    const ok = priced(run)
+    const route = run.input?.route ?? (run.origin === 'PH' ? 'domestic' : 'import')
+    const tariffRow = route === 'import' ? tariffFor(tariffs, { commodity: line, origin: run.origin, quotaBucket, date: month }) : null
+    const routeId = /^freight (\S+) /.exec(run.r?.sources.find((s) => s.startsWith('freight ')) ?? '')?.[1]
+    const freightRoute = routeId ? routes.find((x) => x.id === routeId) : undefined
+    return {
+      origin: run.origin,
+      route,
+      fobUsdT: run.res?.fobUsdT ?? null,
+      freightUsdT: run.input?.freightUsdT ?? null,
+      dutyPct: run.input?.tariff?.ratePct ?? null,
+      dutyRegime: run.input?.tariff?.regime ?? null,
+      dutyConfidence: tariffRow?.confidence ?? null,
+      landedPhpT: ok ? run.res.ddpMillPhpT : null,
+      effectiveCostPhpT: ok ? run.res.effectiveCostPhpT : null,
+      deltaVsBestPhpT: ok && best != null ? run.res.ddpMillPhpT - best : null,
+      modeledLegs: run.res ? run.res.steps.filter((s) => s.modeled).map((s) => s.key) : [],
+      missing: [...new Set([...(run.r?.missing ?? []), ...(run.res?.missing ?? [])])],
+      unverified: tariffRow?.confidence === 'low' || freightRoute?.confidence === 'low',
+      note: ok ? null : quoted(landedGap(run)),
+    }
+  })
+  const budget = budgetRate(asOf)
+  notes.push(`Landed cost: ${spec.label} from ${origin}${asked ? '' : ' (the budget origin)'} for delivery ${month} (the Overview's month), at the ${FX_WORD[selFx.kind]} rate${selFx.kind !== mode ? ` (${mode} asked)` : ''}`)
+  for (const n of sel.r.notes) notes.push(`${spec.label} ${origin}: ${quoted(n)}`)
+  return {
+    line,
+    entityId: buyer?.id ?? repo.listEntities()[0].id,
+    origin,
+    origins,
+    route: sel.res.route,
+    fxMode: selFx.kind,
+    fx: selFx,
+    budgetFxRate: budget?.kind === 'budget' ? budget.usdPhp : null,
+    tariff: sel.input.tariff,
+    legs,
+    totalPhpT: sel.res.ddpMillPhpT,
+    effectiveCostPhpT: sel.res.effectiveCostPhpT,
+    vatCreditable: sel.input.vat.creditable,
+    budgetPhpT: repo.budgetFor(line, month, asOf)?.budgetPhpT ?? null,
+    byOrigin,
+  }
+}
+
+/**
+ * GET /views/strategy?asset&origin&fx (Stage 9, S9-4; section header): the asset's lines, the latest
+ * recommend run of each with its cards (the persona's actions on each), and for the line in focus the
+ * calendar, carry, coverage gap, seasonal block, landed cost at `origin` and `fx`, decision backtest and
+ * CFaR; the substitution monitor for the feed-energy pool's assets. `opts.asOf` is the as-of only when no
+ * strategy run is stored for the asset (the view is otherwise as of the line's latest run).
+ */
+export function strategyView(asset: AssetId, origin: Origin | null, fx: FxMode, opts: ViewOptions): StrategyView {
+  repo.ensureProcurement()
+  const lines = commoditiesForAsset(asset)
+  if (lines.length === 0) throw new Error(`strategyView: ${asset} has no procurement line`)
+  const line = lines[0]
+  const reads = lines.map((l) => ({ line: l, latest: latestRecommendations(l) }))
+  const main = reads[0].latest
+  const anyRun = main ?? reads.find((x) => x.latest != null)?.latest ?? null
+  const asOf = anyRun?.run.asOf ?? dateOf(opts.asOf ?? today())
+  const asOfMonth = monthOf(asOf)
+  const policy = repo.currentPolicy()
+  const notes: string[] = []
+  const ctx: CardContext = { persona: opts.persona, fx: governanceFx(today()), today: today(), policy }
+
+  // The cards of every line, each from its own run (B7: the sizing stored with the run).
+  const recommendations: RecommendationView[] = []
+  for (const { line: l, latest } of reads) {
+    if (latest == null) {
+      if (lines.length > 1) notes.push(`No strategy run yet for ${label(l)}: ${STRATEGY_RUN_FIX}`)
+      continue
+    }
+    const s = summaryOf(latest.run)
+    const sizing = new Map((s?.sizing ?? []).map((x) => [x.month, x]))
+    for (const rec of latest.recommendations) recommendations.push(recommendationView(rec, asset, sizing.get(rec.deliveryMonth), ctx))
+    if (s?.skipped?.length) notes.push(`${label(l)}: ${s.skipped.length} month${s.skipped.length === 1 ? '' : 's'} not recommended (${quoted(s.skipped[0].reason)})`)
+    if (s?.sizing == null) notes.push(`${label(l)}: strategy run #${latest.run.id} stored no sizing: its cards carry no notional`)
+  }
+
+  // The ladder as booked over the run's months (decision 9) and the pool the substitution reads.
+  const coverage = coverageFor({ commodity: line, asOf })
+  const ladder = coverage.ladders.find((x) => x.commodity === line)
+  const cells = (ladder?.cells ?? []).slice(0, STRATEGY_MONTHS)
+  const coverageGap: CoverageGapRow[] = cells.map(coverageGapRow)
+
+  // Decision 14: every month of the grid without a budget known at the as-of, per line.
+  for (const l of lines) {
+    if (PROC_COMMODITIES[l].priceBasis === 'none') continue
+    const missing = monthRange(asOfMonth, STRATEGY_MONTHS).filter((m) => repo.budgetFor(l, m, asOf) == null)
+    if (missing.length) notes.push(`no budget for ${label(l)} ${monthSpans(missing)}`)
+  }
+
+  const mainSummary = summaryOf(main?.run)
+  const calendar: WindowCalendarView = mainSummary?.calendar ?? { months: [], components: [], total: [] }
+  const seasonal = readSeasonalSignal(line, asOf).block
+  const pool = lines.some((l) => PROC_COMMODITIES[l].feedEnergyPool)
+  let substitution: StrategyView['substitution'] = null
+  if (pool) {
+    // Milling wheat (wheat's line in focus) is outside the pool: its coverage read carries none, and the reader then ladders the pool itself.
+    const sub = readSubstitution(asOf, { ...(coverage.pool ? { pool: coverage.pool } : {}), forwardMonths: 0 })
+    substitution = sub.view
+    for (const n of sub.notes) notes.push(`Substitution: ${quoted(n)}`)
+  }
+  const landed = landedView(line, origin, fx, asOf, cells, notes)
+
+  // Decision 2 / B3: the line's latest strategy backtest with results; a newer attempt without any is named.
+  const bt = latestStrategyBacktests(line)
+  const backtest = backtestViewOf(bt)
+  const attempt = bt?.latestAttempt ?? null
+  if (attempt != null) notes.push(`${label(line)}: the latest strategy backtest attempt #${attempt.run.id} (as of ${attempt.run.asOf}) stored no result — ${quoted(attempt.reason)}${backtest && bt ? `; the backtest shown is run #${bt.run.id} (as of ${bt.run.asOf})` : ''}`)
+  else if (bt != null && backtest == null) {
+    const reason = typeof bt.run.summary?.reason === 'string' ? bt.run.summary.reason : 'no result stored'
+    notes.push(`${label(line)}: strategy backtest #${bt.run.id} (as of ${bt.run.asOf}) stored no result — ${quoted(reason)}`)
+  }
+
+  const cfar = mainSummary?.cfar ?? null
+  if (main != null && cfar == null) notes.push(`Cost at risk of ${label(line)}: ${quoted(mainSummary?.cfarNote ?? 'not stored with the run')}`)
+  if (cfar != null && lines.length > 1) notes.push(`Cost at risk: ${label(line)} only (each line's run simulates its own line)`)
+
+  const runs = reads.flatMap((x) => (x.latest ? [`#${x.latest.run.id} (${x.line} ${x.latest.run.asOf})`] : []))
+  const root = rootOf(line)
+  const source = [
+    runs.length ? `proc_strategy_runs ${runs.join(', ')}` : 'proc_strategy_runs (none)',
+    'proc_recommendations',
+    `coverage ladder v${coverage.policyVersion}`,
+    ...(root ? [`quant_instruments ${root}.out`] : []),
+    'landedCost@v1',
+    'proc_strategy_backtests',
+  ].join(' · ')
+  return {
+    ...stamp(opts.persona),
+    asset,
+    line,
+    lines,
+    asOf,
+    runId: anyRun?.run.id ?? null,
+    policyVersion: main?.run.policyVersion ?? anyRun?.run.policyVersion ?? policy.version,
+    calendar,
+    seasonal,
+    carry: mainSummary?.carry ?? null,
+    recommendations,
+    coverageGap,
+    substitution,
+    landed,
+    backtest,
+    cfar,
+    provenance: provenance(source, asOf, { modeled: true, ...(notes.length ? { note: [...new Set(notes)].join(' · ') } : {}) }),
   }
 }

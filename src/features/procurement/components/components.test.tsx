@@ -224,6 +224,25 @@ describe('RecommendationCard', () => {
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
     expect(screen.getByText('The approver must differ from the maker (maker-checker)')).toBeInTheDocument()
   })
+
+  it('is read-only without onAction (the committee report): no action button and no "Discuss" link, even inside the assistant provider with actions allowed', () => {
+    const open = vi.fn()
+    const actionable: RecommendationView = { ...layer, approvalId: 12, state: 'submitted', allowedActions: ['approve', 'reject', 'escalate'] }
+    render(
+      <AssistantCtx.Provider value={{ isOpen: false, open, close: vi.fn(), toggle: vi.fn(), registry: createRegistry() }}>
+        <RecommendationCard recommendation={actionable} />
+      </AssistantCtx.Provider>,
+    )
+    // the card itself still reads in full: sized action, validation, the authority it needs
+    expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent('Layer in 12.0 kt')
+    expect(screen.getByText('Validated')).toBeInTheDocument()
+    expect(screen.getByText(/Requires Head of Procurement · Physical procurement authority · policy v1/)).toBeInTheDocument()
+    expect(screen.getByText('submitted')).toBeInTheDocument()
+    // no control of any kind: no Approve / Reject / Escalate, no "Discuss this card with the assistant"
+    expect(screen.queryAllByRole('button')).toEqual([])
+    expect(screen.queryByText('Discuss this card with the assistant')).toBeNull()
+    expect(open).not.toHaveBeenCalled()
+  })
 })
 
 describe('PersonaChip', () => {

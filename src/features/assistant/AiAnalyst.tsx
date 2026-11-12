@@ -20,7 +20,12 @@ import { fallbackContext } from './starters'
 
 export interface AiAnalystProps {
   density?: 'comfortable' | 'dense'
-  /** Print the reading (internal committee material only). Default: no-print. */
+  /**
+   * Print a fresh reading (internal committee material only): the reading and its advisory line print,
+   * every button and every other state (not configured, waiting, reading, no reading, stale, capped,
+   * failed) stays on screen only, so without a fresh reading the printed page has no AI section.
+   * Default: the whole panel is no-print.
+   */
   printable?: boolean
   className?: string
 }
@@ -55,16 +60,20 @@ function AiAnalystInner({ density = 'comfortable', printable = false, className 
   const analysis: AiAnalysis | null = data && !isNotConfigured(data) && data.status !== 'nothing' ? data.analysis : null
   const stale = data && !isNotConfigured(data) && data.status === 'stale' ? data : null
   const canRead = !notConfigured && ready && !gen.isPending
+  // The body below shows a fresh reading exactly when none of the branches ahead of it applies and the
+  // answer is 'fresh'; only then does a printable panel print. A stale reading never prints: on paper,
+  // without its marker, it would cite figures the page may no longer show.
+  const printsReading = printable && !notConfigured && ready && !gen.isPending && !capped && data != null && !isNotConfigured(data) && data.status === 'fresh'
 
   return (
     <Panel
       density={density}
       eyebrow="AI analyst"
       title="What the data says"
-      className={clsx(!printable && 'no-print', className)}
+      className={clsx(!printsReading && 'no-print', className)}
       actions={
         analysis && !gen.isPending && !notConfigured ? (
-          <Button variant="ghost" size="sm" onClick={() => request(true)} disabled={!canRead}>
+          <Button variant="ghost" size="sm" onClick={() => request(true)} disabled={!canRead} className={printable ? 'no-print' : undefined}>
             Regenerate
           </Button>
         ) : undefined

@@ -11,7 +11,7 @@ import { TickerStrip } from './TickerStrip'
 import { AssistantToggle } from '../features/assistant/AssistantProvider'
 
 export function TopBar({ menuButton }: { menuButton: ReactNode }) {
-  const { theme, toggleTheme } = useTheme()
+  const { theme, overridden, toggleTheme } = useTheme()
   const { autoRefresh, toggleAutoRefresh } = useSettings()
   const { pathname } = useLocation()
   // The demo persona only means something to the procurement API: the picker shows under
@@ -44,10 +44,13 @@ export function TopBar({ menuButton }: { menuButton: ReactNode }) {
           <span className="sr-only">Toggle live refresh</span>
         </button>
         <AssistantToggle />
+        {/* A page that holds the theme (the committee report shows light for print) leaves nothing for the switch to show: it stands down until the page is left. */}
         <button
           type="button"
           onClick={toggleTheme}
-          className="rounded-md p-1.5 text-muted transition-colors hover:bg-surface-2 hover:text-foreground pointer-coarse:p-2.5"
+          disabled={overridden}
+          title={overridden ? 'The committee report is shown in the light theme for print; the theme switch returns when you leave it' : undefined}
+          className="rounded-md p-1.5 text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted pointer-coarse:p-2.5"
           aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
         >
           {theme === 'dark' ? <RiSunLine size={16} /> : <RiMoonLine size={16} />}

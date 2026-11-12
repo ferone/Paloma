@@ -15,7 +15,7 @@ const RequirementsPage = lazy(() => import('./pages/RequirementsPage'))
 const OutlookPage = lazy(() => import('./pages/OutlookPage'))
 const StrategyPage = lazy(() => import('./pages/StrategyPage'))
 const BookPage = lazy(() => import('./pages/BookPage'))
-const ReportPage = lazy(() => import('./pages/ReportPage'))
+const ReportPage = lazy(() => import('./pages/CommitteeReportPage'))
 
 function tabRoutes<T extends string>(tabs: readonly TabSpec<T>[], render: (tab: T) => ReactNode): RouteObject[] {
   return tabs.map((t) => (t.path ? { path: t.path, element: page(render(t.tab)) } : { index: true, element: page(render(t.tab)) }))

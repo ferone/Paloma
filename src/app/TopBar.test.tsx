@@ -8,7 +8,7 @@ import type { AssetId } from '@shared/universe'
 import type { ModuleId } from '@shared/modules'
 import { getPersona, setPersona } from '../api/persona'
 import { SettingsProvider } from '../store/settings-context'
-import { ThemeProvider } from './theme'
+import { ThemeProvider, useThemeOverride } from './theme'
 import { TopBar } from './TopBar'
 
 const modules = { enabled: ['fund', 'procurement'] as ModuleId[], assets: ['gold', 'silver', 'corn', 'wheat'] as AssetId[] }
@@ -72,5 +72,50 @@ describe('TopBar persona picker', () => {
     modules.enabled = ['fund']
     renderAt('/procurement')
     expect(screen.queryByRole('combobox', { name: 'Demo persona' })).toBeNull()
+  })
+})
+
+describe('TopBar theme switch', () => {
+  /** A page that holds the light theme while mounted, as the committee report does. */
+  function HoldsLight() {
+    useThemeOverride('light')
+    return null
+  }
+
+  function tree(held: boolean) {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return (
+      <QueryClientProvider client={qc}>
+        <ThemeProvider>
+          <SettingsProvider>
+            <MemoryRouter initialEntries={['/procurement/report']}>
+              <TopBar menuButton={null} />
+              {held && <HoldsLight />}
+            </MemoryRouter>
+          </SettingsProvider>
+        </ThemeProvider>
+      </QueryClientProvider>
+    )
+  }
+
+  it('stands down while a page holds the theme: disabled with its reason, a click writes nothing, and it is back once the page is left', () => {
+    localStorage.setItem('gid.theme', 'dark')
+    document.documentElement.classList.add('dark')
+    const write = vi.spyOn(Storage.prototype, 'setItem')
+    const { rerender } = render(tree(true))
+    const held = screen.getByRole('button', { name: 'Switch to dark theme' })
+    expect(held).toBeDisabled()
+    expect(held).toHaveAttribute('title', 'The committee report is shown in the light theme for print; the theme switch returns when you leave it')
+    fireEvent.click(held)
+    expect(write.mock.calls.filter(([key]) => key === 'gid.theme')).toEqual([])
+    expect(document.documentElement.classList.contains('dark')).toBe(false)
+    rerender(tree(false))
+    const back = screen.getByRole('button', { name: 'Switch to light theme' })
+    expect(back).toBeEnabled()
+    expect(back).not.toHaveAttribute('title')
+    expect(document.documentElement.classList.contains('dark')).toBe(true)
+    fireEvent.click(back)
+    expect(localStorage.getItem('gid.theme')).toBe('light')
+    write.mockRestore()
   })
 })

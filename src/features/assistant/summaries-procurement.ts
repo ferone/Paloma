@@ -1,8 +1,27 @@
 import { ANALYST_LIMITS } from '@shared/analyst'
 import { BUSINESS_UNITS, FIGURE_STATE_LABEL, PERSONA_LABEL, PROC_COMMODITIES, isPersona, type Actor, type BusinessUnitId, type CoverageBreach, type CoverageStatus, type FigureState, type Persona, type ProcCommodityId } from '@shared/procurement'
-import { FVA_STEPS, OUTLOOK_HEADLINE_BUCKET, type LeaderboardRow } from '@shared/procurement/forecast'
+import { FVA_STEPS, MIN_SCORED_ORIGINS, OUTLOOK_HEADLINE_BUCKET, priceRunLine, validationStatus, type LeaderboardRow, type ValidationStatus } from '@shared/procurement/forecast'
 import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL } from '@shared/procurement/strategy'
-import type { ApprovalRow, AssetId, BookView, CfarSide, DoaLimitView, HedgeRow, LadderView, OutlookView, PolicyView, ProcOverview, ProcOverviewLine, ProcOverviewRow, RecommendationView, RequirementCell, RequirementsView, StrategyView } from '@shared/procurement-views'
+import type {
+  ApprovalRow,
+  AssetId,
+  BookView,
+  CfarSide,
+  CommitteeReportView,
+  DoaLimitView,
+  HedgeRow,
+  LadderView,
+  OutlookView,
+  PolicyView,
+  ProcOverview,
+  ProcOverviewLine,
+  ProcOverviewRow,
+  RecommendationView,
+  RequirementCell,
+  RequirementsView,
+  SkillCell,
+  StrategyView,
+} from '@shared/procurement-views'
 import { UNIVERSE } from '@shared/universe'
 import { monthLabel } from '../../charts/procurement-util'
 import { fmtKt, fmtNum, fmtPct, fmtPctPoints, fmtPctSigned, fmtPerTonne, fmtPhpCompact, fmtPhpCompactSigned, fmtQuote, fmtSigned, fmtTonnes, fmtUsdCompact } from '../../design/format'
@@ -26,6 +45,7 @@ import {
   lastObserved,
   lineLabel,
   lineState,
+  monthAfter,
   noForecastText,
   noLandedText,
   originMonth,
@@ -44,7 +64,8 @@ import { BOOK_TABS, OUTLOOK_TABS, STRATEGY_TABS } from '../procurement/tabs'
 import type { PageContextValue } from './context'
 
 // Page summaries of the Commodity Procurement pages for the assistant (Ctrl+J) and the AI
-// Analyst: Overview, Requirements and Book (Stage 6), Price outlook (Stage 8), Strategy (Stage 9). PURE like summaries-pages.ts: built only
+// Analyst: Overview, Requirements and Book (Stage 6), Price outlook (Stage 8), Strategy (Stage 9), the
+// committee report (Stage 11: outside the layout, so its own byte budget). PURE like summaries-pages.ts: built only
 // from the view a page rendered, no wall-clock text, every figure through the same
 // src/design/format.ts call the page makes (fmtPct over the fraction at 0 dp for a coverage level,
 // fmtKt at its 1-dp default for tonnage the page shows in kt) so a reading's figure chips match
@@ -984,5 +1005,442 @@ export function strategySummary(d: StrategyView, tab: string): PageContextValue 
   return {
     label: `Strategy — ${assetLabel(d.asset)} · ${tabLabel}`,
     summary: lines('asset', ...head, ...common, ...strategyCardsLines(d, room), ...detail),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Committee report
+// ---------------------------------------------------------------------------
+//
+// The report's reading of the view, shared by the page and its summary so both print one string per
+// figure: the six numbers and the exposure figures as the page formats them (the view's *Pct fields
+// are 0–100, pOverBudget a probability), each with the reason it is missing: the first of the view's
+// sentences under the figure's head when it wrote one (its details stay notes), else the page's rule
+// (the contract carries figures, not reasons: a rule states what leaves the figure null, never a cause
+// the view does not show); the Demo-book reading of the provenance note (the report has no demo
+// field); the twelve-month window; and the gate of the ensemble's skill cells, read with the shared
+// promotion gate (validationStatus) and withheld below the origins it needs.
+
+/** The committee report's page label (the registry wraps its summary in '[label]\n'). */
+export const COMMITTEE_LABEL = 'Procurement committee report'
+
+/**
+ * The report is mounted outside the procurement layout: there is no layout layer, so the context
+ * AiAnalyst digests is the page entry alone, '[label]\n' and the summary, which the server caps at
+ * ANALYST_LIMITS.maxSummaryBytes. The summary's budget is that cap less the wrapper.
+ */
+export const COMMITTEE_SUMMARY_MAX_BYTES = ANALYST_LIMITS.maxSummaryBytes - utf8(`[${COMMITTEE_LABEL}]\n`)
+/** Bytes the committee summary keeps free under its budget once the decisions and the methodology take the room left. */
+const COMMITTEE_HEADROOM = 64
+/** A decision card's counter-argument is quoted to this many characters (the card prints it whole). */
+const COMMITTEE_AGAINST_CHARS = 90
+/** Budgets (characters) of the report's sets the summary quotes whole items of: the ladders and the scorecard rows. */
+const LADDER_CHARS = 420
+const SCORECARD_CHARS = 760
+
+/** Decision 6's sentence when no contract was delivered this fiscal year (keyed on sixNumbers.ppvYtdPhp == null). */
+export const PPV_EMPTY_SENTENCE = 'No delivered contract this fiscal year: the PPV bridge starts with the first delivery'
+/** Why the group risk figures are missing: no group risk mark is stored on or before the as-of. */
+export const NO_GROUP_MARK = 'No group risk mark is stored on or before the as-of: procurement.mark writes it (Data Center → Jobs)'
+/** Why the skill figure is missing when no line has a scored backtest origin. */
+const NO_SCORED_LINE = 'No line has a scored forecast origin yet: procurement.backtest stores them (Data Center → Jobs)'
+/** Why a stored group mark has no P(cost > budget): it prices the group budget only when every month with a requirement has a budget (the mark job's rule). */
+export const NO_GROUP_BUDGET = 'Not computed: some months with a requirement have no budget, and the group mark needs them all'
+
+/** How the Demo-book sentence of the report's provenance note opens (server/procurement/views.ts; the report carries no demo field). */
+const DEMO_BOOK_HEAD = /^Demo book\b/
+
+/** The server's ' · '-joined note as distinct trimmed sentences, in order. */
+function noteParts(note: string | undefined): string[] {
+  return [
+    ...new Set(
+      (note ?? '')
+        .split(NOTE_SEPARATOR)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
+  ]
+}
+
+/** True when the report's provenance note carries the Demo-book sentence: the book is the fictional DEMO book. */
+export function isDemoReport(d: Pick<CommitteeReportView, 'provenance'>): boolean {
+  return noteParts(d.provenance.note).some((p) => DEMO_BOOK_HEAD.test(p))
+}
+
+/** The server's notes, whole and in order, without the Demo-book sentence (the DEMO chip says it). */
+export function reportNotes(d: Pick<CommitteeReportView, 'provenance'>): string[] {
+  return noteParts(d.provenance.note).filter((p) => !DEMO_BOOK_HEAD.test(p))
+}
+
+/**
+ * The heads the report view opens its note's sentences with ('<head>: <reason>', the report view's
+ * REPORT_NOTE_HEADS in server/procurement/report.ts; not part of the frozen contract, so a test reads
+ * that file and fails on any drift), so the page sets each sentence beside the figure or block it
+ * explains. A sentence under any other head stays in the page's Notes: nothing is dropped.
+ */
+export const REPORT_NOTE_HEADS = {
+  period: 'Period',
+  fx: 'FX',
+  requirement: 'Requirement',
+  priceProtected: 'Price protected',
+  landed: 'Landed vs budget',
+  ppv: 'PPV YTD',
+  cfar: 'Cost at risk',
+  pOverBudget: 'P(over budget)',
+  exposure: 'Exposure',
+  skill: 'Skill vs futures',
+  scorecard: 'Scorecard',
+  decisions: 'Decisions',
+  ladders: 'Ladders',
+} as const
+export type ReportNoteHead = keyof typeof REPORT_NOTE_HEADS
+
+const REPORT_HEAD_ENTRIES = Object.entries(REPORT_NOTE_HEADS) as [ReportNoteHead, string][]
+
+/** The head a note sentence opens with; null under no known head. */
+export const reportNoteHead = (note: string): ReportNoteHead | null => REPORT_HEAD_ENTRIES.find(([, h]) => note.startsWith(`${h}: `))?.[0] ?? null
+
+/** The sentences of the report's note under one head, in order, each without its head. */
+export function reportNotesUnder(d: Pick<CommitteeReportView, 'provenance'>, head: ReportNoteHead): string[] {
+  const h = REPORT_NOTE_HEADS[head]
+  return reportNotes(d)
+    .filter((n) => reportNoteHead(n) === head)
+    .map((n) => n.slice(h.length + 2))
+}
+
+/** A server sentence as printed: backticks dropped, trimmed, a capital first letter. */
+export function reportSentence(s: string): string {
+  const t = plainSentence(s).trim()
+  return t ? `${t.charAt(0).toUpperCase()}${t.slice(1)}` : t
+}
+
+
+/** The report's window ('YYYY-MM'): the twelve delivery months from the as-of month and the next delivery month (M+1) the landed figure reads; null for an as-of that is not a date. */
+export function reportWindow(asOf: string): { from: string; to: string; next: string } | null {
+  if (!/^\d{4}-(0[1-9]|1[0-2])/.test(asOf)) return null
+  const from = asOf.slice(0, 7)
+  return { from, to: monthAfter(from, 11), next: monthAfter(from, 1) }
+}
+
+/** One figure of the report as the page prints it, or why the report has none. */
+export interface ReportFigure {
+  /** The figure as the page prints it; null when the report has none (the page prints an em dash, the summary n/a). */
+  text: string | null
+  /** Why the figure is missing; null when it is present. */
+  reason: string | null
+  /** The head of the server's sentences the reason quotes; absent when the reason is the page's own rule. */
+  reasonHead?: ReportNoteHead
+}
+
+const figureOf = (text: string): ReportFigure => ({ text, reason: null })
+const noFigure = (reason: string): ReportFigure => ({ text: null, reason })
+/** A missing figure's reason is quoted to this many characters in the summary (the page prints it whole). */
+const REASON_CHARS = 140
+/**
+ * A missing figure: the first of the server's sentences under its head when it wrote some (it says why
+ * for this database: a PPV withheld for an unpriced delivery is not "no delivery"), else the page's rule
+ * sentence. The report view writes a head's headline first and its details after it (the lines left out
+ * of the landed figure, the unpriced deliveries behind a withheld PPV): the details are no part of the
+ * reason and stay notes (the page sets them under the figures, the summary among its notes).
+ */
+function missingFigure(d: Pick<CommitteeReportView, 'provenance'>, head: ReportNoteHead, rule: string): ReportFigure {
+  const first = reportNotesUnder(d, head)[0]
+  const reason = first == null ? '' : reportSentence(first)
+  return reason ? { text: null, reason, reasonHead: head } : noFigure(rule)
+}
+/** A figure in a summary line: its text, or n/a with the page's reason (cut to REASON_CHARS). */
+const figureText = (f: ReportFigure): string => f.text ?? `n/a (${cut(f.reason ?? 'not served', REASON_CHARS)})`
+
+export type SixNumberKey = 'requirement' | 'priceProtected' | 'landedVsBudget' | 'ppvYtd' | 'cfar95' | 'skill'
+
+const trackRecordText = (s: CommitteeReportView['sixNumbers']['skillVsFutures']): string => `Track record building: ${fmtNum(s.scoredOrigins, 0)} of ${fmtNum(s.requiredOrigins, 0)} origins scored`
+
+/**
+ * The six numbers as the page prints them. A skill figure scored over fewer origins than the gate
+ * needs is withheld (the heatmap's rule), and the reason says so.
+ */
+export function committeeSixNumbers(d: Pick<CommitteeReportView, 'asOf' | 'sixNumbers' | 'provenance'>): Record<SixNumberKey, ReportFigure> {
+  const s = d.sixNumbers
+  const w = reportWindow(d.asOf)
+  const skill = s.skillVsFutures
+  return {
+    requirement: s.requirement12mT.value > 0 ? figureOf(fmtKt(s.requirement12mT.value)) : missingFigure(d, 'requirement', 'No requirement in the twelve delivery months'),
+    priceProtected: fin(s.priceProtectedPct) ? figureOf(fmtPct(s.priceProtectedPct / 100, 1)) : missingFigure(d, 'priceProtected', 'No requirement in the twelve delivery months to protect'),
+    landedVsBudget: fin(s.landedVsBudgetPct)
+      ? figureOf(fmtPctSigned(s.landedVsBudgetPct / 100, 1))
+      : missingFigure(d, 'landed', `No line has both a landed cost and a budget for ${w ? monthLabel(w.next) : 'the next'} delivery`),
+    ppvYtd: fin(s.ppvYtdPhp) ? figureOf(fmtPhpCompactSigned(s.ppvYtdPhp)) : missingFigure(d, 'ppv', PPV_EMPTY_SENTENCE),
+    cfar95: fin(s.cfar95Php) ? figureOf(fmtPhpCompact(s.cfar95Php)) : missingFigure(d, 'cfar', NO_GROUP_MARK),
+    // No scored line at all reads as no origin (the view serves it as a track record of 0 building); a withheld figure says so.
+    skill:
+      !fin(skill.value) && skill.scoredOrigins === 0
+        ? missingFigure(d, 'skill', NO_SCORED_LINE)
+        : skill.trackRecordBuilding
+          ? noFigure(trackRecordText(skill))
+          : fin(skill.value)
+            ? figureOf(fmtNum(skill.value, 2))
+            : missingFigure(d, 'skill', NO_SCORED_LINE),
+  }
+}
+
+export type ExposureKey = 'openT' | 'openPhp' | 'fxOpenUsd' | 'cfar95' | 'earningsAtRisk' | 'pOverBudget'
+
+/**
+ * The exposure block as the page prints it. CFaR, earnings at risk and P(cost > budget) are the
+ * stored group mark's: without a mark (the six numbers' CFaR is null) the block's CFaR is never
+ * printed as the zero the contract's number type would carry.
+ */
+export function exposureFigures(d: Pick<CommitteeReportView, 'sixNumbers' | 'exposure' | 'fx' | 'provenance'>): Record<ExposureKey, ReportFigure> {
+  const e = d.exposure
+  const marked = fin(d.sixNumbers.cfar95Php)
+  return {
+    openT: figureOf(fmtKt(e.openT)),
+    // The peso value is the USD exposure at the FX tile's BSP rate: without one there is none to print, never ₱0.
+    openPhp: fin(d.fx.bspRate) && fin(e.openPhp) ? figureOf(fmtPhpCompact(e.openPhp)) : noFigure('Not computed: no BSP rate is stored'),
+    fxOpenUsd: fin(e.fxOpenUsd) ? figureOf(fmtUsdCompact(e.fxOpenUsd)) : noFigure('No month in the window carries a priced USD exposure'),
+    cfar95: marked && fin(e.cfar95Php) ? figureOf(fmtPhpCompact(e.cfar95Php)) : missingFigure(d, 'cfar', NO_GROUP_MARK),
+    earningsAtRisk: fin(e.earningsAtRiskPhp) ? figureOf(fmtPhpCompact(e.earningsAtRiskPhp)) : missingFigure(d, 'cfar', marked ? 'Not in the stored group mark' : NO_GROUP_MARK),
+    pOverBudget: fin(e.pOverBudget) ? figureOf(fmtPct(e.pOverBudget, 0)) : missingFigure(d, 'pOverBudget', marked ? NO_GROUP_BUDGET : NO_GROUP_MARK),
+  }
+}
+
+/**
+ * The heads whose first sentence serves as a missing figure's reason (missingFigure): the page does not
+ * repeat that sentence beside a figure, nor the summary among its notes. The sentences after it under
+ * the same head are the reason's details and stay notes.
+ */
+export function reportReasonHeads(d: CommitteeReportView): Set<ReportNoteHead> {
+  const figures = [...Object.values(committeeSixNumbers(d)), ...Object.values(exposureFigures(d))]
+  return new Set(figures.flatMap((f) => (f.reasonHead ? [f.reasonHead] : [])))
+}
+
+/** The note sentences quoted as a missing figure's reason, whole: the first under each reason head. */
+function reasonNotes(d: CommitteeReportView): Set<string> {
+  const notes = reportNotes(d)
+  const out = new Set<string>()
+  for (const head of reportReasonHeads(d)) {
+    const first = notes.find((n) => reportNoteHead(n) === head)
+    if (first != null) out.add(first)
+  }
+  return out
+}
+
+/** The gate of one ensemble skill cell against the futures benchmark, in words. */
+export interface SkillVerdict {
+  status: ValidationStatus
+  /** 'beats futures' (passed), 'futures wins' (failed at rRMSE ≥ 1), 'not significant' (failed below 1) or 'no DM/HLN p' (untested). */
+  words: string
+}
+
+/** A cell's gate read with the shared promotion gate; null when it has no figure or fewer origins than the gate needs (withheld, n only). */
+export function skillVerdict(c: Pick<SkillCell, 'value' | 'dmP' | 'n'> | null, required: number = MIN_SCORED_ORIGINS): SkillVerdict | null {
+  if (!c || !fin(c.value) || isThin(c.n, required)) return null
+  const status = validationStatus(c.value, c.dmP, c.n)
+  if (status === 'passed') return { status, words: 'beats futures' }
+  if (status === 'failed') return { status, words: c.value >= 1 ? 'futures wins' : 'not significant' }
+  return { status, words: 'no DM/HLN p' }
+}
+
+type ScorecardRow = CommitteeReportView['scorecard'][number]
+
+/** The scorecard row the six numbers' skill figure is read from: the row whose h3 cell carries that figure over that n (decision 3's line); null when none does. */
+export function skillRow(d: Pick<CommitteeReportView, 'sixNumbers' | 'scorecard'>): ScorecardRow | null {
+  const s = d.sixNumbers.skillVsFutures
+  if (!fin(s.value)) return null
+  return d.scorecard.find((r) => r.h3 != null && r.h3.value === s.value && r.h3.n === s.scoredOrigins) ?? null
+}
+
+/** The skill figure's line and its gate's words: from its h3 cell when the scorecard has it, else 'futures wins' when the figure alone shows it (rRMSE ≥ 1). */
+export function skillContext(d: Pick<CommitteeReportView, 'sixNumbers' | 'scorecard'>): { line: ProcCommodityId | null; verdict: SkillVerdict | null; words: string | null } {
+  const s = d.sixNumbers.skillVsFutures
+  const row = skillRow(d)
+  const verdict = row ? skillVerdict(row.h3, s.requiredOrigins) : null
+  const words = verdict?.words ?? (fin(s.value) && s.value >= 1 && !s.trackRecordBuilding ? 'futures wins' : null)
+  return { line: row?.line ?? null, verdict, words }
+}
+
+/** The line whose price run a line's scores come from, when it is another line's (feed wheat reads the milling-wheat run); null for its own. */
+export function sharedRunOf(line: ProcCommodityId): ProcCommodityId | null {
+  const run = priceRunLine(line)
+  return run !== line ? run : null
+}
+
+/** Why a scorecard row quotes no skill figure; null when a cell of it does. */
+export function scorecardReason(row: ScorecardRow, required: number = MIN_SCORED_ORIGINS): string | null {
+  const cells = [row.h3, row.h6, row.h12]
+  if (cells.some((c) => c != null && fin(c.value) && !isThin(c.n, required))) return null
+  if (!hasListedFuture(row.asset)) return noForecastText({ asset: row.asset, line: row.line })
+  const n = Math.max(0, ...cells.map((c) => c?.n ?? 0))
+  if (n > 0) return `Track record building: ${fmtNum(n, 0)} of ${fmtNum(required, 0)} origins scored, so no skill figure is quoted yet`
+  return 'No scored forecast origin is stored for this line’s price run yet; the Price outlook page says why'
+}
+
+/** 'h3 1.22 (p 0.02, n 99, futures wins)'; a cell under the origins the gate needs is its n only, as on the page. */
+function committeeCellText(c: SkillCell | null, h: number, required: number): string {
+  if (!c || !fin(c.value)) return `h${h} n/a${c?.n ? ` (n ${c.n})` : ''}`
+  if (isThin(c.n, required)) return `h${h} n ${c.n} (under ${required}, withheld)`
+  const v = skillVerdict(c, required)
+  return `h${h} ${num(c.value)} (p ${num(c.dmP)}, n ${c.n}${v ? `, ${v.words}` : ''})`
+}
+
+const sameCell = (a: SkillCell | null, b: SkillCell | null): boolean => (a == null || b == null ? a === b : a.value === b.value && a.dmP === b.dmP && a.n === b.n && a.ciLow === b.ciLow && a.ciHigh === b.ciHigh)
+
+/**
+ * One scorecard row: the gate's words once when every cell shares them ('Corn futures wins: h3 1.22 (p 0.02,
+ * n 99), …'), else per cell; a line reading another line's run with the same cells says so instead of
+ * repeating them; a row without a figure is its reason.
+ */
+function committeeRowText(r: ScorecardRow, rows: readonly ScorecardRow[], required: number): string {
+  const reason = scorecardReason(r, required)
+  const run = sharedRunOf(r.line)
+  const source = run ? rows.find((x) => x.line === run) : undefined
+  if (reason) {
+    if (run && source && scorecardReason(source, required) === reason) return `${lineShort(r.line)}: as the ${lineShort(run)} run`
+    // The page prints the no-forecast sentence whole; the summary says it in a clause.
+    return `${lineShort(r.line)}: ${hasListedFuture(r.asset) ? reason.replace(/\.$/, '') : 'no listed future, so no forecast to score (a cost build-up prices the line)'}`
+  }
+  if (run && source && sameCell(r.h3, source.h3) && sameCell(r.h6, source.h6) && sameCell(r.h12, source.h12)) return `${lineShort(r.line)}: the ${lineShort(run)} run’s cells`
+  const cells: [SkillCell | null, number][] = [
+    [r.h3, 3],
+    [r.h6, 6],
+    [r.h12, 12],
+  ]
+  const words = cells.map(([c]) => skillVerdict(c, required)?.words ?? null)
+  const shared = words.every((w) => w != null && w === words[0]) ? words[0] : null
+  const text = cells.map(([c, h]) => (shared && c && fin(c.value) ? `h${h} ${num(c.value)} (p ${num(c.dmP)}, n ${c.n})` : committeeCellText(c, h, required)))
+  return `${lineShort(r.line)}${run ? ` (${lineShort(run)} run)` : ''}${shared ? ` ${shared}` : ''}: ${text.join(', ')}`
+}
+
+function committeeScorecardText(d: CommitteeReportView): string {
+  if (!d.scorecard.length) return 'Forecast scorecard: no line has a forecast run.'
+  const required = d.sixNumbers.skillVsFutures.requiredOrigins
+  const rows = d.scorecard.map((r) => committeeRowText(r, d.scorecard, required))
+  return `Forecast scorecard (ensemble rRMSE vs futures, DM/HLN p, n; the gate needs rRMSE < 1 and p < 0.10 over ${required} origins): ${within(rows, SCORECARD_CHARS, '; ', 'line')}.`
+}
+
+function committeeSixText(d: CommitteeReportView): string {
+  const n = committeeSixNumbers(d)
+  const s = d.sixNumbers
+  const w = reportWindow(d.asOf)
+  const ctx = skillContext(d)
+  const requirement = n.requirement.text ? `${n.requirement.text} ${stateWord(s.requirement12mT.state)}` : figureText(n.requirement)
+  const landed = n.landedVsBudget.text && w ? `${n.landedVsBudget.text} (${monthLabel(w.next)} delivery, P50-weighted, adverse-positive)` : figureText(n.landedVsBudget)
+  const skill = n.skill.text ? `${n.skill.text} (ensemble rRMSE at h3${ctx.line ? `, ${lineLabel(ctx.line)}` : ''}, ${fmtNum(s.skillVsFutures.scoredOrigins, 0)} origins${ctx.words ? `: ${ctx.words}` : ''})` : figureText(n.skill)
+  return `Six numbers: requirement 12m P50 ${requirement}; price-protected ${figureText(n.priceProtected)} of P50; landed vs budget ${landed}; PPV YTD ${n.ppvYtd.text ? `${n.ppvYtd.text} (adverse-positive)` : figureText(n.ppvYtd)}; CFaR95 ${n.cfar95.text ? `${n.cfar95.text} MODELED` : figureText(n.cfar95)}; skill vs futures ${skill}.`
+}
+
+/** A decision card in the card's own figures (read-only: no action is offered on the report). */
+function committeeCardText(r: RecommendationView): string {
+  const s = r.expectedSavingVsRatablePhp
+  return [
+    `- ${lineLabel(r.line)}, ${monthLabel(r.deliveryMonth)} delivery: ${RECOMMENDATION_ACTION_LABEL[r.action]}${r.sizeT > 0 ? ` ${fmtKt(r.sizeT)} (${fmtKt(r.sizeRangeT[0])} – ${fmtKt(r.sizeRangeT[1])})` : ''}${r.instrument !== 'none' ? `, ${STRATEGY_INSTRUMENT_LABEL[r.instrument]}` : ''}, ${r.confidence} confidence, ${GATE_LABEL[r.validation]}`,
+    `notional ${php(r.notionalPhp)}${fin(r.notionalUsd) ? ` (${usd(r.notionalUsd)} at ${num(r.fxRate, 2)})` : ''}`,
+    `saving vs ratable ${phpSigned(s.value)}${fin(s.ciLow) && fin(s.ciHigh) ? ` [${phpSigned(s.ciLow)}, ${phpSigned(s.ciHigh)}]` : ''}, worst case ${phpSigned(r.worstCasePhp)}`,
+    `window ${r.window.from} → ${r.window.to}`,
+    `requires ${personaName(r.requiredTier)}${r.state ? ` (${r.state})` : ''}`,
+    `against: ${cut(r.counterArgument, COMMITTEE_AGAINST_CHARS)}`,
+  ].join('; ')
+}
+
+/** A decision card named only: its line, month, action and size, notional, validation and authority. */
+const committeeCardBrief = (r: RecommendationView): string =>
+  `- ${lineLabel(r.line)}, ${monthLabel(r.deliveryMonth)}: ${RECOMMENDATION_ACTION_LABEL[r.action]}${r.sizeT > 0 ? ` ${fmtKt(r.sizeT)}` : ''}, notional ${php(r.notionalPhp)}, ${GATE_LABEL[r.validation]}, requires ${personaName(r.requiredTier)}`
+
+/** The decisions in the bytes left: whole cards in order while the block fits, the rest named only, so a cut never hides a card. */
+function committeeDecisionLines(rs: readonly RecommendationView[], maxBytes: number): string[] {
+  if (rs.length === 0) return ['Decisions for the committee: none (no buy-now or layer card in the latest strategy runs).']
+  const header = `Decisions for the committee (${plural(rs.length, 'card')}, read-only, validation and savings as the strategy runs stored them):`
+  const build = (k: number) => [header, ...rs.slice(0, k).map(committeeCardText), ...rs.slice(k).map(committeeCardBrief)]
+  let k = rs.length
+  while (k > 0 && utf8(build(k).join('\n')) > maxBytes) k--
+  return build(k)
+}
+
+/**
+ * The months of a ladder outside their corridor, by status, out of the months served ('12 below minimum
+ * of 12'); null when none is. Read from the cells the report serves (its twelve-month window), never
+ * from the ladder's summary count, which spans the whole ladder beyond the window.
+ */
+export function ladderOffCorridor(l: Pick<LadderView, 'cells'>): string | null {
+  const off = l.cells.filter((c) => OFF_CORRIDOR.has(c.status))
+  return off.length ? `${countBy(off, (c) => statusWord(c.status))} of ${l.cells.length}` : null
+}
+
+/** 'Corn 45% / 45% (12 below minimum of 12)': the headline cover and the months outside their corridor, out of the months the ladder serves. */
+function committeeLadderText(l: LadderView): string {
+  const off = ladderOffCorridor(l)
+  return `${lineShort(l.commodity)} ${pct0(l.summary.next3mPriceProtectedPct)} / ${pct0(l.summary.next12mPriceProtectedPct)}${off ? ` (${off})` : ''}`
+}
+
+function committeeCoverageText(d: CommitteeReportView): string {
+  if (!d.ladders.length) return 'Coverage vs policy: no line has a requirement in the window.'
+  return `Coverage vs policy (price-protected % of P50, next 3m / 12m; months off the corridor): ${within(d.ladders.map(committeeLadderText), LADDER_CHARS, '; ', 'line')}.`
+}
+
+function committeePpvText(d: CommitteeReportView): string {
+  // The six numbers line carries the reason (PPV_EMPTY_SENTENCE) once.
+  if (!fin(d.sixNumbers.ppvYtdPhp)) return 'PPV bridge: no legs (see PPV YTD).'
+  const legs = d.ppvBridge.legs.map((l) => `${l.label} ${phpSigned(l.phpT)}${l.modeled ? ' MODELED' : ''}`)
+  return `PPV bridge, year to date (adverse-positive): ${legs.join('; ') || 'no legs served'}; total ${phpSigned(d.ppvBridge.totalPhp)}.`
+}
+
+function committeeExposureText(d: CommitteeReportView): string {
+  const e = exposureFigures(d)
+  return `Exposure over the twelve delivery months: open ${figureText(e.openT)}, open value ${figureText(e.openPhp)} at the BSP rate; USD not covered by FX hedges ${figureText(e.fxOpenUsd)}; CFaR95 ${figureText(e.cfar95)}; earnings at risk ${figureText(e.earningsAtRisk)} (derivative book); P(cost > budget) ${figureText(e.pOverBudget)}.`
+}
+
+/** The methodology line quoting `k` whole statements in order, then how many more the page prints (k = 0: the count alone). */
+function methodologyLineOf(parts: readonly string[], k: number): string {
+  if (parts.length === 0) return 'Methodology: none served.'
+  if (k === 0) return `Methodology: ${plural(parts.length, 'statement')} on the page, not quoted here.`
+  const more = parts.length - k
+  return `Methodology: ${parts.slice(0, k).join(' ')}${more > 0 ? ` +${more} more on the page.` : ''}`
+}
+
+/** The methodology in the bytes left: as many whole statements as fit, never less than the count (its bytes are reserved before the decisions). */
+function committeeMethodologyLine(parts: readonly string[], maxBytes: number): string {
+  for (let k = parts.length; k > 0; k--) if (utf8(methodologyLineOf(parts, k)) <= maxBytes) return methodologyLineOf(parts, k)
+  return methodologyLineOf(parts, 0)
+}
+
+/**
+ * /procurement/report: the committee report — the period, as-of, author persona and the Demo-book
+ * state, the server's notes, the six numbers with the reason for each missing one, the FX tile, the
+ * decisions (read-only cards in their own figures), the coverage per line, the PPV bridge or why there
+ * is none, the exposure block, the scorecard with the gate per cell and the counts of the sources and
+ * derivations; the decisions and then the methodology take the bytes the other lines leave, so the
+ * summary fits its budget uncut.
+ */
+export function committeeSummary(d: CommitteeReportView): PageContextValue {
+  const w = reportWindow(d.asOf)
+  const fx = d.fx
+  // A sentence quoted as a missing figure's reason is not quoted again among the notes; its details are.
+  const reasons = reasonNotes(d)
+  const notes = reportNotes(d).filter((n) => !reasons.has(n))
+  const head = [
+    d.provenance.modeled ? 'MODELED: requirements, landed costs, cost at risk and card sizing; card validation and savings are as the strategy runs stored them.' : 'Report figures: client or actual figures only.',
+    personaLine(d.persona),
+    `Committee report for ${d.period}: as of ${d.asOf}; delivery window ${w ? `${w.from} → ${w.to}` : 'n/a'}; prepared by ${personaName(d.preparedBy)}; ${isDemoReport(d) ? 'DEMO book (fictional)' : 'book not tagged DEMO'}.`,
+    notesLine(notes.join(NOTE_SEPARATOR)),
+    committeeSixText(d),
+    `FX: BSP ${num(fx.bspRate, 3)} (${fx.bspDate ?? 'n/a'}); budget rate ${num(fx.budgetRate, 2)} MODELED; 12M forward ${num(fx.forward12m, 3)}; ${fx.source}.`,
+  ]
+  const tail = [
+    committeeCoverageText(d),
+    committeePpvText(d),
+    committeeExposureText(d),
+    committeeScorecardText(d),
+    `Sources and methodology page: ${plural(d.derivations.length, 'derivation')}, ${plural(d.sources.length, 'data source')}.`,
+  ]
+  const fixed = [...head, ...tail].filter(Boolean)
+  const statements = d.methodology.map((s) => s.trim()).filter(Boolean)
+  // The methodology's count line is reserved first; the decisions take the room left, then the methodology what remains.
+  const floor = utf8(methodologyLineOf(statements, 0)) + 1
+  const room = COMMITTEE_SUMMARY_MAX_BYTES - COMMITTEE_HEADROOM - utf8(fixed.join('\n')) - 1
+  const decisions = committeeDecisionLines(d.decisions, room - floor)
+  const method = committeeMethodologyLine(statements, room - utf8(decisions.join('\n')) - 1)
+  return {
+    label: COMMITTEE_LABEL,
+    summary: clipBytes([...head, ...decisions, ...tail, method].filter(Boolean).join('\n'), COMMITTEE_SUMMARY_MAX_BYTES),
   }
 }

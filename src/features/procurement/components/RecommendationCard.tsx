@@ -17,7 +17,9 @@ import { ACTION_LABEL, STANCE_TONE, agreementTone, pickEvidence } from './units'
 // never wraps, and a 100-character chip overflows a phone), with a Modeled chip where the figure
 // is one; the saving, its interval and the worst case share one signed compact format. The
 // buttons only report the action — the page owns the mutation and its errors. The "ask the AI
-// analyst" link appears only inside the assistant provider (never in print or tests).
+// analyst" link appears only inside the assistant provider (never in print or tests). Without
+// `onAction` the card is read-only (the committee report): no action button and no "ask" link,
+// whatever the server allows.
 
 const VALIDATION_LABEL = { passed: 'Validated', failed: 'Not validated', untested: 'Untested' } as const
 
@@ -46,8 +48,10 @@ function EvidenceList({ items }: { items: EvidenceChip[] }) {
 
 const BUTTON_VARIANT: Partial<Record<ProcAction, 'primary' | 'secondary' | 'danger'>> = { submit: 'primary', approve: 'primary', reject: 'danger' }
 
-export function RecommendationCard({ recommendation: r, onAction, pending = false }: { recommendation: RecommendationView; onAction: (action: ProcAction) => void; pending?: boolean }) {
-  const assistant = useAssistant()
+export function RecommendationCard({ recommendation: r, onAction, pending = false }: { recommendation: RecommendationView; onAction?: (action: ProcAction) => void; pending?: boolean }) {
+  const ctx = useAssistant()
+  // Read-only without a handler: the "ask" link and the action buttons are both part of acting on the card.
+  const assistant = onAction ? ctx : null
   const agreement = agreementTone(r.agreementScore)
   const saving = r.expectedSavingVsRatablePhp
   return (
@@ -166,11 +170,12 @@ export function RecommendationCard({ recommendation: r, onAction, pending = fals
           Requires {PERSONA_LABEL[r.requiredTier]} · {LADDER_LABEL[r.ladder]} · policy v{r.policyVersion}
         </span>
         <span className="ml-auto flex flex-wrap items-center gap-2">
-          {r.allowedActions.map((a) => (
-            <Button key={a} size="sm" variant={BUTTON_VARIANT[a] ?? 'secondary'} disabled={pending} onClick={() => onAction(a)}>
-              {ACTION_LABEL[a]}
-            </Button>
-          ))}
+          {onAction &&
+            r.allowedActions.map((a) => (
+              <Button key={a} size="sm" variant={BUTTON_VARIANT[a] ?? 'secondary'} disabled={pending} onClick={() => onAction(a)}>
+                {ACTION_LABEL[a]}
+              </Button>
+            ))}
           {r.allowedActions.length === 0 && r.blockedReason && <span className="text-2xs text-muted">{r.blockedReason}</span>}
         </span>
       </footer>

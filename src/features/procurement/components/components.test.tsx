@@ -97,6 +97,19 @@ describe('FvaStairstep', () => {
 })
 
 describe('WindowCalendar', () => {
+  it('shows a gate reason of several months as its first part and "+N more", the rest one click away and the whole in the row title', () => {
+    const reason = 'Nov-26: futures wins at h1: theta rRMSE 1.20, DM p 0.01, 101 origins · Dec-26: futures wins at h2: ets rRMSE 1.10, DM p 0.04, 100 origins · Jan-27: futures wins at h3: ets rRMSE 1.05, DM p 0.2, 99 origins'
+    const calendar: WindowCalendarView = { months: ['2026-11', '2026-12', '2027-01'], components: [{ key: 'forecast', label: 'Validated model tilt', weight: 1, scores: [null, null, null], gated: true, gateReason: reason }], total: [null, null, null] }
+    render(<WindowCalendar calendar={calendar} />)
+    const row = screen.getByRole('row', { name: /Validated model tilt/ })
+    const head = row.querySelector('th')!
+    expect(head.getAttribute('title')).toBe(reason)
+    const summary = head.querySelector('details > summary')!
+    expect(summary.textContent).toBe('Nov-26: futures wins at h1: theta rRMSE 1.20, DM p 0.01, 101 origins +2 more')
+    expect(head.querySelector('details')).not.toHaveAttribute('open')
+    expect(head.querySelector('details > span')!.textContent).toBe('Dec-26: futures wins at h2: ets rRMSE 1.10, DM p 0.04, 100 origins · Jan-27: futures wins at h3: ets rRMSE 1.05, DM p 0.2, 99 origins')
+  })
+
   it('greys the gated COT row with its reason, prints the withheld forecast months as dashes and lets a month header be picked', () => {
     const onSelectMonth = vi.fn()
     render(<WindowCalendar calendar={calendar} onSelectMonth={onSelectMonth} />)

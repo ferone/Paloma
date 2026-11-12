@@ -734,6 +734,31 @@ describe('StrategyPage · Windows & actions', () => {
     await waitFor(() => expect(fold).toHaveAttribute('open'))
   })
 
+  it('the nearest action month is a full card; later ones are one-line rows that open into their card by a click, a calendar month or the #rec link', async () => {
+    served.corn = demoView()
+    renderPage('windows')
+    const actions = await panel('Recommended actions')
+    // January (the nearest action month, the Overview's next action) in full; March and April as closed rows
+    expect(cardOf(301).tagName).toBe('DIV')
+    expect(cardOf(301).closest('details')).toBeNull()
+    const later = within(actions).getByRole('list', { name: 'Later months, Yellow corn' })
+    for (const id of [302, 305]) {
+      expect(cardOf(id).tagName).toBe('DETAILS')
+      expect(cardOf(id)).not.toHaveAttribute('open')
+      expect(later.contains(cardOf(id))).toBe(true)
+    }
+    const mar = cardOf(302).querySelector('summary')!
+    expect(mar.textContent).toMatch(/^Mar ’27 Layer in 60\.0 kt · CFR basis.* · low confidence · approver CFO · approval #12 submitted$/)
+    fireEvent.click(mar)
+    await waitFor(() => expect(cardOf(302)).toHaveAttribute('open'))
+    fireEvent.click(screen.getByRole('button', { name: 'Apr ’27' }))
+    await waitFor(() => expect(cardOf(305)).toHaveAttribute('open'))
+    cleanup()
+    renderPage('windows', { hash: '#rec-305' })
+    await panel('Recommended actions')
+    expect(cardOf(305)).toHaveAttribute('open')
+  })
+
   it('no strategy run: decision 16’s sentence on the strip and in place of the cards; the calendar names the job; the gap still shows', async () => {
     served.corn = demoView({ runId: null, recommendations: [], calendar: { months: [], components: [], total: [] }, backtest: null, cfar: null })
     renderPage('windows')

@@ -13,6 +13,20 @@ import { monthLabel } from '../../../charts/procurement-util'
 // the reason too, with em dashes where it is silent). A calendar without months or signals is a
 // sentence naming the job that fills it, never an empty table.
 
+/** A gate reason as text: one part in full; several (one per month, ' · '-joined) as the first part and "+N more", the rest one click away — the row's title holds the whole. */
+function GateReason({ text }: { text: string }) {
+  const parts = text.split(' · ')
+  if (parts.length <= 1) return <span className="mt-0.5 block max-w-64 text-2xs text-faint">{text}</span>
+  return (
+    <details className="mt-0.5 max-w-64 text-2xs text-faint">
+      <summary className="cursor-pointer hover:text-muted">
+        {parts[0]} <span className="text-muted">+{parts.length - 1} more</span>
+      </summary>
+      <span className="block">{parts.slice(1).join(' · ')}</span>
+    </details>
+  )
+}
+
 function ScoreCell({ value, muted, strong }: { value: number | null; muted: boolean; strong?: boolean }) {
   return (
     <td className={clsx('num px-1 py-0.5 text-right', muted ? 'text-faint' : 'text-foreground', strong && 'font-medium')} style={value == null || muted ? undefined : { background: divergingColor(value, 1) }}>
@@ -55,7 +69,7 @@ export function WindowCalendar({ calendar, onSelectMonth }: { calendar: WindowCa
                   <span className="num text-faint">w {fmtNum(c.weight, 1)}</span>
                   {c.gated && <Chip tone="neutral">gated</Chip>}
                 </span>
-                {c.gateReason && <span className="mt-0.5 block max-w-64 text-2xs text-faint">{c.gateReason}</span>}
+                {c.gateReason && <GateReason text={c.gateReason} />}
               </th>
               {months.map((m, i) => (
                 <ScoreCell key={m} value={c.scores[i] ?? null} muted={c.gated} />

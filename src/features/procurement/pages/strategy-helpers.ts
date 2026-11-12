@@ -127,6 +127,12 @@ export const CLIP_EPS = 1e-6
 /** A clip that changed the tonnes (|after − before| > 1e-6 t, the engine's isBinding); authority, liquidity, margin and release-blackout rows are before = after (decision 10). */
 export const bindingClip = (c: Pick<PolicyClip, 'before' | 'after'>): boolean => Math.abs(c.after - c.before) > CLIP_EPS
 
+/**
+ * Action cards shown in full per line: the nearest (the Overview's next action); every later action month is a one-line row
+ * that opens into its full card, so a line with eleven months to layer reads as a list, not eleven walls of evidence.
+ */
+export const FEATURED_CARDS = 1
+
 /** A card that stays on screen: tonnes to secure, a binding clip, an approval or an action the persona may take. */
 export const isActionCard = (r: Pick<RecommendationView, 'sizeT' | 'clips' | 'approvalId' | 'allowedActions'>): boolean => r.sizeT > 0 || r.clips.some(bindingClip) || r.approvalId != null || r.allowedActions.length > 0
 

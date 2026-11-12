@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useState, type FormEvent, type ReactNode 
 import { useLocation } from 'react-router-dom'
 import { isModuleDisabled } from '@shared/api'
 import { PERSONA_LABEL, type Origin, type ProcAction, type ProcCommodityId } from '@shared/procurement'
-import { RECOMMENDATION_ACTION_LABEL, type StrategyBacktestResult } from '@shared/procurement/strategy'
+import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL, type StrategyBacktestResult } from '@shared/procurement/strategy'
 import type { ApprovalRow, CfarSide, CoverageGapRow, FxMode, LandedCostView, OriginComparisonRow, RecommendationView, StrategyView } from '@shared/procurement-views'
 import type { AssetId } from '@shared/universe'
 import { ModuleDisabledState } from '../../../app/ModuleGate'
@@ -195,7 +195,7 @@ interface CardControls {
  * ('Authority: …', 'Release blackout: …'); then the action form when open and the outcome. The card is
  * handed only the clips that changed the tonnes, which it prints as 'Clipped by …: before → after'.
  */
-function CardBlock({ r, backtest, ctl }: { r: RecommendationView; backtest: StrategyView['backtest']; ctl: CardControls }) {
+function CardBlock({ r, backtest, ctl, anchor = true }: { r: RecommendationView; backtest: StrategyView['backtest']; ctl: CardControls; anchor?: boolean }) {
   const forecast = h.forecastNote(r)
   const awaiting = h.awaitingText(r)
   const unfixed = h.unfixedText(r)
@@ -204,7 +204,7 @@ function CardBlock({ r, backtest, ctl }: { r: RecommendationView; backtest: Stra
   const open = ctl.active?.id === r.id ? ctl.active : null
   // One grid for both lists, so their terms share a column (each list spans it as a subgrid).
   return (
-    <div id={`rec-${r.id}`} className="min-w-0 scroll-mt-24 space-y-2">
+    <div id={anchor ? `rec-${r.id}` : undefined} className="min-w-0 scroll-mt-24 space-y-2">
       <RecommendationCard recommendation={card} onAction={(a) => ctl.start(r.id, a)} pending={open != null} />
       <div className="ml-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-l-2 border-border pl-3 text-xs">
         <dl className="col-span-2 grid grid-cols-subgrid gap-y-1" aria-label={`Validation of recommendation ${r.id}`}>
@@ -278,7 +278,39 @@ function FoldedRow({ r }: { r: RecommendationView }) {
   )
 }
 
-function ActionsPanel({ view, groups, openFolds, onFold }: { view: StrategyView; groups: h.CardGroup[]; openFolds: ReadonlySet<ProcCommodityId>; onFold: (line: ProcCommodityId, open: boolean) => void }) {
+/** A later action month in one line — month, action, tonnes, instrument, confidence, approver, its approval when linked — opening into its full card. */
+function CompactCard({ r, backtest, ctl, open, onToggle }: { r: RecommendationView; backtest: StrategyView['backtest']; ctl: CardControls; open: boolean; onToggle: (open: boolean) => void }) {
+  return (
+    <li className="min-w-0">
+      <details id={`rec-${r.id}`} className="scroll-mt-24" open={open || ctl.active?.id === r.id} onToggle={(e) => onToggle(e.currentTarget.open)}>
+        <summary className="cursor-pointer px-3 py-2 text-xs text-muted hover:text-foreground">
+          <span className="num text-foreground">{monthLabel(r.deliveryMonth)}</span> <span className="font-medium text-foreground">{RECOMMENDATION_ACTION_LABEL[r.action]}</span>{' '}
+          <span className="num text-foreground">{fmtKt(r.sizeT)}</span> · {STRATEGY_INSTRUMENT_LABEL[r.instrument]} · {r.confidence} confidence · approver {PERSONA_LABEL[r.requiredTier]}
+          {r.approvalId != null && <span className="text-foreground"> · approval #{r.approvalId}{r.state ? ` ${r.state}` : ''}</span>}
+        </summary>
+        <div className="px-3 pb-3">
+          <CardBlock r={r} backtest={backtest} ctl={ctl} anchor={false} />
+        </div>
+      </details>
+    </li>
+  )
+}
+
+function ActionsPanel({
+  view,
+  groups,
+  openFolds,
+  onFold,
+  openCards,
+  onCard,
+}: {
+  view: StrategyView
+  groups: h.CardGroup[]
+  openFolds: ReadonlySet<ProcCommodityId>
+  onFold: (line: ProcCommodityId, open: boolean) => void
+  openCards: ReadonlySet<number>
+  onCard: (id: number, open: boolean) => void
+}) {
   const [active, setActive] = useState<CardControls['active']>(null)
   const [done, setDone] = useState<CardControls['done']>(null)
   const ctl: CardControls = {
@@ -318,9 +350,16 @@ function ActionsPanel({ view, groups, openFolds, onFold }: { view: StrategyView;
                 </div>
               )}
               {g.shown.length === 0 && g.folded.length === 0 && <p className="text-xs text-muted">No recommendation for {g.label} in this view.</p>}
-              {g.shown.map((r) => (
+              {g.shown.slice(0, h.FEATURED_CARDS).map((r) => (
                 <CardBlock key={r.id} r={r} backtest={view.backtest} ctl={ctl} />
               ))}
+              {g.shown.length > h.FEATURED_CARDS && (
+                <ul aria-label={`Later months, ${g.label}`} className="min-w-0 divide-y divide-border/60 rounded-md border border-border/70">
+                  {g.shown.slice(h.FEATURED_CARDS).map((r) => (
+                    <CompactCard key={r.id} r={r} backtest={view.backtest} ctl={ctl} open={openCards.has(r.id)} onToggle={(o) => onCard(r.id, o)} />
+                  ))}
+                </ul>
+              )}
               {g.folded.length > 0 && (
                 <details open={openFolds.has(g.line)} onToggle={(e) => onFold(g.line, e.currentTarget.open)} className="min-w-0 rounded-md border border-border/70">
                   <summary className="cursor-pointer px-3 py-2 text-xs text-muted hover:text-foreground">
@@ -457,12 +496,23 @@ function WindowsTab({ view }: { view: StrategyView }) {
   const hashId = h.recIdFromHash(useLocation().hash)
   const groups = useMemo(() => h.cardGroups(view), [view])
   const foldOf = (id: number | null): ProcCommodityId | null => (id == null ? null : (groups.find((g) => g.folded.some((r) => r.id === id))?.line ?? null))
+  // A later action month is a one-line row (FEATURED_CARDS): reaching its card opens the row.
+  const isCompact = (id: number | null): boolean => id != null && groups.some((g) => g.shown.slice(h.FEATURED_CARDS).some((r) => r.id === id))
   // The card to bring into view: the hash's on arrival, then each month picked in the calendar (seq: picking the same month again scrolls again).
   const [target, setTarget] = useState<{ id: number; seq: number } | null>(hashId == null ? null : { id: hashId, seq: 0 })
   const [openFolds, setOpenFolds] = useState<ReadonlySet<ProcCommodityId>>(() => {
     const line = foldOf(hashId)
     return new Set(line ? [line] : [])
   })
+  const [openCards, setOpenCards] = useState<ReadonlySet<number>>(() => new Set(hashId != null && isCompact(hashId) ? [hashId] : []))
+  const onCard = (id: number, open: boolean) =>
+    setOpenCards((s) => {
+      if (s.has(id) === open) return s
+      const next = new Set(s)
+      if (open) next.add(id)
+      else next.delete(id)
+      return next
+    })
   useEffect(() => {
     if (target != null) document.getElementById(`rec-${target.id}`)?.scrollIntoView?.({ block: 'start' })
   }, [target])
@@ -479,12 +529,13 @@ function WindowsTab({ view }: { view: StrategyView }) {
     if (!r) return
     const line = foldOf(r.id)
     if (line) onFold(line, true)
+    if (isCompact(r.id)) onCard(r.id, true)
     setTarget((t) => ({ id: r.id, seq: (t?.seq ?? 0) + 1 }))
   }
   return (
     <>
       <WindowsPanel view={view} onSelectMonth={onSelectMonth} />
-      <ActionsPanel view={view} groups={groups} openFolds={openFolds} onFold={onFold} />
+      <ActionsPanel view={view} groups={groups} openFolds={openFolds} onFold={onFold} openCards={openCards} onCard={onCard} />
       <GapPanel view={view} />
       <SeasonalPanel view={view} />
     </>
@@ -737,7 +788,12 @@ function BacktestBlock({ state }: { state: h.BacktestState }) {
           ))}
         </ul>
       )}
-      {m && m.modeledComponents.length > 0 && <p className="text-2xs text-muted">Modeled legs: {m.modeledComponents.join(', ')}.</p>}
+      {m && m.modeledComponents.length > 0 && (
+        <details className="text-2xs text-muted">
+          <summary className="cursor-pointer hover:text-foreground">Modeled legs ({m.modeledComponents.length}) — how each cost leg of the history was priced</summary>
+          <p className="mt-1">{m.modeledComponents.join(', ')}.</p>
+        </details>
+      )}
       <p className="text-2xs text-muted">Point-in-time strips, walk-forward signals, costs, basis and FX included; the forecast tilt stays gated through the whole backtest. Timing alpha is shown with its interval: discipline and risk reduction come first.</p>
     </div>
   )

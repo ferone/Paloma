@@ -253,25 +253,25 @@ export interface ViewOptions {
   persona: Persona
 }
 
-const today = (): string => new Date().toISOString().slice(0, 10)
-const stamp = (persona: Persona) => ({ persona, authenticated: false as const })
+export const today = (): string => new Date().toISOString().slice(0, 10)
+export const stamp = (persona: Persona) => ({ persona, authenticated: false as const })
 /** A provenance whose source list is deduplicated (the composed services name some tables twice). */
-const provenance = (source: string, asOf: string | null, extra: Partial<Provenance> = {}): Provenance => ({ source: [...new Set(source.split(' · '))].join(' · '), asOf, ...extra })
+export const provenance = (source: string, asOf: string | null, extra: Partial<Provenance> = {}): Provenance => ({ source: [...new Set(source.split(' · '))].join(' · '), asOf, ...extra })
 /** The newest date among dated values (date parts); null when none. */
 const latestDate = (dates: readonly (string | null | undefined)[]): string | null => dates.reduce<string | null>((m, d) => (d && (!m || d.slice(0, 10) > m) ? d.slice(0, 10) : m), null)
 /** A number in a sentence without a locale dependency (titles and formulas are byte-stable): integer part grouped, at most `d` decimals, no trailing zeros, typographic minus. */
-function num(x: number, d = 4): string {
+export function num(x: number, d = 4): string {
   const [int, frac = ''] = Math.abs(Number(x.toFixed(d))).toString().split('.')
   return `${x < 0 ? '−' : ''}${int.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}${frac ? `.${frac}` : ''}`
 }
 /** Thousands-grouped integer (rounded). */
-const grp = (x: number): string => num(Math.round(x), 0)
+export const grp = (x: number): string => num(Math.round(x), 0)
 const label = (c: ProcCommodityId): string => PROC_COMMODITIES[c].label
 const assetOf = (c: ProcCommodityId): AssetId => PROC_COMMODITIES[c].asset
 const isOrigin = (x: string | null): x is Origin => x != null && (ORIGINS as readonly string[]).includes(x)
 const utcMs = (date: string): number => Date.parse(`${date.slice(0, 10)}T00:00:00Z`)
 const plusDays = (date: string, days: number): string => new Date(utcMs(date) + days * 86_400_000).toISOString().slice(0, 10)
-const seededDemo = (): boolean => Object.entries(repo.demoCounts()).some(([table, n]) => table !== 'proc_audit_log' && n > 0)
+export const seededDemo = (): boolean => Object.entries(repo.demoCounts()).some(([table, n]) => table !== 'proc_audit_log' && n > 0)
 const demoStamp = () => ({ db: basename(dbPath()), seeded: seededDemo() })
 
 // ---------------------------------------------------------------------------
@@ -286,7 +286,7 @@ const CURRENCY_SIGN: Record<Currency, string> = { USD: '$', AUD: 'A$', PHP: '₱
 const SUBJECT_LABEL: Record<ApprovalSubject, string> = { contract: 'Contract', hedge: 'Hedge', budget: 'Budget', supplier_award: 'Supplier award', policy_exception: 'Policy exception' }
 const LADDERS: readonly ApprovalLadder[] = ['physical', 'derivative']
 /** 'Mar-2027' */
-const monthLabel = (month: string): string => `${MONTH_NAMES[Number(month.slice(5, 7)) - 1]}-${month.slice(0, 4)}`
+export const monthLabel = (month: string): string => `${MONTH_NAMES[Number(month.slice(5, 7)) - 1]}-${month.slice(0, 4)}`
 /** 'ZCH27' */
 const symbolOf = (root: string, month: string): string => `${root}${MONTH_CODES[Number(month.slice(5, 7)) - 1]}${month.slice(2, 4)}`
 /** 'futures' · 'call' · 'put' · 'swap' · 'forward' · 'ndf' · 'option' */
@@ -400,7 +400,9 @@ export function derivationView(id: string, asOf: string = today()): Derivation |
 // ---------------------------------------------------------------------------
 
 const SUM_PREFIX = 'sum:'
-const SUM_RE = /^sum:(line|asset):([a-z_]+):(\d{4}-\d{2}):(\d{4}-\d{2})$/
+const SUM_RE = /^sum:(line|asset):([a-z_]+):(\d{4}-(?:0[1-9]|1[0-2])):(\d{4}-(?:0[1-9]|1[0-2]))$/
+/** The group scope names no key: every procurement line together (the committee report's 12-month requirement); a month is 01–12 (an impossible month is no window). */
+const SUM_GROUP_RE = /^sum:group:(\d{4}-(?:0[1-9]|1[0-2])):(\d{4}-(?:0[1-9]|1[0-2]))$/
 const TIER_RANK: Record<ConfidenceTier, number> = { A: 0, B: 1, C: 2 }
 const weakestTier = (tiers: readonly ConfidenceTier[]): ConfidenceTier => tiers.reduce<ConfidenceTier>((w, t) => (TIER_RANK[t] > TIER_RANK[w] ? t : w), 'A')
 
@@ -409,9 +411,26 @@ export function sumDerivationId(scope: 'line' | 'asset', id: ProcCommodityId | A
   return `${SUM_PREFIX}${scope}:${id}:${from}:${to}`
 }
 
+/** The drawer id of the group window sum: every procurement line together (`sum:group:2026-11:2027-10`, the committee report's requirement). */
+export function sumGroupDerivationId(from: string, to: string): string {
+  return `${SUM_PREFIX}group:${from}:${to}`
+}
+
+/** The scope, lines (cockpit order for the group) and window of a window-sum id; null for any other id. */
+function sumScope(id: string): { scope: 'line' | 'asset' | 'group'; lines: ProcCommodityId[]; from: string; to: string } | null {
+  const g = SUM_GROUP_RE.exec(id)
+  if (g) return { scope: 'group', lines: PROC_ASSETS.flatMap((a) => commoditiesForAsset(a)), from: g[1], to: g[2] }
+  const m = SUM_RE.exec(id)
+  if (!m) return null
+  const [, scope, key, from, to] = m
+  const lines: ProcCommodityId[] = scope === 'line' ? (isProcCommodity(key) ? [key] : []) : (PROC_ASSETS as readonly string[]).includes(key) ? commoditiesForAsset(key as AssetId) : []
+  return { scope: scope === 'line' ? 'line' : 'asset', lines, from, to }
+}
+
 /**
  * The derivation behind a window sum (header): Σ P50 of the resolved months (entity 'all',
- * actual > plan > modeled per business unit and month) over the lines in scope, with one input
+ * actual > plan > modeled per business unit and month) over the lines in scope (one line, an asset's
+ * lines, or for the group scope every line, those without requirement rows named), with one input
  * per line and month carrying its resolved source and the weakest confidence of the modeled rows
  * behind it. It is a derived figure — no override form (the drawer's footer says so; the inputs'
  * own anchors take the client figures) — so `override` is null and the state the page shows is the
@@ -419,11 +438,10 @@ export function sumDerivationId(scope: 'line' | 'asset', id: ProcCommodityId | A
  * or a window with no resolved month.
  */
 export function sumDerivation(id: string, asOf: string = today()): Derivation | null {
-  const m = SUM_RE.exec(id)
-  if (!m) return null
-  const [, scope, key, from, to] = m
+  const s = sumScope(id)
+  if (!s) return null
+  const { scope, lines, from, to } = s
   if (from > to) return null
-  const lines: ProcCommodityId[] = scope === 'line' ? (isProcCommodity(key) ? [key] : []) : (PROC_ASSETS as readonly string[]).includes(key) ? commoditiesForAsset(key as AssetId) : []
   if (lines.length === 0) return null
   const resolved = lines.flatMap((line) => resolveRequirements({ commodity: line, entityId: 'all', from, to }).map((r) => ({ line, ...r })))
   if (resolved.length === 0) return null
@@ -442,8 +460,12 @@ export function sumDerivation(id: string, asOf: string = today()): Derivation | 
   }))
   const sum = (k: 'p10' | 'p50' | 'p90'): number => resolved.reduce((s, r) => s + r[k], 0)
   const counts = (['actual', 'plan', 'modeled'] as const).map((s) => [s, resolved.filter((r) => r.sourceUsed === s).length] as const).filter(([, n]) => n > 0)
-  const expected = lines.length * ((Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(to.slice(5, 7)) - Number(from.slice(5, 7)) + 1)
-  const names = lines.map(label).join(' + ')
+  const months = (Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(to.slice(5, 7)) - Number(from.slice(5, 7)) + 1
+  // The group counts the lines that hold a resolved month: a line without requirement rows (ethanol, bought in) is named, never read as missing months.
+  const counted = scope === 'group' ? lines.filter((line) => resolved.some((r) => r.line === line)) : lines
+  const absent = lines.filter((line) => !counted.includes(line))
+  const expected = counted.length * months
+  const names = counted.map(label).join(' + ')
   const seen = new Set<string>()
   const sources: SourceRef[] = [
     { name: 'proc_requirements, resolved actual > plan > modeled per business unit and month (requirements.ts resolveRequirements)', url: null, date: asOf },
@@ -452,12 +474,12 @@ export function sumDerivation(id: string, asOf: string = today()): Derivation | 
   const ask = modeled.find((r) => r.derivation?.askSmc)?.derivation ?? null
   return {
     id,
-    label: `${names} · ${expected / lines.length}-month requirement (${monthLabel(from)} – ${monthLabel(to)})`,
+    label: `${scope === 'group' ? 'All procurement lines' : names} · ${months}-month requirement (${monthLabel(from)} – ${monthLabel(to)})`,
     value: sum('p50'),
     unit: 't',
     low: sum('p10'),
     high: sum('p90'),
-    formula: `Σ P50 of ${names} over ${monthLabel(from)}…${monthLabel(to)} across the business units (${counts.map(([s, n]) => `${n} ${s}`).join(', ')} month rows${resolved.length < expected ? `; ${resolved.length} of ${expected} stored` : ''}) = ${grp(sum('p50'))} t; P10 and P90 summed the same way`,
+    formula: `Σ P50 of ${names} over ${monthLabel(from)}…${monthLabel(to)} across the business units (${counts.map(([s, n]) => `${n} ${s}`).join(', ')} month rows${resolved.length < expected ? `; ${resolved.length} of ${expected} stored` : ''}) = ${grp(sum('p50'))} t; P10 and P90 summed the same way${absent.length ? `; no requirement rows for ${absent.map(label).join(', ')}` : ''}`,
     inputs,
     sources,
     confidence: weakestTier(inputs.map((i) => i.tier)),
@@ -473,7 +495,7 @@ export function sumDerivation(id: string, asOf: string = today()): Derivation | 
 // Per-line figures shared by the Overview and the Book
 // ---------------------------------------------------------------------------
 
-interface LineFigures {
+export interface LineFigures {
   /** The month after the as-of month: the delivery month the budget and the landed cost are quoted for. */
   month: string
   budget: BudgetRow | null
@@ -485,7 +507,7 @@ interface LineFigures {
 }
 
 /** The budget row of the next month known at the as-of and the landed cost at the line's budget origin for that month (header); nulls with their reasons. */
-function lineFigures(line: ProcCommodityId, asOf: string, asOfMonth: string): LineFigures {
+export function lineFigures(line: ProcCommodityId, asOf: string, asOfMonth: string): LineFigures {
   const spec = PROC_COMMODITIES[line]
   const month = addMonths(asOfMonth, 1)
   const budget = repo.budgetFor(line, month, asOf)
@@ -560,7 +582,7 @@ export function alertRoute(kind: AlertKind, commodity: ProcCommodityId | null): 
 }
 
 /** The FX tile (header): the one resolver's spot named as BSP only when its label says so, the budget rate and the 12M forward off the strip. */
-function fxTile(asOf: string): { tile: FxTile; notes: string[] } {
+export function fxTile(asOf: string): { tile: FxTile; notes: string[] } {
   const spot = fxRate(asOf)
   const budget = budgetRate(asOf)
   const fwd = fxForward(12, asOf)
@@ -610,7 +632,7 @@ function regimeStrip(asOf: string): RegimeStrip {
 }
 
 /** The resolved 12-month requirement of a line: the sums, the window-sum derivation id (the line's drawer anchor: the figure clicked is the figure shown), the sources behind the state and the state itself. */
-interface LineRequirement {
+export interface LineRequirement {
   /** Resolved months (entity 'all'); empty for a line without requirement rows. */
   months: number
   p10: number
@@ -631,11 +653,11 @@ interface LineRequirement {
 const byMonthEntity = (a: RequirementLine, b: RequirementLine): number => a.month.localeCompare(b.month) || a.entityId.localeCompare(b.entityId)
 
 /** The hub's weakest-source rule over resolved sources, the override stamp first (header). */
-function sourcesState(s: { stamped: boolean; modeledMonths: boolean; actual: boolean }): FigureState {
+export function sourcesState(s: { stamped: boolean; modeledMonths: boolean; actual: boolean }): FigureState {
   return s.stamped ? 'client' : s.actual ? 'actual' : s.modeledMonths ? 'modeled' : 'client'
 }
 
-function lineRequirement(line: ProcCommodityId, from: string, to: string): LineRequirement {
+export function lineRequirement(line: ProcCommodityId, from: string, to: string): LineRequirement {
   const rows = repo.listRequirements({ commodity: line, scenario: 'base', from, to })
   const resolved = resolveRequirements({ commodity: line, entityId: 'all', from, to })
   const modeled = rows.filter((r) => r.source === 'modeled' && r.derivation != null).sort(byMonthEntity)
@@ -659,7 +681,7 @@ function lineRequirement(line: ProcCommodityId, from: string, to: string): LineR
 }
 
 /** Why a line has no figure: the bought-in line's explicit empty state, or the missing requirement rows. */
-function emptyReasonOf(line: ProcCommodityId, req: LineRequirement): string | null {
+export function emptyReasonOf(line: ProcCommodityId, req: LineRequirement): string | null {
   if (PROC_COMMODITIES[line].priceBasis === 'none') return 'Bought-in alcohol: no free price series and no listed reference — ask GSMI for volumes'
   return req.months === 0 ? `No requirements for ${label(line)}: ${SEED_FIX} or enter plan volumes` : null
 }
@@ -671,12 +693,12 @@ function cfarOfAsset(group: repo.GroupMarkRow | null, lines: readonly ProcCommod
 }
 
 /** Delivered contracts of the fiscal year up to the as-of month: the lines whose PPV the exposure view must price. */
-function hasDeliveries(line: ProcCommodityId, asOf: string, asOfMonth: string): boolean {
+export function hasDeliveries(line: ProcCommodityId, asOf: string, asOfMonth: string): boolean {
   return repo.listContracts({ commodity: line, status: ['delivered'] }).some((c) => fiscalYearOf(c.deliveryMonth) === fiscalYearOf(asOf) && c.deliveryMonth <= asOfMonth)
 }
 
 /** The group mark the view reads (header): the latest on or before the as-of; null with the reason when none is. */
-function groupMarkAsOf(asOf: string): { mark: repo.GroupMarkRow | null; note: string | null } {
+export function groupMarkAsOf(asOf: string): { mark: repo.GroupMarkRow | null; note: string | null } {
   const marks = repo.listGroupMarks()
   const onOrBefore = marks.filter((m) => m.asOf <= asOf)
   const mark = onOrBefore.length ? onOrBefore[onOrBefore.length - 1] : null
@@ -1451,10 +1473,10 @@ function methodFamily(m: ForecastMethodId): MethodFamilyLabel {
   return FAMILY_OF[FORECAST_METHODS[m].family]
 }
 
-type ScoreAt = (method: ForecastMethodId, metric: MetricId, at: number | HorizonBucket) => ForecastScore | undefined
+export type ScoreAt = (method: ForecastMethodId, metric: MetricId, at: number | HorizonBucket) => ForecastScore | undefined
 
 /** An index of score rows without a regime: a horizon row by its horizon, a bucket row by its bucket (the caller reads one window). */
-function scoreIndex(rows: readonly ForecastScore[]): ScoreAt {
+export function scoreIndex(rows: readonly ForecastScore[]): ScoreAt {
   const map = new Map<string, ForecastScore>()
   for (const r of rows) if (r.regime == null) map.set(`${r.method}|${r.metric}|${r.horizon ?? r.bucket}`, r)
   return (method, metric, at) => map.get(`${method}|${metric}|${at}`)
@@ -1481,7 +1503,7 @@ function outlookRunLines(): ProcCommodityId[] {
 }
 
 /** One heatmap cell of the ensemble at h against a benchmark (header). */
-function skillCell(line: ProcCommodityId, h: number, grid: Pick<SkillGrid, 'benchmark' | 'metric'>, at: ScoreAt): SkillCell {
+export function skillCell(line: ProcCommodityId, h: number, grid: Pick<SkillGrid, 'benchmark' | 'metric'>, at: ScoreAt): SkillCell {
   const ens = (metric: MetricId) => at('ensemble', metric, h)
   const base = { line, target: 'price_usd' as const, h, dmP: ens(grid.benchmark === 'futures' ? 'dm_p_futures' : 'dm_p_naive')?.value ?? null }
   if (grid.metric === 'rrmse') {
@@ -2112,7 +2134,7 @@ function strategyEntry(art: ProcurementStrategyLite | null, asset: AssetId): Pro
  * null (the page's "No strategy run yet" sentence) only for an asset without an entry. The note names
  * the runs' as-ofs when they are not the Overview's.
  */
-function strategyNextActions(asOf: string): { nextAction: (asset: AssetId) => ProcOverviewRow['nextAction']; note: string | null } {
+export function strategyNextActions(asOf: string): { nextAction: (asset: AssetId) => ProcOverviewRow['nextAction']; note: string | null } {
   const art = readArtifact<ProcurementStrategyLite>(ARTIFACTS.procurementStrategy)?.data ?? null
   const nextAction = (asset: AssetId): ProcOverviewRow['nextAction'] => {
     const e = strategyEntry(art, asset)
@@ -2430,10 +2452,10 @@ export function approvalFromRecommendation(body: { recommendationId: number; not
 
 // --- The Strategy view -------------------------------------------------------
 
-type SizingEntry = StrategyRunSummary['sizing'][number]
+export type SizingEntry = StrategyRunSummary['sizing'][number]
 
 /** A stored run's summary as the views read it (a field a run did not store reads undefined). */
-const summaryOf = (run: StrategyRun | null | undefined): Partial<StrategyRunSummary> | null => (run?.summary ?? null) as Partial<StrategyRunSummary> | null
+export const summaryOf = (run: StrategyRun | null | undefined): Partial<StrategyRunSummary> | null => (run?.summary ?? null) as Partial<StrategyRunSummary> | null
 
 /** A figure the run could not price: null, never 0. */
 const unpricedOr = (x: number | null | undefined): number | null => x ?? null
@@ -2445,7 +2467,7 @@ function cardWindow(rec: StoredRecommendation): { from: string; to: string } {
   return { from: rec.asOf, to: monthEnd(monthOf(rec.asOf)) }
 }
 
-interface CardContext {
+export interface CardContext {
   persona: Persona
   fx: GovernanceFx
   /** The submit day the dry-run draft is priced at. */
@@ -2470,7 +2492,7 @@ function cardActions(rec: StoredRecommendation, a: Approval | null, ctx: CardCon
 }
 
 /** A stored recommendation as the card the page renders (section header). */
-function recommendationView(rec: StoredRecommendation, asset: AssetId, sizing: SizingEntry | undefined, ctx: CardContext): RecommendationView {
+export function recommendationView(rec: StoredRecommendation, asset: AssetId, sizing: SizingEntry | undefined, ctx: CardContext): RecommendationView {
   const t = rec.tonnes
   const perT = rec.expectedSavingVsRatablePhpPerT
   const has = t > 0

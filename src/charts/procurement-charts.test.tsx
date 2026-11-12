@@ -261,7 +261,7 @@ describe('Waterfall', () => {
 
   it('colours a signed variance bridge by sign (adverse neg, favourable pos) and formats peso totals compactly', () => {
     const { container } = render(<Waterfall legs={bridge.legs} total={bridge.totalPhp} currency="PHP" signed totalLabel="PPV YTD" />)
-    const svg = screen.getByRole('img', { name: /Futures price vs budget −₱610M/ })
+    const svg = screen.getByRole('img', { name: /Price vs budget −₱610M/ })
     expect(svg.getAttribute('aria-label')).toMatch(/Basis vs budget \+?₱45M \(modeled\)/)
     const fills = [...container.querySelectorAll('rect[style]')].map((r) => (r as HTMLElement).style.fill)
     expect(fills.some((f) => f.includes('--pos'))).toBe(true)

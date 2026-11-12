@@ -506,10 +506,10 @@
     "persona": "desk",
     "authenticated": false,
     "asOf": "2026-11-06",
-    "period": "November 2026 (WASDE-676 cycle)",
-    "preparedBy": "head_procurement",
+    "period": "November 2026 · WASDE-676 cycle",
+    "preparedBy": "desk",
     "fx": { "bspRate": 63.143, "bspDate": "2026-11-06", "bspSeries": "weighted_avg", "budgetRate": 63.65, "budgetDerivationId": "fx_budget_rate", "forward12m": 64.111, "source": "BSP weighted average (USDPHP_BSP); budget = 12M forward strip (Modeled)" },
-    "sixNumbers": { "requirement12mT": { "value": 3160000, "state": "modeled", "derivationId": null }, "priceProtectedPct": 57.9434165159, "landedVsBudgetPct": 2.65403436239, "ppvYtdPhp": -412000000, "cfar95Php": 3276800814.4, "skillVsFutures": { "value": 0.93, "scoredOrigins": 96, "requiredOrigins": 24, "trackRecordBuilding": false } },
+    "sixNumbers": { "requirement12mT": { "value": 3160000, "state": "modeled", "derivationId": "sum:group:2026-11:2027-10" }, "priceProtectedPct": 57.9434165159, "landedVsBudgetPct": 2.4612237256, "ppvYtdPhp": -412000000, "cfar95Php": 3276800814.4, "skillVsFutures": { "value": 0.93, "scoredOrigins": 94, "requiredOrigins": 24, "trackRecordBuilding": false } },
     "decisions": [
       {
         "id": 101,
@@ -545,7 +545,7 @@
         "requiredTier": "head_procurement",
         "approvalId": null,
         "state": null,
-        "allowedActions": ["submit"],
+        "allowedActions": [],
         "blockedReason": null,
         "policyVersion": 1,
         "text": "Layer in 12,000 t of Mar-2027 corn as a CFR basis contract (fix the ZCH27 leg in three tranches) between 11-Nov and 15-Dec: value and seasonal signals agree, the ensemble is validated at h4, and March sits 13.2 points below target. Carry contradicts.",
@@ -560,28 +560,114 @@
         "cells": [
           { "month": "2026-11", "monthsAhead": 0, "bucket": "M0-2", "r10": 91485, "r50": 96300, "r90": 101115, "sourceUsed": "modeled", "inventoryT": 90000, "volumeSecuredT": 90000, "priceProtectedT": 90000, "basisFixedT": 0, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 1943908.10932, "pct": { "inventory": 93.4579439252, "volumeSecured": 93.4579439252, "priceProtected": 93.4579439252, "basisFixed": 0, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 90, "targetPct": 100, "maxPct": 105, "approver": "desk" }, "p10CapPct": 95, "effectiveMinPct": 90, "effectiveMaxPct": 95, "status": "in_band", "breaches": [], "contractIds": [], "hedgeIds": [], "inventoryIds": ["DEMO-INV-0001", "DEMO-INV-0002"] },
           { "month": "2026-12", "monthsAhead": 1, "bucket": "M0-2", "r10": 89775, "r50": 94500, "r90": 99225, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 87000, "priceProtectedT": 87000, "basisFixedT": 87000, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 18359132.1436, "pct": { "inventory": 0, "volumeSecured": 92.0634920635, "priceProtected": 92.0634920635, "basisFixed": 92.0634920635, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 90, "targetPct": 100, "maxPct": 105, "approver": "desk" }, "p10CapPct": 95, "effectiveMinPct": 90, "effectiveMaxPct": 95, "status": "in_band", "breaches": [], "contractIds": ["DEMO-CT-0001", "DEMO-CT-0021"], "hedgeIds": [], "inventoryIds": [] },
-          { "month": "2027-01", "monthsAhead": 2, "bucket": "M0-2", "r10": 81744, "r50": 87300, "r90": 92856, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 45000, "priceProtectedT": 45000, "basisFixedT": 45000, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 27020069.643, "pct": { "inventory": 0, "volumeSecured": 51.5463917526, "priceProtected": 51.5463917526, "basisFixed": 51.5463917526, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 90, "targetPct": 100, "maxPct": 105, "approver": "desk" }, "p10CapPct": 93.6357388316, "effectiveMinPct": 90, "effectiveMaxPct": 93.6357388316, "status": "below_min", "breaches": ["below_min"], "contractIds": ["DEMO-CT-0002"], "hedgeIds": [], "inventoryIds": [] }
+          { "month": "2027-01", "monthsAhead": 2, "bucket": "M0-2", "r10": 81744, "r50": 87300, "r90": 92856, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 45000, "priceProtectedT": 45000, "basisFixedT": 45000, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 27020069.643, "pct": { "inventory": 0, "volumeSecured": 51.5463917526, "priceProtected": 51.5463917526, "basisFixed": 51.5463917526, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 90, "targetPct": 100, "maxPct": 105, "approver": "desk" }, "p10CapPct": 93.6357388316, "effectiveMinPct": 90, "effectiveMaxPct": 93.6357388316, "status": "below_min", "breaches": ["below_min"], "contractIds": ["DEMO-CT-0002"], "hedgeIds": [], "inventoryIds": [] },
+          { "month": "2027-02", "monthsAhead": 3, "bucket": "M3-4", "r10": 78893, "r50": 85500, "r90": 92107, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 50000, "priceProtectedT": 61550.8607179, "basisFixedT": 50000, "derivativeT": 19050.8607179, "fxHedgedUsd": 0, "openUsdExposure": 26544299.5549, "pct": { "inventory": 0, "volumeSecured": 58.4795321637, "priceProtected": 71.9893107812, "basisFixed": 58.4795321637, "fxCovered": 0, "derivative": 22.281708442 }, "band": { "minPct": 70, "targetPct": 85, "maxPct": 100, "approver": "desk" }, "p10CapPct": 92.2725146199, "effectiveMinPct": 70, "effectiveMaxPct": 92.2725146199, "status": "in_band", "breaches": [], "contractIds": ["DEMO-CT-0003"], "hedgeIds": ["DEMO-HG-0001"], "inventoryIds": [] },
+          { "month": "2027-03", "monthsAhead": 4, "bucket": "M3-4", "r10": 78545, "r50": 86400, "r90": 94255, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 62000, "priceProtectedT": 62000, "basisFixedT": 62000, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 26905914.2448, "pct": { "inventory": 0, "volumeSecured": 71.7592592593, "priceProtected": 71.7592592593, "basisFixed": 71.7592592593, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 70, "targetPct": 85, "maxPct": 100, "approver": "desk" }, "p10CapPct": 90.9085648148, "effectiveMinPct": 70, "effectiveMaxPct": 90.9085648148, "status": "in_band", "breaches": [], "contractIds": ["DEMO-CT-0004"], "hedgeIds": [], "inventoryIds": [] },
+          { "month": "2027-04", "monthsAhead": 5, "bucket": "M5-6", "r10": 76561, "r50": 85500, "r90": 94439, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 12000, "priceProtectedT": 12000, "basisFixedT": 12000, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 26768698.8649, "pct": { "inventory": 0, "volumeSecured": 14.0350877193, "priceProtected": 14.0350877193, "basisFixed": 14.0350877193, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 50, "targetPct": 65, "maxPct": 85, "approver": "head_procurement" }, "p10CapPct": 89.5450292398, "effectiveMinPct": 50, "effectiveMaxPct": 85, "status": "below_min", "breaches": ["below_min"], "contractIds": ["DEMO-CT-0005"], "hedgeIds": [], "inventoryIds": [] },
+          { "month": "2027-05", "monthsAhead": 6, "bucket": "M5-6", "r10": 75396, "r50": 85500, "r90": 95604, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 44000, "priceProtectedT": 44000, "basisFixedT": 44000, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 26911753.425, "pct": { "inventory": 0, "volumeSecured": 51.4619883041, "priceProtected": 51.4619883041, "basisFixed": 51.4619883041, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 50, "targetPct": 65, "maxPct": 85, "approver": "head_procurement" }, "p10CapPct": 88.1824561404, "effectiveMinPct": 50, "effectiveMaxPct": 85, "status": "in_band", "breaches": [], "contractIds": ["DEMO-CT-0006"], "hedgeIds": [], "inventoryIds": [] },
+          { "month": "2027-06", "monthsAhead": 7, "bucket": "M7-9", "r10": 75792, "r50": 87300, "r90": 98808, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 30000, "priceProtectedT": 30000, "basisFixedT": 30000, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 27611494.6929, "pct": { "inventory": 0, "volumeSecured": 34.3642611684, "priceProtected": 34.3642611684, "basisFixed": 34.3642611684, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 30, "targetPct": 45, "maxPct": 70, "approver": "head_procurement" }, "p10CapPct": 86.8178694158, "effectiveMinPct": 30, "effectiveMaxPct": 70, "status": "in_band", "breaches": [], "contractIds": ["DEMO-CT-0007"], "hedgeIds": [], "inventoryIds": [] },
+          { "month": "2027-07", "monthsAhead": 8, "bucket": "M7-9", "r10": 22500, "r50": 90000, "r90": 103091, "sourceUsed": "plan", "inventoryT": 0, "volumeSecuredT": 9000, "priceProtectedT": 9000, "basisFixedT": 9000, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 25742479.8533, "pct": { "inventory": 0, "volumeSecured": 10, "priceProtected": 10, "basisFixed": 10, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 30, "targetPct": 45, "maxPct": 70, "approver": "head_procurement" }, "p10CapPct": 25, "effectiveMinPct": 25, "effectiveMaxPct": 25, "status": "capped", "breaches": ["below_min"], "contractIds": ["DEMO-CT-0008"], "hedgeIds": [], "inventoryIds": [] },
+          { "month": "2027-08", "monthsAhead": 9, "bucket": "M7-9", "r10": 77196, "r50": 91800, "r90": 106404, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 30000, "priceProtectedT": 30000, "basisFixedT": 30000, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 29116082.8388, "pct": { "inventory": 0, "volumeSecured": 32.6797385621, "priceProtected": 32.6797385621, "basisFixed": 32.6797385621, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 30, "targetPct": 45, "maxPct": 70, "approver": "head_procurement" }, "p10CapPct": 84.091503268, "effectiveMinPct": 30, "effectiveMaxPct": 70, "status": "in_band", "breaches": [], "contractIds": ["DEMO-CT-0009"], "hedgeIds": [], "inventoryIds": [] },
+          { "month": "2027-09", "monthsAhead": 10, "bucket": "M10-12", "r10": 78177, "r50": 94500, "r90": 110823, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 15000, "priceProtectedT": 15000, "basisFixedT": 15000, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 29911983.2708, "pct": { "inventory": 0, "volumeSecured": 15.873015873, "priceProtected": 15.873015873, "basisFixed": 15.873015873, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 15, "targetPct": 30, "maxPct": 55, "approver": "cfo" }, "p10CapPct": 82.726984127, "effectiveMinPct": 15, "effectiveMaxPct": 55, "status": "in_band", "breaches": [], "contractIds": ["DEMO-CT-0010"], "hedgeIds": [], "inventoryIds": [] }
         ],
         "summary": { "next3mPriceProtectedPct": 79.8274002157, "next12mPriceProtectedPct": 49.3145298312, "next12mVolumeSecuredPct": 48.141377209, "derivativeSharePct": 1.93488327421, "daysOfCover": 29.5509708738, "breaches": 3 },
         "asset": "corn"
       },
-      { "commodity": "milling_wheat", "asOf": "2026-11-06", "policyVersion": 1, "cells": [], "summary": { "next3mPriceProtectedPct": 92.5261528003, "next12mPriceProtectedPct": 92.5261528003, "next12mVolumeSecuredPct": 92.5261528003, "derivativeSharePct": 0, "daysOfCover": 43.1060935081, "breaches": 0 }, "asset": "wheat" },
-      { "commodity": "feed_wheat", "asOf": "2026-11-06", "policyVersion": 1, "cells": [], "summary": { "next3mPriceProtectedPct": 80.5825242718, "next12mPriceProtectedPct": 80.5825242718, "next12mVolumeSecuredPct": 80.5825242718, "derivativeSharePct": 0, "daysOfCover": 29.255461165, "breaches": 0 }, "asset": "wheat" },
-      { "commodity": "soymeal", "asOf": "2026-11-06", "policyVersion": 1, "cells": [], "summary": { "next3mPriceProtectedPct": 92.1013498604, "next12mPriceProtectedPct": 92.1013498604, "next12mVolumeSecuredPct": 92.1013498604, "derivativeSharePct": 0, "daysOfCover": 42.0500225456, "breaches": 0 }, "asset": "soymeal" },
-      { "commodity": "malt", "asOf": "2026-11-06", "policyVersion": 1, "cells": [], "summary": { "next3mPriceProtectedPct": 96.9609595756, "next12mPriceProtectedPct": 96.9609595756, "next12mVolumeSecuredPct": 96.9609595756, "derivativeSharePct": 0, "daysOfCover": 46.938447898, "breaches": 1 }, "asset": "barley" },
-      { "commodity": "sugar", "asOf": "2026-11-06", "policyVersion": 1, "cells": [], "summary": { "next3mPriceProtectedPct": 39.0243902439, "next12mPriceProtectedPct": 39.0243902439, "next12mVolumeSecuredPct": 39.0243902439, "derivativeSharePct": 0, "daysOfCover": 0, "breaches": 0 }, "asset": "sugar" },
-      { "commodity": "molasses", "asOf": "2026-11-06", "policyVersion": 1, "cells": [], "summary": { "next3mPriceProtectedPct": 0, "next12mPriceProtectedPct": 0, "next12mVolumeSecuredPct": 0, "derivativeSharePct": 0, "daysOfCover": 0, "breaches": 0 }, "asset": "sugar" }
+      {
+        "commodity": "milling_wheat",
+        "asOf": "2026-11-06",
+        "policyVersion": 1,
+        "cells": [
+          { "month": "2026-11", "monthsAhead": 0, "bucket": "M0-2", "r10": 50310, "r50": 52958, "r90": 55606, "sourceUsed": "modeled", "inventoryT": 50000, "volumeSecuredT": 50000, "priceProtectedT": 50000, "basisFixedT": 0, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 902190, "pct": { "inventory": 94.414441633, "volumeSecured": 94.414441633, "priceProtected": 94.414441633, "basisFixed": 0, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 90, "targetPct": 100, "maxPct": 105, "approver": "desk" }, "p10CapPct": 94.9998111711, "effectiveMinPct": 90, "effectiveMaxPct": 94.9998111711, "status": "in_band", "breaches": [], "contractIds": [], "hedgeIds": [], "inventoryIds": ["DEMO-INV-0003"] },
+          { "month": "2026-12", "monthsAhead": 1, "bucket": "M0-2", "r10": 50310, "r50": 52958, "r90": 55606, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 48000, "priceProtectedT": 48000, "basisFixedT": 48000, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 16152190, "pct": { "inventory": 0, "volumeSecured": 90.6378639677, "priceProtected": 90.6378639677, "basisFixed": 90.6378639677, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 90, "targetPct": 100, "maxPct": 105, "approver": "desk" }, "p10CapPct": 94.9998111711, "effectiveMinPct": 90, "effectiveMaxPct": 94.9998111711, "status": "in_band", "breaches": [], "contractIds": ["DEMO-CT-0012"], "hedgeIds": [], "inventoryIds": [] }
+        ],
+        "summary": { "next3mPriceProtectedPct": 92.5261528003, "next12mPriceProtectedPct": 92.5261528003, "next12mVolumeSecuredPct": 92.5261528003, "derivativeSharePct": 0, "daysOfCover": 43.1060935081, "breaches": 0 },
+        "asset": "wheat"
+      },
+      {
+        "commodity": "feed_wheat",
+        "asOf": "2026-11-06",
+        "policyVersion": 1,
+        "cells": [
+          { "month": "2026-11", "monthsAhead": 0, "bucket": "M0-2", "r10": 33884, "r50": 35667, "r90": 37450, "sourceUsed": "modeled", "inventoryT": 33000, "volumeSecuredT": 33000, "priceProtectedT": 33000, "basisFixedT": 0, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 674751, "pct": { "inventory": 92.5224997897, "volumeSecured": 92.5224997897, "priceProtected": 92.5224997897, "basisFixed": 0, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 50, "targetPct": 70, "maxPct": 100, "approver": "desk" }, "p10CapPct": 95.0009812992, "effectiveMinPct": 50, "effectiveMaxPct": 95.0009812992, "status": "in_band", "breaches": [], "contractIds": [], "hedgeIds": [], "inventoryIds": ["DEMO-INV-0005"] },
+          { "month": "2026-12", "monthsAhead": 1, "bucket": "M0-2", "r10": 33250, "r50": 35000, "r90": 36750, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 30000, "priceProtectedT": 30000, "basisFixedT": 30000, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 8855000, "pct": { "inventory": 0, "volumeSecured": 85.7142857143, "priceProtected": 85.7142857143, "basisFixed": 85.7142857143, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 50, "targetPct": 70, "maxPct": 100, "approver": "desk" }, "p10CapPct": 95, "effectiveMinPct": 50, "effectiveMaxPct": 95, "status": "in_band", "breaches": [], "contractIds": ["DEMO-CT-0014"], "hedgeIds": [], "inventoryIds": [] },
+          { "month": "2027-01", "monthsAhead": 2, "bucket": "M0-2", "r10": 30275, "r50": 32333, "r90": 34391, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 20000, "priceProtectedT": 20000, "basisFixedT": 20000, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 8180249, "pct": { "inventory": 0, "volumeSecured": 61.856307797, "priceProtected": 61.856307797, "basisFixed": 61.856307797, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 50, "targetPct": 70, "maxPct": 100, "approver": "desk" }, "p10CapPct": 93.6349859277, "effectiveMinPct": 50, "effectiveMaxPct": 93.6349859277, "status": "in_band", "breaches": [], "contractIds": ["DEMO-CT-0015"], "hedgeIds": [], "inventoryIds": [] }
+        ],
+        "summary": { "next3mPriceProtectedPct": 80.5825242718, "next12mPriceProtectedPct": 80.5825242718, "next12mVolumeSecuredPct": 80.5825242718, "derivativeSharePct": 0, "daysOfCover": 29.255461165, "breaches": 0 },
+        "asset": "wheat"
+      },
+      {
+        "commodity": "soymeal",
+        "asOf": "2026-11-06",
+        "policyVersion": 1,
+        "cells": [
+          { "month": "2026-11", "monthsAhead": 0, "bucket": "M0-2", "r10": 49978, "r50": 52608, "r90": 55238, "sourceUsed": "modeled", "inventoryT": 48000, "volumeSecuredT": 48000, "priceProtectedT": 48000, "basisFixedT": 0, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 1916928, "pct": { "inventory": 91.2408759124, "volumeSecured": 91.2408759124, "priceProtected": 91.2408759124, "basisFixed": 0, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 90, "targetPct": 100, "maxPct": 105, "approver": "desk" }, "p10CapPct": 95.0007603406, "effectiveMinPct": 90, "effectiveMaxPct": 95.0007603406, "status": "in_band", "breaches": [], "contractIds": [], "hedgeIds": [], "inventoryIds": ["DEMO-INV-0004"] },
+          { "month": "2026-12", "monthsAhead": 1, "bucket": "M0-2", "r10": 49044, "r50": 51625, "r90": 54206, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 48000, "priceProtectedT": 48000, "basisFixedT": 48000, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 21476000, "pct": { "inventory": 0, "volumeSecured": 92.9782082324, "priceProtected": 92.9782082324, "basisFixed": 92.9782082324, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 90, "targetPct": 100, "maxPct": 105, "approver": "desk" }, "p10CapPct": 95.0004842615, "effectiveMinPct": 90, "effectiveMaxPct": 95.0004842615, "status": "in_band", "breaches": [], "contractIds": ["DEMO-CT-0016"], "hedgeIds": [], "inventoryIds": [] }
+        ],
+        "summary": { "next3mPriceProtectedPct": 92.1013498604, "next12mPriceProtectedPct": 92.1013498604, "next12mVolumeSecuredPct": 92.1013498604, "derivativeSharePct": 0, "daysOfCover": 42.0500225456, "breaches": 0 },
+        "asset": "soymeal"
+      },
+      {
+        "commodity": "sugar",
+        "asOf": "2026-11-06",
+        "policyVersion": 1,
+        "cells": [
+          { "month": "2026-11", "monthsAhead": 0, "bucket": "M0-2", "r10": 4893, "r50": 5150, "r90": 5408, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 0, "priceProtectedT": 0, "basisFixedT": 0, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": null, "pct": { "inventory": 0, "volumeSecured": 0, "priceProtected": 0, "basisFixed": 0, "fxCovered": null, "derivative": 0 }, "band": { "minPct": 0, "targetPct": 0, "maxPct": 100, "approver": "desk" }, "p10CapPct": 95.0097087379, "effectiveMinPct": 0, "effectiveMaxPct": 95.0097087379, "status": "in_band", "breaches": [], "contractIds": [], "hedgeIds": [], "inventoryIds": [] },
+          { "month": "2026-12", "monthsAhead": 1, "bucket": "M0-2", "r10": 4845, "r50": 5100, "r90": 5355, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 4000, "priceProtectedT": 4000, "basisFixedT": 4000, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": null, "pct": { "inventory": 0, "volumeSecured": 78.431372549, "priceProtected": 78.431372549, "basisFixed": 78.431372549, "fxCovered": null, "derivative": 0 }, "band": { "minPct": 0, "targetPct": 0, "maxPct": 100, "approver": "desk" }, "p10CapPct": 95, "effectiveMinPct": 0, "effectiveMaxPct": 95, "status": "in_band", "breaches": [], "contractIds": ["DEMO-CT-0020"], "hedgeIds": [], "inventoryIds": [] }
+        ],
+        "summary": { "next3mPriceProtectedPct": 39.0243902439, "next12mPriceProtectedPct": 39.0243902439, "next12mVolumeSecuredPct": 39.0243902439, "derivativeSharePct": 0, "daysOfCover": 0, "breaches": 0 },
+        "asset": "sugar"
+      },
+      { "commodity": "molasses", "asOf": "2026-11-06", "policyVersion": 1, "cells": [{ "month": "2026-11", "monthsAhead": 0, "bucket": "M0-2", "r10": 25278, "r50": 26608, "r90": 27938, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 0, "priceProtectedT": 0, "basisFixedT": 0, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": null, "pct": { "inventory": 0, "volumeSecured": 0, "priceProtected": 0, "basisFixed": 0, "fxCovered": null, "derivative": 0 }, "band": { "minPct": 0, "targetPct": 0, "maxPct": 100, "approver": "desk" }, "p10CapPct": 95.0015033073, "effectiveMinPct": 0, "effectiveMaxPct": 95.0015033073, "status": "in_band", "breaches": [], "contractIds": [], "hedgeIds": [], "inventoryIds": [] }], "summary": { "next3mPriceProtectedPct": 0, "next12mPriceProtectedPct": 0, "next12mVolumeSecuredPct": 0, "derivativeSharePct": 0, "daysOfCover": 0, "breaches": 0 }, "asset": "sugar" },
+      {
+        "commodity": "malt",
+        "asOf": "2026-11-06",
+        "policyVersion": 1,
+        "cells": [
+          { "month": "2026-11", "monthsAhead": 0, "bucket": "M0-2", "r10": 8914, "r50": 9383, "r90": 9852, "sourceUsed": "modeled", "inventoryT": 8914, "volumeSecuredT": 8914, "priceProtectedT": 8914, "basisFixedT": 0, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 289842, "pct": { "inventory": 95.0015986358, "volumeSecured": 95.0015986358, "priceProtected": 95.0015986358, "basisFixed": 0, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 100, "targetPct": 100, "maxPct": 100, "approver": "desk" }, "p10CapPct": 95.0015986358, "effectiveMinPct": 95.0015986358, "effectiveMaxPct": 95.0015986358, "status": "capped", "breaches": [], "contractIds": [], "hedgeIds": [], "inventoryIds": ["DEMO-INV-0006"] },
+          { "month": "2026-12", "monthsAhead": 1, "bucket": "M0-2", "r10": 7560, "r50": 7958, "r90": 8356, "sourceUsed": "modeled", "inventoryT": 0, "volumeSecuredT": 7900, "priceProtectedT": 7900, "basisFixedT": 7900, "derivativeT": 0, "fxHedgedUsd": 0, "openUsdExposure": 4918044, "pct": { "inventory": 0, "volumeSecured": 99.2711736617, "priceProtected": 99.2711736617, "basisFixed": 99.2711736617, "fxCovered": 0, "derivative": 0 }, "band": { "minPct": 100, "targetPct": 100, "maxPct": 100, "approver": "desk" }, "p10CapPct": 94.9987434029, "effectiveMinPct": 94.9987434029, "effectiveMaxPct": 94.9987434029, "status": "capped", "breaches": ["p10_cap", "above_max"], "contractIds": ["DEMO-CT-0018"], "hedgeIds": [], "inventoryIds": [] }
+        ],
+        "summary": { "next3mPriceProtectedPct": 96.9609595756, "next12mPriceProtectedPct": 96.9609595756, "next12mVolumeSecuredPct": 96.9609595756, "derivativeSharePct": 0, "daysOfCover": 46.938447898, "breaches": 1 },
+        "asset": "barley"
+      }
     ],
-    "ppvBridge": { "legs": [{ "key": "price", "label": "Futures price vs budget", "modeled": false, "note": null, "phpT": -610000000 }, { "key": "basis", "label": "Basis vs budget", "modeled": true, "note": "Gulf basis modeled", "phpT": 45000000 }, { "key": "freight", "label": "Freight vs budget", "modeled": true, "note": "Proxy route freight", "phpT": 128000000 }, { "key": "fx", "label": "FX vs budget rate", "modeled": false, "note": "Peso weaker than the FY2026 budget rate", "phpT": 210000000 }, { "key": "volume", "label": "Volume vs plan", "modeled": true, "note": null, "phpT": -185000000 }], "totalPhp": -412000000 },
-    "exposure": { "openT": 568583.139282, "openPhp": 12513270166.2, "cfar95Php": 3276800814.4, "pOverBudget": 0.5675, "fxOpenUsd": 330201010.641, "earningsAtRiskPhp": 101657033.776 },
+    "ppvBridge": { "legs": [{ "key": "price", "label": "Price vs budget", "modeled": false, "note": null, "phpT": -610000000 }, { "key": "basis", "label": "Basis vs budget", "modeled": true, "note": "Gulf basis modeled", "phpT": 45000000 }, { "key": "freight", "label": "Freight vs budget", "modeled": true, "note": "Proxy route freight", "phpT": 128000000 }, { "key": "fx", "label": "FX vs budget rate", "modeled": false, "note": "Peso weaker than the FY2026 budget rate", "phpT": 210000000 }, { "key": "volume", "label": "Volume and other landed legs", "modeled": true, "note": "Tonnes vs budget at the actual cost, plus the landed legs outside price, basis, freight and FX (duty, VAT, port charges)", "phpT": -185000000 }], "totalPhp": -412000000 },
+    "exposure": { "openT": 568583.139282, "openPhp": 20849882414.9, "cfar95Php": 3276800814.4, "pOverBudget": 0.5675, "fxOpenUsd": 330201010.641, "earningsAtRiskPhp": 101657033.776 },
     "scorecard": [
       { "line": "corn", "asset": "corn", "h3": { "line": "corn", "target": "price_usd", "h": 3, "value": 0.93, "ciLow": 0.88, "ciHigh": 0.98, "dmP": 0.07, "n": 94 }, "h6": { "line": "corn", "target": "price_usd", "h": 6, "value": 0.97, "ciLow": 0.92, "ciHigh": 1.02, "dmP": 0.19, "n": 91 }, "h12": { "line": "corn", "target": "price_usd", "h": 12, "value": 1.042, "ciLow": 0.992, "ciHigh": 1.092, "dmP": 0.41, "n": 85 } },
       { "line": "milling_wheat", "asset": "wheat", "h3": { "line": "milling_wheat", "target": "price_usd", "h": 3, "value": 0.96, "ciLow": 0.91, "ciHigh": 1.01, "dmP": 0.09, "n": 94 }, "h6": { "line": "milling_wheat", "target": "price_usd", "h": 6, "value": 1.01, "ciLow": 0.96, "ciHigh": 1.06, "dmP": 0.44, "n": 91 }, "h12": { "line": "milling_wheat", "target": "price_usd", "h": 12, "value": 1.06, "ciLow": 1.01, "ciHigh": 1.11, "dmP": 0.62, "n": 85 } },
-      { "line": "feed_wheat", "asset": "wheat", "h3": { "line": "feed_wheat", "target": "price_usd", "h": 3, "value": 0.965, "ciLow": 0.915, "ciHigh": 1.015, "dmP": 0.11, "n": 94 }, "h6": { "line": "feed_wheat", "target": "price_usd", "h": 6, "value": 1.01, "ciLow": 0.96, "ciHigh": 1.06, "dmP": 0.46, "n": 91 }, "h12": { "line": "feed_wheat", "target": "price_usd", "h": 12, "value": 1.06, "ciLow": 1.01, "ciHigh": 1.11, "dmP": 0.62, "n": 85 } },
+      { "line": "feed_wheat", "asset": "wheat", "h3": { "line": "milling_wheat", "target": "price_usd", "h": 3, "value": 0.96, "ciLow": 0.91, "ciHigh": 1.01, "dmP": 0.09, "n": 94 }, "h6": { "line": "milling_wheat", "target": "price_usd", "h": 6, "value": 1.01, "ciLow": 0.96, "ciHigh": 1.06, "dmP": 0.44, "n": 91 }, "h12": { "line": "milling_wheat", "target": "price_usd", "h": 12, "value": 1.06, "ciLow": 1.01, "ciHigh": 1.11, "dmP": 0.62, "n": 85 } },
       { "line": "soymeal", "asset": "soymeal", "h3": { "line": "soymeal", "target": "price_usd", "h": 3, "value": 0.95, "ciLow": 0.9, "ciHigh": 1, "dmP": 0.06, "n": 94 }, "h6": { "line": "soymeal", "target": "price_usd", "h": 6, "value": 0.99, "ciLow": 0.94, "ciHigh": 1.04, "dmP": 0.21, "n": 91 }, "h12": { "line": "soymeal", "target": "price_usd", "h": 12, "value": 1.03, "ciLow": 0.98, "ciHigh": 1.08, "dmP": 0.5, "n": 85 } },
-      { "line": "malt", "asset": "barley", "h3": { "line": "malt", "target": "price_usd", "h": 3, "value": null, "ciLow": null, "ciHigh": null, "dmP": null, "n": 7 }, "h6": { "line": "malt", "target": "price_usd", "h": 6, "value": null, "ciLow": null, "ciHigh": null, "dmP": null, "n": 4 }, "h12": null }
+      { "line": "sugar", "asset": "sugar", "h3": null, "h6": null, "h12": null },
+      { "line": "molasses", "asset": "sugar", "h3": null, "h6": null, "h12": null },
+      { "line": "malt", "asset": "barley", "h3": { "line": "malt", "target": "price_usd", "h": 3, "value": null, "ciLow": null, "ciHigh": null, "dmP": null, "n": 7 }, "h6": { "line": "malt", "target": "price_usd", "h": 6, "value": null, "ciLow": null, "ciHigh": null, "dmP": null, "n": 4 }, "h12": { "line": "malt", "target": "price_usd", "h": 12, "value": null, "ciLow": null, "ciHigh": null, "dmP": null, "n": 0 } }
     ],
     "derivations": [
+      {
+        "id": "sum:group:2026-11:2027-10",
+        "label": "All procurement lines · 12-month requirement (Nov-2026 – Oct-2027)",
+        "value": 3160000,
+        "unit": "t",
+        "low": 2749225,
+        "high": 3516208,
+        "formula": "Σ P50 of Yellow corn + Milling wheat + Feed wheat + Soybean meal + Sugar (domestic, SRA-regulated) + Molasses (Ginebra) + Barley malt over Nov-2026…Oct-2027, one input per line (its 12-month P50, the Overview's) = 3,160,000 t; P10 and P90 summed the same way; no requirement rows for Ethanol (bought-in, Ginebra)",
+        "inputs": [
+          { "anchorId": "req_corn_12m", "label": "Yellow corn · 12-month P50", "value": 1080000, "unit": "t", "source": { "name": "proc_requirements, resolved actual > plan > modeled per business unit and month (requirements.ts resolveRequirements)", "url": null, "date": "2026-11-06" }, "tier": "C" },
+          { "anchorId": "req_milling_wheat_12m", "label": "Milling wheat · 12-month P50", "value": 620000, "unit": "t", "source": { "name": "proc_requirements, resolved actual > plan > modeled per business unit and month (requirements.ts resolveRequirements)", "url": null, "date": "2026-11-06" }, "tier": "C" },
+          { "anchorId": "req_feed_wheat_12m", "label": "Feed wheat · 12-month P50", "value": 400000, "unit": "t", "source": { "name": "proc_requirements, resolved actual > plan > modeled per business unit and month (requirements.ts resolveRequirements)", "url": null, "date": "2026-11-06" }, "tier": "C" },
+          { "anchorId": "req_soymeal_12m", "label": "Soybean meal · 12-month P50", "value": 590000, "unit": "t", "source": { "name": "proc_requirements, resolved actual > plan > modeled per business unit and month (requirements.ts resolveRequirements)", "url": null, "date": "2026-11-06" }, "tier": "C" },
+          { "anchorId": "req_sugar_12m", "label": "Sugar (domestic, SRA-regulated) · 12-month P50", "value": 60000, "unit": "t", "source": { "name": "proc_requirements, resolved actual > plan > modeled per business unit and month (requirements.ts resolveRequirements)", "url": null, "date": "2026-11-06" }, "tier": "C" },
+          { "anchorId": "req_molasses_12m", "label": "Molasses (Ginebra) · 12-month P50", "value": 310000, "unit": "t", "source": { "name": "proc_requirements, resolved actual > plan > modeled per business unit and month (requirements.ts resolveRequirements)", "url": null, "date": "2026-11-06" }, "tier": "C" },
+          { "anchorId": "req_malt_12m", "label": "Barley malt · 12-month P50", "value": 100000, "unit": "t", "source": { "name": "proc_requirements, resolved actual > plan > modeled per business unit and month (requirements.ts resolveRequirements)", "url": null, "date": "2026-11-06" }, "tier": "C" }
+        ],
+        "sources": [{ "name": "proc_requirements, resolved actual > plan > modeled per business unit and month (requirements.ts resolveRequirements)", "url": null, "date": "2026-11-06" }, { "name": "SMC SEC Form 17-Q, 1H-2026 (Animal Nutrition and Health segment)", "url": "https://www.sanmiguel.com.ph/", "date": "2026-08-14" }, { "name": "SMC SEC Form 17-A FY2025 (feed-mill capacity)", "url": "https://www.sanmiguel.com.ph/", "date": "2026-04-15" }, { "name": "USDA GAIN RP2025-0017, Grain and Feed Annual (Philippines), Table 10", "url": "https://apps.fas.usda.gov/newgainapi/api/Report/DownloadReportByFileName?fileName=Grain%20and%20Feed%20Annual_Manila_Philippines_RP2025-0017.pdf", "date": "2025-04-14" }],
+        "confidence": "C",
+        "askSmc": true,
+        "askSmcQuestion": "Commercial and captive feed tonnage by mill, and the corn inclusion by species",
+        "override": null,
+        "scalePrior": null,
+        "horizonBand": null
+      },
       {
         "id": "req_corn_12m",
         "label": "Yellow corn, 12-month requirement (all feed entities)",
@@ -603,26 +689,50 @@
         "override": null,
         "scalePrior": { "low": 760000, "high": 1490000, "unit": "t", "note": "Feed 2.1–3.3 Mt × corn share 36–45 %" },
         "horizonBand": { "h1Pct": 0.05, "h12Pct": 0.2, "h24Pct": 0.3 }
+      },
+      {
+        "id": "fx_budget_rate",
+        "label": "Budget USD/PHP (12-month forward-strip average)",
+        "value": 63.65,
+        "unit": "₱/$",
+        "low": 63.171,
+        "high": 64.111,
+        "formula": "Mean of the 12 monthly USD/PHP forward points (1M 63.171 … 12M 64.111), rounded to 0.001",
+        "inputs": [
+          { "anchorId": "usdphp_spot_bsp", "label": "BSP weighted-average spot", "value": 63.143, "unit": "₱/$", "source": { "name": "BSP reference exchange rate bulletin (weighted average)", "url": "https://www.bsp.gov.ph/SitePages/Statistics/ExchangeRate.aspx", "date": "2026-11-06" }, "tier": "A" },
+          { "anchorId": "fx_fwd_m01", "label": "1M forward", "value": 63.171, "unit": "₱/$", "source": { "name": "Bank forward quotes (modeled)", "url": null, "date": "2026-11-06" }, "tier": "C" },
+          { "anchorId": "fx_fwd_m02", "label": "2M forward", "value": 63.267, "unit": "₱/$", "source": { "name": "Bank forward quotes (modeled)", "url": null, "date": "2026-11-06" }, "tier": "C" },
+          { "anchorId": "fx_fwd_m03", "label": "3M forward", "value": 63.353, "unit": "₱/$", "source": { "name": "Bank forward quotes (modeled)", "url": null, "date": "2026-11-06" }, "tier": "C" },
+          { "anchorId": "fx_fwd_m04", "label": "4M forward", "value": 63.438, "unit": "₱/$", "source": { "name": "Bank forward quotes (modeled)", "url": null, "date": "2026-11-06" }, "tier": "C" },
+          { "anchorId": "fx_fwd_m05", "label": "5M forward", "value": 63.524, "unit": "₱/$", "source": { "name": "Bank forward quotes (modeled)", "url": null, "date": "2026-11-06" }, "tier": "C" },
+          { "anchorId": "fx_fwd_m06", "label": "6M forward", "value": 63.609, "unit": "₱/$", "source": { "name": "Bank forward quotes (modeled)", "url": null, "date": "2026-11-06" }, "tier": "C" },
+          { "anchorId": "fx_fwd_m07", "label": "7M forward", "value": 63.695, "unit": "₱/$", "source": { "name": "Bank forward quotes (modeled)", "url": null, "date": "2026-11-06" }, "tier": "C" },
+          { "anchorId": "fx_fwd_m08", "label": "8M forward", "value": 63.78, "unit": "₱/$", "source": { "name": "Bank forward quotes (modeled)", "url": null, "date": "2026-11-06" }, "tier": "C" },
+          { "anchorId": "fx_fwd_m09", "label": "9M forward", "value": 63.865, "unit": "₱/$", "source": { "name": "Bank forward quotes (modeled)", "url": null, "date": "2026-11-06" }, "tier": "C" },
+          { "anchorId": "fx_fwd_m10", "label": "10M forward", "value": 63.951, "unit": "₱/$", "source": { "name": "Bank forward quotes (modeled)", "url": null, "date": "2026-11-06" }, "tier": "C" },
+          { "anchorId": "fx_fwd_m11", "label": "11M forward", "value": 64.036, "unit": "₱/$", "source": { "name": "Bank forward quotes (modeled)", "url": null, "date": "2026-11-06" }, "tier": "C" },
+          { "anchorId": "fx_fwd_m12", "label": "12M forward", "value": 64.111, "unit": "₱/$", "source": { "name": "Bank forward quotes (modeled)", "url": null, "date": "2026-11-06" }, "tier": "C" }
+        ],
+        "sources": [{ "name": "BSP reference exchange rate bulletin (weighted average)", "url": "https://www.bsp.gov.ph/SitePages/Statistics/ExchangeRate.aspx", "date": "2026-11-06" }],
+        "confidence": "B",
+        "askSmc": false,
+        "askSmcQuestion": null,
+        "override": null,
+        "scalePrior": null,
+        "horizonBand": null
       }
     ],
-    "sources": [
-      { "name": "SMC SEC Form 17-Q, 1H-2026 (Animal Nutrition and Health segment)", "url": "https://www.sanmiguel.com.ph/", "date": "2026-08-14" },
-      { "name": "SMC SEC Form 17-A FY2025 (feed-mill capacity)", "url": "https://www.sanmiguel.com.ph/", "date": "2026-04-15" },
-      { "name": "USDA GAIN RP2025-0017, Grain and Feed Annual (Philippines), Table 10", "url": "https://apps.fas.usda.gov/newgainapi/api/Report/DownloadReportByFileName?fileName=Grain%20and%20Feed%20Annual_Manila_Philippines_RP2025-0017.pdf", "date": "2025-04-14" },
-      { "name": "BOI income-tax-holiday registration, San Miguel Mills (flour base)", "url": "https://boi.gov.ph/", "date": null, "note": "Basis year unstated" },
-      { "name": "BSP reference exchange rate bulletin (weighted average)", "url": "https://www.bsp.gov.ph/SitePages/Statistics/ExchangeRate.aspx", "date": "2026-11-06" },
-      { "name": "USDA AMS Grain Transportation Report: US Gulf → Japan grain freight", "url": "https://agtransport.usda.gov/d/kuwq-7w23", "date": "2026-10-31" },
-      { "name": "SMC preliminary prospectus, 2026-07-06, p. 94 (hedging policy: up to 20 % of wheat and soybean meal requirements)", "url": null, "date": "2026-07-06" },
-      { "name": "USDA WASDE-676", "url": "https://www.usda.gov/oce/commodity/wasde", "date": "2026-10-09" }
-    ],
+    "sources": [{ "name": "proc_requirements, resolved actual > plan > modeled per business unit and month (requirements.ts resolveRequirements)", "url": null, "date": "2026-11-06" }, { "name": "SMC SEC Form 17-Q, 1H-2026 (Animal Nutrition and Health segment)", "url": "https://www.sanmiguel.com.ph/", "date": "2026-08-14" }, { "name": "SMC SEC Form 17-A FY2025 (feed-mill capacity)", "url": "https://www.sanmiguel.com.ph/", "date": "2026-04-15" }, { "name": "USDA GAIN RP2025-0017, Grain and Feed Annual (Philippines), Table 10", "url": "https://apps.fas.usda.gov/newgainapi/api/Report/DownloadReportByFileName?fileName=Grain%20and%20Feed%20Annual_Manila_Philippines_RP2025-0017.pdf", "date": "2025-04-14" }, { "name": "BSP reference exchange rate bulletin (weighted average)", "url": "https://www.bsp.gov.ph/SitePages/Statistics/ExchangeRate.aspx", "date": "2026-11-06" }, { "name": "USDA WASDE-676", "url": "https://www.usda.gov/oce/commodity/wasde", "date": "2026-10-09" }],
     "methodology": [
-      "Requirements: coefficient model (feed tonnage × inclusion by species) with a scale prior and a horizon-shaped P10/P90 band; client figures replace modeled ones where supplied.",
-      "Coverage: inventory → fixed physical → basis-fixed → derivatives (delta-adjusted) → open; the price-protected share is tested against the policy band with the P10 cap as a hard ceiling.",
-      "Landed cost: FOB (futures + basis) + proxy-route freight + insurance → CIF × BSP rate → duty, port and inland legs; VAT base per NIRC s.107, COGS view when creditable.",
-      "Forecasts: expanding-window backtest since 2018-06 against the futures-implied strip; a method tilts a recommendation only where rRMSE < 1 and the Diebold–Mariano (HLN) p < 0.10 on ≥ 24 origins (corn passes at h1–h4).",
-      "Risk: 2,000 correlated lognormal paths (seed 20261108), the futures curve as the expected path; CFaR95 is the 95th-percentile cost less the expected cost of the open tonnes at landed cost; pOverBudget counts the paths above open tonnes × budget; earnings-at-risk is the 95 % quarterly MTM loss of the derivative book from the same paths."
+      "Window: the 12 delivery months Nov-2026 – Oct-2027 from the as-of month; a month's price-protected tonnes are the stock on hand, fixed-price physical (a basis contract once its futures are fixed) and delta-adjusted derivatives, read against its P50 requirement on the coverage ladder of policy v1.",
+      "Requirements and the Modeled rule: each month resolves actual > plan > modeled per business unit; a figure built from a model or an assumption (requirements, landed costs, budgets off the forward strip, cost at risk, the PPV split) carries Modeled until a client or actual figure replaces it, and a figure the stores cannot support is left blank with its reason, never filled.",
+      "Cost at risk: the group mark of 2026-11-06 simulates 2,000 correlated lognormal paths (seed 20261108) over 11 months centred on each month's landed cost (corn's off the futures strip, a modeled one for the other lines), the budget only the comparison base; CFaR95 is the 95th-percentile cost less the expected cost, earnings-at-risk the 95 % quarterly MTM swing of the derivative book that is not hedge-accounted, from the same paths, and P(over budget) needs a budget for every requirement month of the horizon.",
+      "Forecasts: a model may move a decision only where its rRMSE against the futures strip is below 1, the Diebold–Mariano/HLN p is below 0.10 and at least 24 origins are scored (expanding-window backtest); elsewhere the futures strip stands.",
+      "Timing: the decision backtest of the policy ladder with the signal tilt against buying ratably (Jun-2018 – Oct-2026) saves Yellow corn 460 PHP/t (95 % CI 110 to 810, permutation p 0.08); the saving is significant for Yellow corn.",
+      "Governance: physical purchases route Head of Procurement (≤ ₱320,000,000) → CFO (≤ ₱1,600,000,000) → Risk Committee (unlimited), derivatives Treasury (≤ ₱320,000,000) → CFO (≤ ₱1,600,000,000) → Risk Committee (unlimited), and a policy breach goes to the Risk Committee whatever its size; no strategy card in the window needs the CFO or the Risk Committee, so the decision shown is the Overview's next action, and the report is read-only (personas are asserted, never authenticated).",
+      "Landed vs budget and PPV: the landed cost (COGS view) of the next delivery month at each line's budget origin against that month's budget, weighted by the line's 12-month P50; the PPV counts the contracts delivered in the fiscal year against their month's budget, split price → basis → freight → FX → volume."
     ],
-    "provenance": { "source": "server/procurement/views.ts report composer (DEMO)", "asOf": "2026-11-06", "modeled": true, "note": "All volumes modeled unless marked Client figure" }
+    "provenance": { "source": "server/procurement/report.ts committee report (DEMO)", "asOf": "2026-11-06", "modeled": true, "note": "Demo book: a fictional book, never a statement about the client positions · Landed vs budget: the P50-weighted mean of (landed − budget) ÷ budget for delivery 2026-12 over Yellow corn, Milling wheat, Feed wheat, Soybean meal, Sugar (domestic, SRA-regulated), Molasses (Ginebra), Barley malt, each weighted by its 12-month P50 · Decisions: 0 cards needing the CFO or the Risk Committee (the earliest delivery month per line in the window, ranked by notional), plus 1 of the Overview's next actions; no other card qualifies · Scorecard: Sugar (domestic, SRA-regulated): no forecast backtest in this fixture · Scorecard: Molasses (Ginebra) reads the Sugar price run: no forecast backtest in this fixture" }
   },
   "/views/requirements?asset=corn": {
     "persona": "desk",

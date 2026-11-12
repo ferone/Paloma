@@ -1,6 +1,8 @@
 // HTTP tests of the procurement router through mountRoutes — the real mounting order (module gate,
 // admin pre-registrations, domain router) on a throwaway express app — one fresh in-memory DB per
 // test, the persona asserted by the X-Persona header and the admin PIN flow of settings.test.ts.
+// The committee report's figures are report.test.ts's; here its route, its validation, the module
+// gate and the group window sum it opens.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import express from 'express'
 import type { AddressInfo } from 'node:net'
@@ -10,7 +12,7 @@ import { __resetAdminForTests } from '../lib/admin.js'
 import { setEnabledModules } from '../lib/modules.js'
 import { mountRoutes } from '../routes/index.js'
 import { DEFAULT_HORIZON_BAND, DEFAULT_POLICY, PERSONAS, PROC_COMMODITY_IDS, monthRange, type Alert, type Approval, type Contract, type Decision, type Derivation, type FreightRoute, type ProcMeta, type RequirementLine, type TariffRate } from '../../shared/procurement.js'
-import type { ApprovalRow, OutlookView, PolicyView, StrategyView } from '../../shared/procurement-views.js'
+import type { ApprovalRow, CommitteeReportView, OutlookView, PolicyView, StrategyView } from '../../shared/procurement-views.js'
 import { tariffFor } from '../../shared/procurement/landedCost.js'
 import type { JobContext } from '../jobs/registry.js'
 import { bookTag } from './alerts.js'
@@ -1099,5 +1101,54 @@ describe('strategy (Stage 9): the /strategy mount, GET /views/strategy and POST 
     expect(sent.body.message).toMatch(/^the book changed since strategy run #\d+ \(its recommendations are DEMO, the book is now live\): /)
     expect(bookCounts()).toEqual(before)
     expect(getRecommendation(rec.id)).toMatchObject({ approvalId: null, decisionId: null })
+  })
+})
+
+describe('committee report (Stage 11): GET /views/report and the group window sum', () => {
+  /** Plan rows of a B-MEG line over the report window (the client's figures: no model behind them). */
+  const plan = (commodity: 'corn' | 'soymeal', p50: number): RequirementLine[] =>
+    monthRange('2026-11', 12).map((month) => ({ id: `R-${commodity}-${month}`, entityId: 'bmeg', commodity, month, scenario: 'base', source: 'plan', p10: p50 * 0.9, p50, p90: p50 * 1.1, derivation: null, modelId: null, asOf: '2026-11-01', tag: 'live' }))
+
+  it('answers the asserted persona read-only with the as-of validated; a bad as-of or persona is a 400; the module gate answers 403', async () => {
+    const r = await call<CommitteeReportView>('GET', `${P}/views/report?asOf=2026-11-10`, undefined, { persona: 'cfo' })
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ persona: 'cfo', authenticated: false, preparedBy: 'cfo', asOf: '2026-11-10', period: 'November 2026', decisions: [], ladders: [], scorecard: [], ppvBridge: { legs: [], totalPhp: 0 } })
+    expect(r.body.sixNumbers.requirement12mT).toEqual({ value: 0, state: 'modeled', derivationId: null })
+    // Typed number in the frozen contract, null on the wire without a group mark: never an invented 0.
+    expect(r.body.exposure.cfar95Php).toBeNull()
+    expect(r.body.methodology).toHaveLength(7)
+    expect(r.body.provenance.note).toMatch(/Decisions: no strategy run yet/)
+    const byDefault = await call<CommitteeReportView>('GET', `${P}/views/report`)
+    expect(byDefault.body).toMatchObject({ persona: 'desk', preparedBy: 'desk', authenticated: false })
+    expect(byDefault.body.asOf).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect((await call<ErrorBody>('GET', `${P}/views/report?asOf=2026-13-40`)).status).toBe(400)
+    const bad = await call<ErrorBody>('GET', `${P}/views/report`, undefined, { persona: 'intern' })
+    expect(bad.status).toBe(400)
+    expect(bad.body.error).toBe('invalid_persona')
+    setEnabledModules(['fund'])
+    const off = await call<ErrorBody>('GET', `${P}/views/report`)
+    expect(off.status).toBe(403)
+    expect(off.body).toMatchObject({ status: 'module_disabled', module: 'procurement' })
+  })
+
+  it('GET /derivations/sum:group:… is the group window sum the report’s requirement opens; 404 for a window without rows or a reversed one', async () => {
+    ensureProcurement()
+    upsertRequirements([...plan('corn', 50_000), ...plan('soymeal', 20_000)])
+    const report = (await call<CommitteeReportView>('GET', `${P}/views/report?asOf=2026-11-10`)).body
+    expect(report.sixNumbers.requirement12mT).toEqual({ value: 12 * 70_000, state: 'client', derivationId: 'sum:group:2026-11:2027-10' })
+    const d = await call<Derivation>('GET', `${P}/derivations/sum:group:2026-11:2027-10?asOf=2026-11-10`)
+    expect(d.status).toBe(200)
+    expect(d.body).toMatchObject({ id: 'sum:group:2026-11:2027-10', label: 'All procurement lines · 12-month requirement (Nov-2026 – Oct-2027)', value: 840_000, low: 756_000, unit: 't', override: null, scalePrior: null })
+    expect(d.body.high).toBeCloseTo(924_000, 6)
+    expect(d.body.inputs).toHaveLength(24)
+    expect(d.body.formula).toBe(
+      'Σ P50 of Yellow corn + Soybean meal over Nov-2026…Oct-2027 across the business units (24 plan month rows) = 840,000 t; P10 and P90 summed the same way; no requirement rows for Milling wheat, Feed wheat, Sugar (domestic, SRA-regulated), Molasses (Ginebra), Ethanol (bought-in, Ginebra), Barley malt',
+    )
+    expect(report.derivations[0]).toEqual(d.body)
+    expect((await call('GET', `${P}/derivations/sum:group:2030-01:2030-12`)).status).toBe(404)
+    expect((await call('GET', `${P}/derivations/sum:group:2027-10:2026-11`)).status).toBe(404)
+    // An impossible month is no window: 404, never a sum labelled 'undefined-2026' over the rows it matches.
+    expect((await call('GET', `${P}/derivations/sum:group:2026-13:2027-10`)).status).toBe(404)
+    expect((await call('GET', `${P}/derivations/sum:group:2026-11:2027-00`)).status).toBe(404)
   })
 })

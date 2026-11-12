@@ -480,6 +480,9 @@ describe('seeded demo database', () => {
     expect(derivationView('sum:line:nope:2026-11:2027-10', AS_OF)).toBeNull()
     expect(derivationView('sum:asset:corn:2027-10:2026-11', AS_OF)).toBeNull()
     expect(derivationView('sum:line:ethanol:2026-11:2027-10', AS_OF)).toBeNull() // no requirement rows
+    // An impossible month is no id (it once served a sum labelled 'undefined-2026').
+    expect(derivationView('sum:line:corn:2026-13:2027-10', AS_OF)).toBeNull()
+    expect(derivationView('sum:asset:wheat:2026-11:2027-00', AS_OF)).toBeNull()
   })
 
   it('bookView: contracts and hedges as rows valued off the snapshot, suppliers with their counts and shares, every ladder with 25 cells and the corn ladder capped and breached', () => {

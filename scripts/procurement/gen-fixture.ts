@@ -23,16 +23,27 @@
 //     lognormal paths, the futures curve as the expected path) yields the strategy CFaR block, the
 //     per-line and group cost-at-risk, the earnings-at-risk of the derivative book and every
 //     pOverBudget on one tonnage base: open tonnes × landed cost against open tonnes × budget;
-//   - the committee report's six numbers, its exposure block and the coverage alerts are read off
-//     the served ladders; one Diebold–Mariano p-value per (line, target, horizon) is copied to every
-//     surface (skill grid, leaderboard, scorecard, evidence chips, calendar gate reasons);
+//   - the coverage alerts are read off the served ladders; one Diebold–Mariano p-value per (line,
+//     target, horizon) is copied to every surface (skill grid, leaderboard, scorecard, evidence
+//     chips, calendar gate reasons);
+//   - the committee report follows server/procurement/report.ts's definitions (Stage 11): one window,
+//     the first 12 cells of every served ladder (every served cell here), for the price protection,
+//     the exposure and the ladders (each summary's breach count over the cells served); the decision
+//     rule (each line's earliest card of the window needing the CFO or the risk committee by notional,
+//     three at most, filled from the Overview's next actions, read-only); the group window sum its
+//     requirement opens, served among its derivations (one input per line here: the Overview's
+//     12-month P50); the PPV bridge empty while the PPV YTD is null; a scorecard row per report line
+//     through its price run; a methodology of rules that never claims a forecast passes, whose
+//     governance sentence reads the policy's breach route and says what the decisions shown are, and
+//     whose cost-at-risk sentence describes THIS fixture's Monte Carlo (centred on the landed cost, the
+//     budget only its comparison base), not the mark job's reference curve;
 //   - a recommendation reads the forecast cell at its ORIGIN-based horizon (Stage 9 decision 1) and its
 //     validation follows decision 2: the gate where a tilt is allowed, else the strategy backtest's status.
 // Deterministic by construction (no clock, no Math.random): running it twice yields a
 // byte-identical file. The JSON is sorted by API path and written with 2-space indentation for the
 // containers and one record per line (a cell, a contract, an approval: objects up to 1,000
 // characters and arrays of primitives stay inline), numbers at 12 significant digits, so the file
-// keeps under the 150 KB fixture budget; it refuses to write a file over that budget.
+// keeps under the 175 KB fixture budget; it refuses to write a file over that budget.
 import { createHash } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -106,7 +117,7 @@ import {
   type DemoSupplier,
 } from '../../shared/procurement/demo-book.js'
 import { choleskyShrunk, correlatedNormals, mulberry32, quantile } from '../../shared/procurement/rng.js'
-import { HORIZON_BUCKET_IDS, validationStatus, type FvaStep, type HorizonBucket, type LeaderboardRow, type ValidationStatus } from '../../shared/procurement/forecast.js'
+import { HORIZON_BUCKET_IDS, priceRunLine, validationStatus, type FvaStep, type HorizonBucket, type LeaderboardRow, type ValidationStatus } from '../../shared/procurement/forecast.js'
 import { SIGNAL_WEIGHTS, type EvidenceChip, type SignalKey, type StrategyBacktestResult } from '../../shared/procurement/strategy.js'
 import type {
   ApprovalRow,
@@ -144,7 +155,8 @@ import type {
 } from '../../shared/procurement-views.js'
 
 const OUT = fileURLToPath(new URL('../../src/features/procurement/__fixtures__/smc-demo.json', import.meta.url))
-const SIZE_BUDGET_BYTES = 150 * 1024
+/** 175 KB since Stage 11 (150 KB before): the committee report serves every ladder's window cells, as the server does (about 14 KB). */
+const SIZE_BUDGET_BYTES = 175 * 1024
 
 // ── Constants ────────────────────────────────────────────────────────────────
 const ASOF = DEMO_AS_OF
@@ -659,15 +671,12 @@ const CFAR_GROUP = cfarSide(MC.group, mcBudget(null))
 const CFAR_CORN_AFTER = cfarSide(MC.cornAfter, mcBudget('corn'))
 const EAR95_PHP = quantile([...MC.derivativeLossPhp].sort((a, b) => a - b), 0.95)
 const DERIV_NOTIONAL_USD = sum(DERIV_BOOK.map((d) => d.notionalUsd))
-const OPEN_PHP = sum(MC_CELLS.map((c) => c.openT * c.landedPhpT))
-const OPEN_T = sum(MC_CELLS.map((c) => c.openT))
 const cfarOfAsset = (asset: AssetId) => sum(commoditiesForAsset(asset).map((l) => CFAR_LINE[l]?.cfar95Php ?? 0))
 
 // ── Derivations ──────────────────────────────────────────────────────────────
 const GAIN = src('USDA GAIN RP2025-0017, Grain and Feed Annual (Philippines), Table 10', 'https://apps.fas.usda.gov/newgainapi/api/Report/DownloadReportByFileName?fileName=Grain%20and%20Feed%20Annual_Manila_Philippines_RP2025-0017.pdf', '2025-04-14')
 const SMC_17Q = src('SMC SEC Form 17-Q, 1H-2026 (Animal Nutrition and Health segment)', 'https://www.sanmiguel.com.ph/', '2026-08-14')
 const SMC_17A = src('SMC SEC Form 17-A FY2025 (feed-mill capacity)', 'https://www.sanmiguel.com.ph/', '2026-04-15')
-const BOI = src('BOI income-tax-holiday registration, San Miguel Mills (flour base)', 'https://boi.gov.ph/', null, 'Basis year unstated')
 const REQ_CORN: Derivation = {
   id: 'req_corn_12m',
   label: 'Yellow corn, 12-month requirement (all feed entities)',
@@ -795,8 +804,8 @@ const SKILL: Partial<Record<ProcCommodityId, Record<number, SkillInput>>> = {
     11: { rrmse: 1.03, dmP: 0.37, n: 86 },
     12: { rrmse: 1.042, dmP: 0.41, n: 85 },
   },
+  // Feed wheat reads the milling wheat run (shared/procurement/forecast.ts priceRunLine): one ZW series, one skill row.
   milling_wheat: { 3: { rrmse: 0.96, dmP: 0.09, n: 94 }, 6: { rrmse: 1.01, dmP: 0.44, n: 91 }, 12: { rrmse: 1.06, dmP: 0.62, n: 85 } },
-  feed_wheat: { 3: { rrmse: 0.965, dmP: 0.11, n: 94 }, 6: { rrmse: 1.01, dmP: 0.46, n: 91 }, 12: { rrmse: 1.06, dmP: 0.62, n: 85 } },
   soymeal: { 3: { rrmse: 0.95, dmP: 0.06, n: 94 }, 6: { rrmse: 0.99, dmP: 0.21, n: 91 }, 12: { rrmse: 1.03, dmP: 0.5, n: 85 } },
   malt: { 3: { rrmse: null, dmP: null, n: 7 }, 6: { rrmse: null, dmP: null, n: 4 } },
 }
@@ -1519,58 +1528,180 @@ const BOOK_VIEW: BookView = {
 
 // ── Committee report ─────────────────────────────────────────────────────────
 const PPV_LEG_META: Record<PpvComponent, { label: string; modeled: boolean; note: string | null }> = {
-  price: { label: 'Futures price vs budget', modeled: false, note: null },
+  price: { label: 'Price vs budget', modeled: false, note: null },
   basis: { label: 'Basis vs budget', modeled: true, note: 'Gulf basis modeled' },
   freight: { label: 'Freight vs budget', modeled: true, note: 'Proxy route freight' },
   fx: { label: 'FX vs budget rate', modeled: false, note: 'Peso weaker than the FY2026 budget rate' },
-  volume: { label: 'Volume vs plan', modeled: true, note: null },
+  volume: { label: 'Volume and other landed legs', modeled: true, note: 'Tonnes vs budget at the actual cost, plus the landed legs outside price, basis, freight and FX (duty, VAT, port charges)' },
   other: { label: 'Other', modeled: true, note: null },
 }
 const PPV_LEGS: BridgeLeg[] = PPV_COMPONENTS.map((key) => ({ key, ...PPV_LEG_META[key], phpT: ppvOfComponent(key) }))
-const ALL_CELLS = LADDERS.flatMap((l) => l.cells)
+/** The report's window: the first 12 cells of every ladder from the as-of month (server/procurement/report.ts REPORT_WINDOW_MONTHS). */
+const REPORT_WINDOW = 12
+const REPORT_DECISIONS = 3
+const COCKPIT_LINES: ProcCommodityId[] = (['corn', 'wheat', 'soymeal', 'sugar', 'barley'] as AssetId[]).flatMap((asset) => commoditiesForAsset(asset))
+/** One ladder per line with a requirement in the window, cockpit order (malt last), its first 12 cells (every served cell here) and the breach count over them. */
+const REPORT_LADDERS: LadderView[] = COCKPIT_LINES.flatMap((line) => {
+  const l = LADDERS.find((x) => x.commodity === line)
+  const cells = l?.cells.slice(0, REPORT_WINDOW) ?? []
+  return l && cells.some((c) => c.r50 > 0) ? [{ ...l, cells, summary: { ...l.summary, breaches: cells.filter((c) => c.breaches.length > 0).length } }] : []
+})
+/** The report's window as delivery months (server/procurement/report.ts: the 12 months from the as-of month). */
+const inReportWindow = (month: string): boolean => SUMMARY_WINDOW.includes(month)
+const WINDOW_CELLS = REPORT_LADDERS.flatMap((l) => l.cells)
+const USD_CELLS = WINDOW_CELLS.filter((c) => c.openUsdExposure != null)
+/** Landed vs budget: the P50-weighted mean of (landed − budget) ÷ budget over the report lines whose Overview line carries both for the next month. */
+const LANDED_LINES = OVERVIEW_ROWS.flatMap((r) => r.lines).filter((l) => REPORT_LADDERS.some((x) => x.commodity === l.line) && l.p50T != null && l.budgetPhpT != null && l.landed?.value != null)
+const LANDED_VS_BUDGET_PCT = LANDED_LINES.length ? sum(LANDED_LINES.map((l) => (l.p50T! * 100 * (l.landed!.value! - l.budgetPhpT!)) / l.budgetPhpT!)) / sum(LANDED_LINES.map((l) => l.p50T!)) : null
+/** A line's scorecard cell at h through its price run (priceRunLine: feed wheat → milling wheat, molasses → sugar): null without a run, an empty cell (n 0) where the run holds no score at h. */
+const reportSkill = (line: ProcCommodityId, h: number): SkillCell | null => {
+  const run = priceRunLine(line)
+  if (!SKILL[run]) return null
+  return SKILL[run]![h] ? skillCell(run, h) : { line: run, target: 'price_usd', h, value: null, ciLow: null, ciHigh: null, dmP: null, n: 0 }
+}
+/** Skill vs futures: the h3 cell of the line with the largest 12-month P50 among the lines with scored origins; its n is the cell's. */
+const SKILL_LINE = REPORT_LADDERS.map((l) => l.commodity)
+  .filter((line) => (reportSkill(line, 3)?.n ?? 0) > 0)
+  .reduce<ProcCommodityId | null>((best, line) => (best == null || ANNUAL[line]! > ANNUAL[best]! ? line : best), null)
+const SKILL_H3 = SKILL_LINE == null ? null : reportSkill(SKILL_LINE, 3)
+/** The decision order: notional PHP descending (unpriced last), then the delivery month, then the id. */
+const byNotional = (a: RecommendationView, b: RecommendationView): number => {
+  const unpriced = (a.notionalPhp == null ? 1 : 0) - (b.notionalPhp == null ? 1 : 0)
+  if (unpriced !== 0) return unpriced
+  return (a.notionalPhp != null && b.notionalPhp != null ? b.notionalPhp - a.notionalPhp : 0) || a.deliveryMonth.localeCompare(b.deliveryMonth) || a.id - b.id
+}
+const COMMITTEE_TIERS: readonly Persona[] = ['cfo', 'risk_committee']
+/** 'the CFO or the Risk Committee' */
+const COMMITTEE_WORDS = COMMITTEE_TIERS.map((p) => `the ${PERSONA_LABEL[p]}`).join(' or ')
+const isCommitteeCard = (r: RecommendationView): boolean => (r.action === 'buy_now' || r.action === 'layer') && r.sizeT > 0 && COMMITTEE_TIERS.includes(r.requiredTier)
+/**
+ * The decision rule: each line's earliest committee card of the window by notional, three at most, filled from the Overview's next actions
+ * of the window (never a card twice), read-only; with how many are committee cards and how many fill.
+ */
+function reportDecisions(cards: readonly RecommendationView[], fill: readonly RecommendationView[]): { cards: RecommendationView[]; committee: number; filled: number } {
+  const earliest = new Map<ProcCommodityId, RecommendationView>()
+  for (const c of cards.filter((x) => isCommitteeCard(x) && inReportWindow(x.deliveryMonth))) {
+    const e = earliest.get(c.line)
+    if (e == null || c.deliveryMonth < e.deliveryMonth || (c.deliveryMonth === e.deliveryMonth && c.id < e.id)) earliest.set(c.line, c)
+  }
+  const chosen = [...earliest.values()].sort(byNotional).slice(0, REPORT_DECISIONS)
+  const taken = new Set(chosen.map((c) => c.id))
+  const extra: RecommendationView[] = []
+  for (const c of fill.filter((x) => inReportWindow(x.deliveryMonth))) {
+    if (taken.has(c.id)) continue
+    taken.add(c.id)
+    extra.push(c)
+  }
+  const added = extra.sort(byNotional).slice(0, REPORT_DECISIONS - chosen.length)
+  return { cards: [...chosen, ...added].map((c) => ({ ...c, allowedActions: [], blockedReason: null })), committee: chosen.length, filled: added.length }
+}
+/** What the decisions shown are, for the Governance sentence (server/procurement/report.ts decisionsShown). */
+function decisionsShown(committee: number, filled: number): string {
+  if (committee === 0 && filled === 0) return `no decision is shown (no strategy card in the window needs ${COMMITTEE_WORDS} and the Overview's next actions add none)`
+  if (filled === 0) return committee === 1 ? `the decision shown is the card that needs ${COMMITTEE_WORDS}` : `the decisions shown are the cards that need ${COMMITTEE_WORDS}`
+  const next = filled === 1 ? "the Overview's next action" : "the Overview's next actions"
+  if (committee === 0) return `no strategy card in the window needs ${COMMITTEE_WORDS}, so ${filled === 1 ? `the decision shown is ${next}` : `the ${filled} decisions shown are ${next}`}`
+  return `${committee} of the decisions shown need${committee === 1 ? 's' : ''} ${COMMITTEE_WORDS}, the other ${filled} ${filled === 1 ? 'is' : 'are'} ${next}`
+}
+/** The cards of each line's latest run (only corn has one in this fixture) and the Overview's next actions that name a card. */
+const RUN_CARDS = STRATEGY_CORN.recommendations
+const NEXT_ACTION_CARDS = Object.values(NEXT_ACTION).flatMap((n) => RUN_CARDS.filter((r) => r.id === n?.recommendationId))
+const REPORT_PICK = reportDecisions(RUN_CARDS, NEXT_ACTION_CARDS)
+const REPORT_DECISION_CARDS = REPORT_PICK.cards
+/**
+ * The group window sum the report's requirement opens (server/procurement/views.ts sumDerivation, scope group): every line with a
+ * requirement model, here one input per line (its 12-month P50, the Overview's figure, so the inputs sum to the value), the line
+ * without rows named. The Overview's own derivation ids stay this fixture's req_<line>_12m.
+ */
+const GROUP_LINES = COCKPIT_LINES.filter((line) => ANNUAL[line] != null)
+const GROUP_ABSENT = COCKPIT_LINES.filter((line) => ANNUAL[line] == null)
+const REQ_RESOLVED = src('proc_requirements, resolved actual > plan > modeled per business unit and month (requirements.ts resolveRequirements)', null, ASOF)
+const REQ_GROUP: Derivation = {
+  id: `sum:group:${SUMMARY_WINDOW[0]}:${SUMMARY_WINDOW[SUMMARY_WINDOW.length - 1]}`,
+  label: `All procurement lines · 12-month requirement (${shortMonth(SUMMARY_WINDOW[0])} – ${shortMonth(SUMMARY_WINDOW[SUMMARY_WINDOW.length - 1])})`,
+  value: OVERVIEW.totals.requirementT,
+  unit: 't',
+  low: sum(OVERVIEW_ROWS.map((r) => r.requirement12m.p10)),
+  high: sum(OVERVIEW_ROWS.map((r) => r.requirement12m.p90)),
+  formula: `Σ P50 of ${GROUP_LINES.map((l) => PROC_COMMODITIES[l].label).join(' + ')} over ${shortMonth(SUMMARY_WINDOW[0])}…${shortMonth(SUMMARY_WINDOW[SUMMARY_WINDOW.length - 1])}, one input per line (its 12-month P50, the Overview's) = ${OVERVIEW.totals.requirementT.toLocaleString('en-US')} t; P10 and P90 summed the same way${GROUP_ABSENT.length ? `; no requirement rows for ${GROUP_ABSENT.map((l) => PROC_COMMODITIES[l].label).join(', ')}` : ''}`,
+  inputs: GROUP_LINES.map((line) => ({ anchorId: `req_${line}_12m`, label: `${PROC_COMMODITIES[line].label} · 12-month P50`, value: ANNUAL[line]!, unit: 't', source: REQ_RESOLVED, tier: 'C' })),
+  sources: [REQ_RESOLVED, ...REQ_CORN.sources],
+  confidence: 'C',
+  askSmc: REQ_CORN.askSmc,
+  askSmcQuestion: REQ_CORN.askSmcQuestion,
+  override: null,
+  scalePrior: null,
+  horizonBand: null,
+}
+/** The derivations of the figures on the report this fixture serves: the group sum, the corn line's (the Overview's id) and the budget rate. */
+const REPORT_DERIVATIONS: Derivation[] = [REQ_GROUP, REQ_CORN, FX_BUDGET]
+const WASDE_676 = src('USDA WASDE-676', 'https://www.usda.gov/oce/commodity/wasde', '2026-10-09')
+const dedupeSources = (refs: SourceRef[]): SourceRef[] => refs.filter((s, i) => refs.findIndex((x) => x.name === s.name && x.url === s.url && x.date === s.date) === i)
+/** A whole number in a sentence with the typographic minus. */
+const signedInt = (x: number): string => `${x < 0 ? '−' : ''}${Math.abs(Math.round(x)).toLocaleString('en-US')}`
+const LADDER_MODEL = BACKTEST!.results.find((r) => r.strategy === 'ladder_model') ?? fail('the corn backtest has no ladder_model result')
+/** The horizon the served CFaR block states (the corn ladder's months): the one figure the sentence may quote. */
+const MC_HORIZON = CFAR?.horizonMonths ?? fail('the strategy view serves no CFaR block')
+const doaChain = (ladder: ApprovalLadder): string =>
+  POLICY.doa.chains[ladder]
+    .map((p) => {
+      const limit = doaLimitPhp(POLICY.doa, ladder, p)
+      return `${PERSONA_LABEL[p]} (${limit == null ? 'unlimited' : `≤ ₱${limit.toLocaleString('en-US')}`})`
+    })
+    .join(' → ')
+/** The report's seven methodology sentences (server/procurement/report.ts): rules and this fixture's parameters, never a claim that a forecast passes. */
+const REPORT_METHODOLOGY: string[] = [
+  `Window: the ${REPORT_WINDOW} delivery months ${shortMonth(SUMMARY_WINDOW[0])} – ${shortMonth(SUMMARY_WINDOW[SUMMARY_WINDOW.length - 1])} from the as-of month; a month's price-protected tonnes are the stock on hand, fixed-price physical (a basis contract once its futures are fixed) and delta-adjusted derivatives, read against its P50 requirement on the coverage ladder of policy v${POLICY_VERSION}.`,
+  'Requirements and the Modeled rule: each month resolves actual > plan > modeled per business unit; a figure built from a model or an assumption (requirements, landed costs, budgets off the forward strip, cost at risk, the PPV split) carries Modeled until a client or actual figure replaces it, and a figure the stores cannot support is left blank with its reason, never filled.',
+  // THIS fixture's Monte Carlo (simulate(): driftless log-levels on open tonnes × landedPhpT), not the mark job's reference curve
+  // (jobs.ts: the budget USD/t known at the mark, else the landed strip): every cell is centred on its landed cost, the budget only the comparison base.
+  `Cost at risk: the group mark of ${ASOF} simulates ${N_PATHS.toLocaleString('en-US')} correlated lognormal paths (seed ${SEED}) over ${MC_HORIZON} months centred on each month's landed cost (corn's off the futures strip, a modeled one for the other lines), the budget only the comparison base; CFaR95 is the 95th-percentile cost less the expected cost, earnings-at-risk the 95 % quarterly MTM swing of the derivative book that is not hedge-accounted, from the same paths, and P(over budget) needs a budget for every requirement month of the horizon.`,
+  `Forecasts: a model may move a decision only where its rRMSE against the futures strip is below 1, the Diebold–Mariano/HLN p is below 0.10 and at least ${MIN_SCORED_ORIGINS} origins are scored (expanding-window backtest); elsewhere the futures strip stands.`,
+  `Timing: the decision backtest of the policy ladder with the signal tilt against buying ratably (${shortMonth(BACKTEST!.period.from)} – ${shortMonth(BACKTEST!.period.to)}) saves Yellow corn ${signedInt(LADDER_MODEL.savingPhpPerT.mean)} PHP/t (95 % CI ${signedInt(LADDER_MODEL.savingPhpPerT.ciLo)} to ${signedInt(LADDER_MODEL.savingPhpPerT.ciHi)}, permutation p ${r2(LADDER_MODEL.permutation!.pValue)}); ${strategyBacktestStatus(BACKTEST) === 'passed' ? 'the saving is significant for Yellow corn' : "no line's saving clears zero with a permutation p below 0.1"}.`,
+  `Governance: physical purchases route ${doaChain('physical')}, derivatives ${doaChain('derivative')}, and a policy breach goes to the ${PERSONA_LABEL[POLICY.doa.breachRoutesTo]} whatever its size; ${decisionsShown(REPORT_PICK.committee, REPORT_PICK.filled)}, and the report is read-only (personas are asserted, never authenticated).`,
+  "Landed vs budget and PPV: the landed cost (COGS view) of the next delivery month at each line's budget origin against that month's budget, weighted by the line's 12-month P50; the PPV counts the contracts delivered in the fiscal year against their month's budget, split price → basis → freight → FX → volume.",
+]
 const REPORT: CommitteeReportView = {
   ...STAMP,
   asOf: ASOF,
-  period: 'November 2026 (WASDE-676 cycle)',
-  preparedBy: 'head_procurement',
+  // The latest WASDE public at the as-of: WASDE-676 (09-Oct); WASDE-677 lands 10-Nov 17:00Z.
+  period: 'November 2026 · WASDE-676 cycle',
+  preparedBy: PERSONA,
   fx: FX_TILE,
   sixNumbers: {
-    requirement12mT: { value: OVERVIEW.totals.requirementT, state: 'modeled', derivationId: null },
-    priceProtectedPct: (100 * sum(ALL_CELLS.map((c) => c.priceProtectedT))) / sum(ALL_CELLS.map((c) => c.r50)),
-    landedVsBudgetPct: (100 * (LANDED_CORN_PHP - BUDGET_CORN)) / BUDGET_CORN,
+    requirement12mT: { value: OVERVIEW.totals.requirementT, state: SUMMARY_WINDOW.some((m) => Object.values(CELLS).some((cells) => cells!.some((c) => c.month === m && c.source === 'modeled'))) ? 'modeled' : 'client', derivationId: `sum:group:${SUMMARY_WINDOW[0]}:${SUMMARY_WINDOW[SUMMARY_WINDOW.length - 1]}` },
+    priceProtectedPct: (100 * sum(WINDOW_CELLS.map((c) => c.priceProtectedT))) / sum(WINDOW_CELLS.map((c) => c.r50)),
+    landedVsBudgetPct: LANDED_VS_BUDGET_PCT,
     ppvYtdPhp: OVERVIEW.totals.ppvYtdPhp,
     cfar95Php: OVERVIEW.totals.cfar95Php,
-    skillVsFutures: { value: ENSEMBLE_H3.rrmse, scoredOrigins: OUTLOOK_CORN.scoredOrigins, requiredOrigins: MIN_SCORED_ORIGINS, trackRecordBuilding: OUTLOOK_CORN.trackRecordBuilding },
+    skillVsFutures: SKILL_H3 ? { value: SKILL_H3.value, scoredOrigins: SKILL_H3.n, requiredOrigins: MIN_SCORED_ORIGINS, trackRecordBuilding: SKILL_H3.n < MIN_SCORED_ORIGINS } : { value: null, scoredOrigins: 0, requiredOrigins: MIN_SCORED_ORIGINS, trackRecordBuilding: true },
   },
-  decisions: [REC_LAYER],
-  // Trimmed: the corn ladder's next quarter; the other lines keep their summary only.
-  ladders: LADDERS.map((l) => ({ ...l, cells: l.commodity === 'corn' ? l.cells.slice(0, 3) : [] })),
-  ppvBridge: { legs: PPV_LEGS, totalPhp: PPV_TOTAL },
+  decisions: REPORT_DECISION_CARDS,
+  ladders: REPORT_LADDERS,
+  // The PPV empty state: no legs and a 0 total while the PPV YTD is null (this fixture's hand-written matrix prices it).
+  ppvBridge: OVERVIEW.totals.ppvYtdPhp == null ? { legs: [], totalPhp: 0 } : { legs: PPV_LEGS, totalPhp: PPV_TOTAL },
   exposure: {
-    openT: OPEN_T,
-    openPhp: OPEN_PHP,
+    openT: sum(WINDOW_CELLS.map((c) => Math.max(0, c.r50 - c.priceProtectedT))),
+    openPhp: sum(USD_CELLS.map((c) => c.openUsdExposure!)) * SPOT,
     cfar95Php: CFAR_GROUP.cfar95Php,
     pOverBudget: CFAR_GROUP.pOverBudget,
-    fxOpenUsd: sum(ALL_CELLS.map((c) => (c.openUsdExposure == null ? 0 : Math.max(0, c.openUsdExposure - c.fxHedgedUsd)))),
+    fxOpenUsd: USD_CELLS.length ? sum(USD_CELLS.map((c) => c.openUsdExposure! - c.fxHedgedUsd)) : null,
     earningsAtRiskPhp: EAR95_PHP,
   },
-  scorecard: [
-    { line: 'corn', asset: 'corn', h3: skillCell('corn', 3), h6: skillCell('corn', 6), h12: skillCell('corn', 12) },
-    { line: 'milling_wheat', asset: 'wheat', h3: skillCell('milling_wheat', 3), h6: skillCell('milling_wheat', 6), h12: skillCell('milling_wheat', 12) },
-    { line: 'feed_wheat', asset: 'wheat', h3: skillCell('feed_wheat', 3), h6: skillCell('feed_wheat', 6), h12: skillCell('feed_wheat', 12) },
-    { line: 'soymeal', asset: 'soymeal', h3: skillCell('soymeal', 3), h6: skillCell('soymeal', 6), h12: skillCell('soymeal', 12) },
-    { line: 'malt', asset: 'barley', h3: skillCell('malt', 3), h6: skillCell('malt', 6), h12: null },
-  ],
-  derivations: [REQ_CORN],
-  sources: [SMC_17Q, SMC_17A, GAIN, BOI, BSP, AMS, src('SMC preliminary prospectus, 2026-07-06, p. 94 (hedging policy: up to 20 % of wheat and soybean meal requirements)', null, '2026-07-06'), src('USDA WASDE-676', 'https://www.usda.gov/oce/commodity/wasde', '2026-10-09')],
-  methodology: [
-    'Requirements: coefficient model (feed tonnage × inclusion by species) with a scale prior and a horizon-shaped P10/P90 band; client figures replace modeled ones where supplied.',
-    'Coverage: inventory → fixed physical → basis-fixed → derivatives (delta-adjusted) → open; the price-protected share is tested against the policy band with the P10 cap as a hard ceiling.',
-    'Landed cost: FOB (futures + basis) + proxy-route freight + insurance → CIF × BSP rate → duty, port and inland legs; VAT base per NIRC s.107, COGS view when creditable.',
-    `Forecasts: expanding-window backtest since 2018-06 against the futures-implied strip; a method tilts a recommendation only where rRMSE < 1 and the Diebold–Mariano (HLN) p < 0.10 on ≥ ${MIN_SCORED_ORIGINS} origins (corn passes at h1–h${Math.max(...CORN_PASSED_H)}).`,
-    `Risk: ${N_PATHS.toLocaleString('en-US')} correlated lognormal paths (seed ${SEED}), the futures curve as the expected path; CFaR95 is the 95th-percentile cost less the expected cost of the open tonnes at landed cost; pOverBudget counts the paths above open tonnes × budget; earnings-at-risk is the 95 % quarterly MTM loss of the derivative book from the same paths.`,
-  ],
-  provenance: prov('server/procurement/views.ts report composer (DEMO)', true, 'All volumes modeled unless marked Client figure'),
+  scorecard: REPORT_LADDERS.map((l) => ({ line: l.commodity, asset: l.asset, h3: reportSkill(l.commodity, 3), h6: reportSkill(l.commodity, 6), h12: reportSkill(l.commodity, 12) })),
+  derivations: REPORT_DERIVATIONS,
+  sources: dedupeSources([...REPORT_DERIVATIONS.flatMap((d) => d.sources), BSP, WASDE_676]),
+  methodology: REPORT_METHODOLOGY,
+  provenance: prov(
+    'server/procurement/report.ts committee report (DEMO)',
+    true,
+    [
+      'Demo book: a fictional book, never a statement about the client positions',
+      `Landed vs budget: the P50-weighted mean of (landed − budget) ÷ budget for delivery ${MONTHS12[0]} over ${LANDED_LINES.map((l) => l.label).join(', ')}, each weighted by its 12-month P50`,
+      `Decisions: ${REPORT_PICK.committee} card${REPORT_PICK.committee === 1 ? '' : 's'} needing ${COMMITTEE_WORDS} (the earliest delivery month per line in the window, ranked by notional)${REPORT_PICK.filled ? `, plus ${REPORT_PICK.filled} of the Overview's next actions` : ''}${REPORT_DECISION_CARDS.length < REPORT_DECISIONS ? '; no other card qualifies' : ''}`,
+      ...REPORT_LADDERS.filter((l) => !SKILL[priceRunLine(l.commodity)]).map((l) => `Scorecard: ${PROC_COMMODITIES[l.commodity].label}${priceRunLine(l.commodity) !== l.commodity ? ` reads the ${PROC_COMMODITIES[priceRunLine(l.commodity)].short} price run` : ''}: no forecast backtest in this fixture`),
+    ].join(' · '),
+  ),
 }
 
 // ── Meta ─────────────────────────────────────────────────────────────────────

@@ -21,6 +21,7 @@ import {
   MIN_SCORED_ORIGINS,
   ORIGINS,
   PERSONAS,
+  PERSONA_LABEL,
   POLICY_INSTRUMENTS,
   PRICE_TYPES,
   PROC_ACTIONS,
@@ -289,6 +290,8 @@ function walk(value: unknown, path: string, visit: (key: string, value: unknown,
 const allows = (vocab: Vocabulary, v: string) => (typeof vocab === 'function' ? vocab(v) : vocab.includes(v))
 const bookLadder = (line: string) => book.ladders.find((l) => l.commodity === line)!
 const allCells = book.ladders.flatMap((l) => l.cells.map((c) => ({ line: l.commodity, cell: c })))
+/** The report's window: the first 12 cells of every served ladder (server/procurement/report.ts). */
+const windowCells = book.ladders.flatMap((l) => l.cells.slice(0, 12))
 const skillOf = (line: string, h: number): Wire<SkillCell> => outlookCorn.skill.find((g) => g.benchmark === 'futures')!.cells.find((c) => c.line === line && c.h === h)!
 const gateOf = (c: Wire<SkillCell>) => validationStatus(c.value, c.dmP, c.n)
 const sum = (xs: number[]) => xs.reduce((s, v) => s + v, 0)
@@ -410,7 +413,10 @@ describe('smc-demo fixture', () => {
     for (const o of landed.byOrigin) expect(o.deltaVsBestPhpT).toBeCloseTo(o.landedPhpT! - best, 6)
     const cornLine = overview.rows.find((r) => r.asset === 'corn')!.lines[0]
     expect(cornLine.landed).toMatchObject({ value: landed.totalPhpT, origin: 'US', modeledLegs: modeled })
-    expect(report.sixNumbers.landedVsBudgetPct).toBeCloseTo(((landed.totalPhpT - landed.budgetPhpT!) / landed.budgetPhpT!) * 100, 6)
+    // The report's landed vs budget: the P50-weighted mean of (landed − budget) ÷ budget over its lines whose Overview line carries both.
+    const both = overview.rows.flatMap((r) => r.lines).filter((l) => report.ladders.some((x) => x.commodity === l.line) && l.p50T != null && l.budgetPhpT != null && l.landed?.value != null)
+    expect(both.map((l) => l.line)).toContain('corn')
+    expect(report.sixNumbers.landedVsBudgetPct).toBeCloseTo(sum(both.map((l) => (l.p50T! * 100 * (l.landed!.value! - l.budgetPhpT!)) / l.budgetPhpT!)) / sum(both.map((l) => l.p50T!)), 9)
     expect(cornLine.budgetPhpT).toBe(landed.budgetPhpT)
   })
 
@@ -628,11 +634,14 @@ describe('smc-demo fixture', () => {
     expect(outlookBarley.scoredOrigins).toBeLessThan(MIN_SCORED_ORIGINS)
     const malt = report.scorecard.find((r) => r.line === 'malt')!
     expect(malt.h3).toMatchObject({ value: null, dmP: null, n: 7 })
-    expect(malt.h12).toBeNull()
+    // A run without a score at the horizon reads as skillCell's empty cell (n 0), as the server serves it.
+    expect(malt.h12).toEqual({ line: 'malt', target: 'price_usd', h: 12, value: null, ciLow: null, ciHigh: null, dmP: null, n: 0 })
     const fan = outlookCorn.fans.usdT!
     for (const series of [fan.history, fan.forecast.p10, fan.forecast.p25, fan.forecast.p50, fan.forecast.p75, fan.forecast.p90, fan.futuresStrip!]) expect(series).toHaveLength(fan.dates.length)
     expect(outlookCorn.regime.errorByRegime.reduce((s, r) => s + r.n, 0)).toBe(96)
-    expect(report.sixNumbers.skillVsFutures).toMatchObject({ scoredOrigins: 96, requiredOrigins: MIN_SCORED_ORIGINS })
+    // The headline skill counts the origins of ITS cell (corn at h3), not the Outlook's count at h6.
+    expect(report.sixNumbers.skillVsFutures).toEqual({ value: skillOf('corn', 3).value, scoredOrigins: skillOf('corn', 3).n, requiredOrigins: MIN_SCORED_ORIGINS, trackRecordBuilding: false })
+    expect(report.sixNumbers.skillVsFutures.scoredOrigins).toBe(94)
   })
 
   it('ships a layer recommendation with a contradicting chip and a wait with policy clips in the frozen order, sized off the March cell', () => {
@@ -662,8 +671,11 @@ describe('smc-demo fixture', () => {
     for (const c of strategy.calendar.components) expect(c.weight).toBe(SIGNAL_WEIGHTS[c.key as keyof typeof SIGNAL_WEIGHTS])
     expect(strategy.calendar.components.find((c) => c.key === 'cot')).toMatchObject({ gated: true })
     expect(strategy.carry).toMatchObject({ verdict: 'buy_deferred_paper', modeled: true })
+    // The report's decision rule: no card needs the CFO or the risk committee (the layer routes to the Head), so the
+    // Overview's next action fills it, served read-only.
+    expect(layer.requiredTier).toBe('head_procurement')
     expect(report.decisions.map((d) => d.id)).toEqual([101])
-    expect(report.decisions[0]).toEqual(layer)
+    expect(report.decisions[0]).toEqual({ ...layer, allowedActions: [], blockedReason: null })
     expect(overview.rows.find((r) => r.asset === 'corn')!.nextAction).toMatchObject({ recommendationId: 101 })
   })
 
@@ -717,27 +729,41 @@ describe('smc-demo fixture', () => {
     expect(cfar.earningsAtRisk!.quarterlyMtmSwing95Php).toBe(overview.totals.earningsAtRiskPhp)
     expect(report.exposure.earningsAtRiskPhp).toBe(overview.totals.earningsAtRiskPhp)
     expect(cfar.earningsAtRisk!.derivativeNotionalUsd).toBeGreaterThan(0)
-    const openT = sum(allCells.map(({ cell }) => Math.max(0, cell.r50 - cell.priceProtectedT)))
+    // The exposure block over the report's window (the first 12 cells of every ladder): open tonnes floored at 0, the USD
+    // exposure net of FX hedges over the cells that carry one, its gross peso value at the tile's BSP rate.
+    const openT = sum(windowCells.map((c) => Math.max(0, c.r50 - c.priceProtectedT)))
     expect(report.exposure.openT).toBeCloseTo(openT, 6)
-    expect(report.exposure.openPhp).toBeGreaterThan(report.exposure.openT * 9_000)
+    const usd = windowCells.filter((c) => c.openUsdExposure != null)
+    expect(usd.length).toBeLessThan(windowCells.length) // the peso-priced lines carry no USD exposure
+    expect(report.exposure.fxOpenUsd!).toBeCloseTo(sum(usd.map((c) => c.openUsdExposure! - c.fxHedgedUsd)), 3)
+    closeRel(report.exposure.openPhp, sum(usd.map((c) => c.openUsdExposure!)) * report.fx.bspRate!)
     const p = report.exposure.pOverBudget!
     expect(p).toBeGreaterThan(0)
     expect(p).toBeLessThan(1)
     const atRisk = overview.alerts.filter((a) => a.kind === 'budget_at_risk')
     expect(atRisk.length).toBe(p > DEFAULT_POLICY.hardRules.budgetAtRiskMax ? 1 : 0)
     expect(report.methodology.some((m) => m.includes('2,000 correlated lognormal paths') && m.includes('20261108'))).toBe(true)
+    // The risk sentence quotes the served CFaR block's own paths, seed and horizon, never another figure.
+    expect(report.methodology.find((m) => m.startsWith('Cost at risk:'))).toContain(`simulates ${cfar.nPaths.toLocaleString('en-US')} correlated lognormal paths (seed ${cfar.seed}) over ${cfar.horizonMonths} months`)
   })
 
   it('ties the committee report and the overview to the served ladders: six numbers, exposure, coverage alerts', () => {
     expect(report.sixNumbers.requirement12mT.value).toBe(overview.totals.requirementT)
-    expect(report.sixNumbers.priceProtectedPct).toBeCloseTo((100 * sum(allCells.map(({ cell }) => cell.priceProtectedT))) / sum(allCells.map(({ cell }) => cell.r50)), 6)
+    expect(report.sixNumbers.priceProtectedPct).toBeCloseTo((100 * sum(windowCells.map((c) => c.priceProtectedT))) / sum(windowCells.map((c) => c.r50)), 6)
     expect(report.sixNumbers.ppvYtdPhp).toBe(overview.totals.ppvYtdPhp)
-    expect(report.ladders.map((l) => l.commodity)).toEqual(book.ladders.map((l) => l.commodity))
-    report.ladders.forEach((l, i) => {
-      expect(l.summary).toEqual(book.ladders[i].summary)
-      expect(l.cells).toEqual(book.ladders[i].cells.slice(0, l.cells.length))
-    })
-    expect(report.ladders.find((l) => l.commodity === 'corn')!.cells.length).toBeGreaterThan(0)
+    // One ladder per line with a requirement in the window, in cockpit order (the overview's lines: malt last), its first 12 cells
+    // (every cell the book serves here) with the book's summary.
+    const cockpit = overview.rows.flatMap((r) => r.lines.map((l) => l.line))
+    expect(report.ladders.map((l) => l.commodity)).toEqual(cockpit.filter((line) => book.ladders.find((x) => x.commodity === line)?.cells.some((c) => c.r50 > 0)))
+    expect(report.ladders.map((l) => l.commodity).at(-1)).toBe('malt')
+    for (const l of report.ladders) {
+      // The book's summary with its breach count over the cells served (the server's rule; equal here, every cell being served).
+      const b = bookLadder(l.commodity)
+      expect(l.summary).toEqual({ ...b.summary, breaches: b.cells.slice(0, 12).filter((c) => c.breaches.length > 0).length })
+      expect(l.summary.breaches).toBe(l.cells.filter((c) => c.breaches.length > 0).length)
+      expect(l.cells).toEqual(b.cells.slice(0, 12))
+      expect(l.cells.length).toBeGreaterThan(0)
+    }
     // One alert per served breach cell (severity breach) or capped cell (watch), none for a month the book does not serve.
     const coverageKinds = ['coverage_below_min', 'coverage_above_max', 'coverage_capped', 'p10_cap_breach', 'hedge_ceiling']
     const alerts = overview.alerts.filter((a) => coverageKinds.includes(a.kind))
@@ -762,6 +788,9 @@ describe('smc-demo fixture', () => {
 
   it('shares one YTD purchase-price-variance base between the overview rows and the report bridge, and marks the open book separately', () => {
     const bridge = report.ppvBridge
+    // This fixture's hand-written matrix prices the PPV, so its bridge is populated; the empty state (no legs, a 0 total while the
+    // PPV YTD is null) is server/procurement/report.test.ts's (the server rule) and CommitteeReportPage.test.tsx's (the page).
+    expect(report.sixNumbers.ppvYtdPhp).not.toBeNull()
     expect(Math.abs(bridge.legs.reduce((s, l) => s + l.phpT, 0) - bridge.totalPhp)).toBeLessThan(1e-6)
     expect(bridge.totalPhp).toBe(overview.totals.ppvYtdPhp)
     expect(sum(overview.rows.map((r) => r.ppvYtdPhp ?? 0))).toBe(overview.totals.ppvYtdPhp)
@@ -779,6 +808,53 @@ describe('smc-demo fixture', () => {
       const line = overview.rows.flatMap((r) => r.lines).find((x) => x.line === m.line)!
       if (line.landed?.value != null && line.budgetPhpT != null && m.physicalBudgetPhp !== 0) closeRel(m.physicalCurrentPhp / m.physicalBudgetPhp, line.landed.value / line.budgetPhpT)
     }
+  })
+
+  it('serves the committee report on the server’s definitions: period, preparer, group derivation, scorecard by price run, sources of its figures, a methodology that claims no forecast pass', () => {
+    // The latest WASDE public at the 2026-11-06 as-of is WASDE-676; the preparer is the asserted persona.
+    expect(report).toMatchObject({ period: 'November 2026 · WASDE-676 cycle', preparedBy: report.persona, asOf: overview.asOf })
+    expect(report.sixNumbers.requirement12mT).toEqual({ value: overview.totals.requirementT, state: 'modeled', derivationId: 'sum:group:2026-11:2027-10' })
+    // One scorecard row per report line, in its order, through the line's price run: feed wheat reads milling wheat's; sugar and
+    // molasses have no run in this fixture.
+    expect(report.scorecard.map((r) => r.line)).toEqual(report.ladders.map((l) => l.commodity))
+    const row = (line: string) => report.scorecard.find((r) => r.line === line)!
+    expect(row('feed_wheat')).toEqual({ ...row('milling_wheat'), line: 'feed_wheat' })
+    expect(row('feed_wheat').h3!.line).toBe('milling_wheat')
+    for (const line of ['sugar', 'molasses']) expect(row(line)).toMatchObject({ h3: null, h6: null, h12: null })
+    // Read-only cards: no action, no refusal sentence.
+    for (const d of report.decisions) expect(d).toMatchObject({ allowedActions: [], blockedReason: null })
+    // The derivations of the figures on the report this fixture serves (the group sum its requirement opens, the corn line's, the
+    // budget rate), and their sources plus the spot and the WASDE cycle, once each.
+    expect(report.derivations.map((d) => d.id)).toEqual(['sum:group:2026-11:2027-10', 'req_corn_12m', 'fx_budget_rate'])
+    // Every derivation id a figure of the report names is one the report serves.
+    expect(report.derivations.map((d) => d.id)).toContain(report.sixNumbers.requirement12mT.derivationId)
+    if (report.fx.budgetDerivationId) expect(report.derivations.map((d) => d.id)).toContain(report.fx.budgetDerivationId)
+    const group = report.derivations.find((d) => d.id === report.sixNumbers.requirement12mT.derivationId)!
+    expect(group).toMatchObject({ label: 'All procurement lines · 12-month requirement (Nov-2026 – Oct-2027)', value: overview.totals.requirementT, unit: 't', override: null })
+    expect(sum(group.inputs.map((i) => Number(i.value)))).toBe(group.value)
+    expect(group.inputs.map((i) => i.anchorId)).toEqual(report.ladders.map((l) => `req_${l.commodity}_12m`))
+    expect(group.formula).toMatch(/; no requirement rows for Ethanol \(bought-in, Ginebra\)$/)
+    expect(report.derivations.find((d) => d.id === 'req_corn_12m')).toEqual(reqCorn)
+    expect(report.derivations.find((d) => d.id === 'fx_budget_rate')).toEqual(fxBudget)
+    const keys = report.sources.map((s) => `${s.name}|${s.url}|${s.date}`)
+    expect(new Set(keys).size).toBe(keys.length)
+    for (const d of report.derivations) for (const s of d.sources) expect(report.sources).toContainEqual(s)
+    expect(report.sources.map((s) => s.name)).toContain('USDA WASDE-676')
+    expect(report.methodology).toHaveLength(7)
+    expect(report.methodology.join(' ')).not.toMatch(/\bpass(es|ed)\b/)
+    expect(report.methodology.find((m) => m.startsWith('Forecasts:'))).toMatch(/elsewhere the futures strip stands\.$/)
+    // The risk sentence describes this fixture's own Monte Carlo (every month centred on its landed cost, the budget its comparison base).
+    expect(report.methodology.find((m) => m.startsWith('Cost at risk:'))).toContain("centred on each month's landed cost (corn's off the futures strip, a modeled one for the other lines), the budget only the comparison base;")
+    // Governance reads the policy's breach route and says what the decision shown is: no card needs the CFO or the risk
+    // committee here, so the block holds the Overview's next action.
+    const governance = report.methodology.find((m) => m.startsWith('Governance:'))!
+    expect(book.policy.policy.doa.breachRoutesTo).toBe(DEFAULT_POLICY.doa.breachRoutesTo)
+    expect(governance).toContain(`a policy breach goes to the ${PERSONA_LABEL[DEFAULT_POLICY.doa.breachRoutesTo]} whatever its size;`)
+    expect(report.decisions.map((d) => d.requiredTier)).toEqual(['head_procurement'])
+    expect(governance).toContain("; no strategy card in the window needs the CFO or the Risk Committee, so the decision shown is the Overview's next action, and the report is read-only")
+    expect(governance).not.toContain('the decisions shown are the cards that need')
+    expect(report.provenance.note!.split(' · ')).toContain("Decisions: 0 cards needing the CFO or the Risk Committee (the earliest delivery month per line in the window, ranked by notional), plus 1 of the Overview's next actions; no other card qualifies")
+    expect(report.provenance.note!.split(' · ')[0]).toBe('Demo book: a fictional book, never a statement about the client positions')
   })
 
   it('chains the audit rows by hash and serves the hub policy with peso limits and their USD equivalents', () => {

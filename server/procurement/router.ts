@@ -152,6 +152,7 @@ import { GovernanceError, personaOf, personaResponse, submit, transition } from 
 import { registerProcurementJobs, simulateGroup } from './jobs.js'
 import { DEFAULT_ORIGINS, budgetsFromStrip, landedCostResponse, quoteLandedCost } from './landedCost.js'
 import * as repo from './repo.js'
+import { reportView } from './report.js'
 import { OverrideTargetError, applyOverride, overrideAllowed, recomputeDependents, requirementsResponse, revertOverride, writePlan } from './requirements.js'
 import { MAX_PATHS, MIN_PATHS } from './risk.js'
 import { createStrategyRouter } from './strategy/router.js'
@@ -361,6 +362,9 @@ router.get(
     res.json(strategyView(q.asset, q.origin ?? null, q.fx, { asOf: q.asOf, persona: personaOf(req) }))
   }),
 )
+
+// The committee report (Stage 11): every block as of `asOf` (today, UTC, when omitted) for the asserted persona, read-only (report.ts).
+router.get('/views/report', wrap((req, res) => res.json(reportView({ asOf: asOfQuery.parse(query(req)).asOf, persona: personaOf(req) }))))
 
 /** The override gate (header): the personas requirements.ts names; the others are refused as persona_not_allowed with the sentence the UI shows. */
 function overridePersona(req: Request): Persona {

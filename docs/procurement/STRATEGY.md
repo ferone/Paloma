@@ -212,7 +212,7 @@ foresight (the cheapest point of the strip, a bound no strategy can beat).
 ## 10. Running it
 
 ```
-DB_PATH=data/demo.db npm run proc:strategy                 # every line: twelve recommendations each
+DB_PATH=data/demo.db npm run proc:strategy                 # every line: up to twelve recommendations (a month without a requirement is skipped with its reason)
 DB_PATH=data/demo.db npm run proc:backtest -- kind=strategy  # the decision backtest of every line with a landed path
 ```
 

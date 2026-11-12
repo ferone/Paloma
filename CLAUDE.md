@@ -52,7 +52,7 @@ npm run ml:test             # pytest ml/ (CUDA equivalence tests skip without a 
 DB_PATH=data/demo.db npm run portfolio:seed-demo   # demo ledger in a SEPARATE db; never seed the real one
 npm run proc:data -- source=wasde backfill=yes     # FREE procurement public data (FRED/IMF, agtransport, BSP/ECB FX, NOAA, PSA, SRA, WASDE/PSD/NASS, GAIN); cadence-gated per source, force=yes to ignore it, DB_PATH picks the database
 DB_PATH=data/demo.db npm run proc:backtest -- line=corn   # procurement price backtest (lite, ~2 min/line); proc:forecast stores the monthly live vintage (append-only), proc:score scores the vintages due; npm run proc:pytest for the Python tests (~4 min)
-DB_PATH=data/demo.db npm run proc:backtest -- kind=strategy   # the strategy's decision backtest (~8 s/line), THEN npm run proc:strategy (twelve recommendations per line); proc:strategy -- backtest=yes runs both in that order
+DB_PATH=data/demo.db npm run proc:backtest -- kind=strategy   # the strategy's decision backtest (~8 s/line), THEN npm run proc:strategy (up to twelve recommendations per line; a month without a requirement is skipped with its reason); proc:strategy -- backtest=yes runs both in that order
 DB_PATH=data/demo.db npm run data:copy-from -- from=data/gold.db confirm=yes   # FREE: market data of another local db into DB_PATH (dry run without confirm; never the spend ledger; refuses gold.db as the target)
 ```
 - **Databento:**

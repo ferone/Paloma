@@ -89,7 +89,7 @@ Stage 9 note: `procurement.strategy` exists (daily-safe; Run now runs every line
 takes `kind` forecast, strategy or both. From the command line, run the decision backtest first, then the
 strategy: `npm run proc:backtest -- kind=strategy`, then `npm run proc:strategy` (or `npm run proc:strategy --
 backtest=yes`, which runs both in that order); the Data Center's Run now starts the backtest's default
-kind, the price forecasts. Each line gets twelve monthly recommendations sized against the policy ladder,
+kind, the price forecasts. Each line gets up to twelve monthly recommendations (a month without a requirement is skipped and says so) sized against the policy ladder,
 clipped by its hard rules, with the evidence for and against and the approver the delegation names; Send
 to committee turns one into a draft contract or option, submits it and records the decision, in one
 transaction. On the first real histories no timing rule beats buying ratably with significance, and every

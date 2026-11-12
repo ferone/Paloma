@@ -12,6 +12,7 @@
 // pulls, job/ML/refresh runs) and any change to settings or the admin PIN: those stay local-only.
 import http from 'node:http'
 import net from 'node:net'
+import { readFileSync } from 'node:fs'
 import { CHALLENGE, checkRequest, demoCredentials, FailureThrottle, remoteForbidden } from '../../server/lib/basic-auth.js'
 
 const PORT = Number(process.env.DEMO_PROXY_PORT || 3200)
@@ -19,9 +20,12 @@ const TARGET_PORT = Number(process.env.DEMO_TARGET_PORT || 5173)
 // 127.0.0.1, never localhost: on this machine ::1:5173 belongs to ANOTHER project's Vite.
 const TARGET_HOST = '127.0.0.1'
 
-const creds = demoCredentials()
+// DEMO_AUTH_FILE (one line, user:password) keeps the password out of every process environment —
+// the API must NOT see DEMO_BASIC_AUTH, or it turns on its own check and rejects what this gate forwards.
+const authFile = process.env.DEMO_AUTH_FILE
+const creds = demoCredentials(authFile ? readFileSync(authFile, 'utf8') : process.env.DEMO_BASIC_AUTH)
 if (!creds) {
-  console.error('DEMO_BASIC_AUTH is not set ("user:password"); refusing to publish the app without a password.')
+  console.error('No credentials: set DEMO_AUTH_FILE (or DEMO_BASIC_AUTH) to "user:password"; refusing to publish the app without a password.')
   process.exit(1)
 }
 const throttle = new FailureThrottle()

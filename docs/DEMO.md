@@ -1,24 +1,32 @@
 # Online demo (password-protected tunnel)
 
-Shows the **running dev app** to a guest over the internet. Whatever `npm run dev` serves is
-what they see, so every new feature appears on their next page load.
+Shows the app to a guest over the internet. The demo runs as its own **live dev stack** from
+this working tree, on the full seeded demo database. Every code change reaches the guest
+(Vite hot reload, and `tsx watch` restarts the API), and your own `npm run dev` stays untouched.
 
 ```
-guest → https://com.ikutu.app → Cloudflare tunnel → demo gate 127.0.0.1:3200 → Vite 127.0.0.1:5173 → API :3001
-                                 (commodity-desktop)  (Basic auth)                   (your dev server)
+guest → https://com.ikutu.app → Cloudflare tunnel → gate :3200 → Vite dev :5180 → API :3010 (DB_PATH=data/demo.db)
+                                 (commodity-desktop)  (Basic auth)
+your own dev, unchanged:                               Vite dev :5173 → API :3001 (gold.db)
 ```
 
-- **Gate:** `scripts/demo/proxy.ts`, run at logon by the `PalomaDemoGate` task
-  (`pwsh -File scripts/demo/register-gate-task.ps1 -Start`). Log: `data/logs/demo-gate.log`.
-- **Credentials:** `%USERPROFILE%\.cloudflared\paloma-demo.auth`, one line `user:password`,
-  outside the repo. To change the password, edit the file, then run
-  `Stop-ScheduledTask PalomaDemoGate; Start-ScheduledTask PalomaDemoGate`.
+- **Stack:** the `PalomaDemo` logon task runs api, web and gate under `concurrently`
+  (`pwsh -File scripts/demo/register-gate-task.ps1 -Start`, `-Restart`, `-Remove`). The API runs with
+  `SCHEDULER=0`. Log: `data/logs/demo-stack.log`.
+- **Data:** `data/demo.db`, the same database as the `:3003` build server: procurement demo book, demo
+  ledger and market history. A procurement command run with `DB_PATH=data/demo.db` shows up for the guest
+  on their next page load.
+- **Credentials:** `%USERPROFILE%\.cloudflared\paloma-demo.auth`, one line `user:password`, outside
+  the repo. Only the gate reads it (`DEMO_AUTH_FILE`). Never set `DEMO_BASIC_AUTH` for the stack, or
+  the API turns on its own check and rejects what the gate forwards. To change the password, edit the
+  file, then run `-Restart`.
 - **Tunnel:** the `commodity-desktop` tunnel (remotely managed; its connector is the
   CommodityFutures `CommodityTunnel` task), whose ingress has `com.ikutu.app` → `http://127.0.0.1:3200`
   between `mr.ikutu.app` and the 404 catch-all (set through the API on 2026-11-12, configuration
   version 2), plus a proxied DNS CNAME `com` → `<tunnel id>.cfargotunnel.com`. No Access application
   covers `com.ikutu.app` (Access covers `mr` and `romm` only), so the gate's password is the only login.
-- **Local use is unchanged:** `localhost:5173` never asks for a password.
+- **Local use is unchanged:** `localhost:5173` never asks for a password. You can also open
+  `http://127.0.0.1:5180` to see exactly what the guest sees, without the password.
 
 ## What the guest can and cannot do
 - Wrong passwords are throttled: 10 per IP, or 100 in total, per 15 minutes; after that the gate answers 429.
@@ -27,8 +35,9 @@ guest → https://com.ikutu.app → Cloudflare tunnel → demo gate 127.0.0.1:32
   `…/run`, `…/refresh`, `…/train`, `…/infer`, `…/recompute`, `…/backfill`, and any write to
   `/api/settings` or `/api/admin` (`remoteForbidden` in `server/lib/basic-auth.ts`).
 - Everything else works, including AI readings and the assistant (OpenRouter, about $0.02 each, under the
-  monthly cap) and ledger edits on the dev database.
-- When the dev server restarts (tsx watch), the guest briefly sees "restarting or offline".
+  monthly cap) and ledger edits on the demo database.
+- When the demo API restarts after a server edit (tsx watch), the guest briefly sees "restarting or offline".
+  A new migration file is applied to `data/demo.db` on that restart.
 
 ## Ending the demo
 `pwsh -File scripts/demo/register-gate-task.ps1 -Remove`, then remove the `com.ikutu.app` ingress

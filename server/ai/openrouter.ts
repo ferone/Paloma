@@ -90,6 +90,23 @@ export function extractCitations(data: OpenRouterResponse): Citation[] {
   return out
 }
 
+/**
+ * The error sentence of a refused request: "OpenRouter HTTP <status>: <message>" with OpenRouter's own
+ * error.message when the body is its JSON error (e.g. 402 "Insufficient credits. Add more using
+ * https://openrouter.ai/settings/credits"), else the body's first 300 characters. PURE.
+ */
+export function httpErrorText(status: number, body: string): string {
+  let message = body.slice(0, 300)
+  try {
+    const parsed = JSON.parse(body) as { error?: { message?: unknown } } | null
+    const own = parsed?.error?.message
+    if (typeof own === 'string' && own.trim() !== '') message = own.trim().slice(0, 300)
+  } catch {
+    // Not JSON: the raw text stands.
+  }
+  return `OpenRouter HTTP ${status}${message ? `: ${message}` : ''}`
+}
+
 export async function chat(messages: ChatMessage[], opts: ChatOpts): Promise<ChatResult | null> {
   const f = opts.fetchImpl ?? fetch
   const report = (m: string) => opts.onError?.(m)
@@ -125,8 +142,7 @@ export async function chat(messages: ChatMessage[], opts: ChatOpts): Promise<Cha
         signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000),
       })
       if (!res.ok) {
-        const body = (await res.text().catch(() => '')).slice(0, 300)
-        lastError = `OpenRouter HTTP ${res.status}${body ? `: ${body}` : ''}`
+        lastError = httpErrorText(res.status, await res.text().catch(() => ''))
         if (res.status === 429 || res.status >= 500) continue
         break // 4xx other than 429: retrying won't help
       }
@@ -217,8 +233,7 @@ export async function* chatStream(messages: ChatMessage[], opts: StreamOpts): As
         signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
       })
       if (!r.ok || !r.body) {
-        const body = (await r.text().catch(() => '')).slice(0, 300)
-        lastError = `OpenRouter HTTP ${r.status}${body ? `: ${body}` : ''}`
+        lastError = httpErrorText(r.status, await r.text().catch(() => ''))
         if (r.status === 429 || r.status >= 500) continue
         break
       }

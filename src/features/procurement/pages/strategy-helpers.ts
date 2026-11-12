@@ -83,7 +83,7 @@ export const NO_RUN_SENTENCE = 'No strategy run yet: run procurement.strategy (D
 /** Decision 16's sentence as the page prints it, the command as code. */
 export const NO_RUN_LINE = 'No strategy run yet: run procurement.strategy (Data Center → Jobs) or `npm run proc:strategy`.'
 /** The no-run body under its title: the job, the command and what a run writes. */
-export const NO_RUN_TEXT = 'Run procurement.strategy from Data Center → Jobs, or `npm run proc:strategy` from the command line: it scores the purchase windows and writes twelve recommendations per line, sized inside the policy.'
+export const NO_RUN_TEXT = 'Run procurement.strategy from Data Center → Jobs, or `npm run proc:strategy` from the command line: it scores the purchase windows and writes up to twelve recommendations per line (a month without a requirement is skipped), sized inside the policy.'
 
 /** No strategy run is stored for the asset: read from the structure (`runId`), never from a sentence. */
 export const hasRun = (v: Pick<StrategyView, 'runId'>): boolean => v.runId != null

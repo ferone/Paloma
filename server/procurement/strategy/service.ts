@@ -123,7 +123,7 @@ import { readValueSignal, type ValueSignal } from './value.js'
 
 /** The job that runs the strategy (jobs.ts registers it: Stage 9 decision 18). */
 export const JOB_STRATEGY = 'procurement.strategy'
-export const STRATEGY_DESCRIPTION = 'Daily strategy run: twelve recommendations per line (M0..M11) clipped by policy, CFaR before and after them, the procurement:strategy artifact and the value-trigger alerts (params asOf, line, paths)'
+export const STRATEGY_DESCRIPTION = 'Daily strategy run: up to twelve recommendations per line (M0..M11; a month without a requirement is skipped) clipped by policy, CFaR before and after them, the procurement:strategy artifact and the value-trigger alerts (params asOf, line, paths)'
 /** What fills a line without a run (decision 16's sentence). */
 export const STRATEGY_RUN_FIX = 'run procurement.strategy (Data Center → Jobs) or npm run proc:strategy'
 /** What fills a line without a strategy backtest (decision 18). */

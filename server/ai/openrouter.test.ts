@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { chat, extractCitations, extractJson } from './openrouter.js'
+import { chat, extractCitations, extractJson, httpErrorText } from './openrouter.js'
 
 const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
 
@@ -97,6 +97,30 @@ describe('OpenRouter chat()', () => {
   it('treats an empty completion as a failure', async () => {
     const f = vi.fn(async () => ok({ choices: [{ message: { content: '' } }] }))
     expect(await chat([], { apiKey: 'k', model: 'm/x', retries: 0, fetchImpl: f as unknown as typeof fetch })).toBeNull()
+  })
+})
+
+describe('httpErrorText', () => {
+  const credits = JSON.stringify({ error: { message: 'Insufficient credits. Add more using https://openrouter.ai/settings/credits', code: 402, metadata: { limit_source: 'openrouter_credits' } } })
+
+  it("reads OpenRouter's own error message from its JSON body", () => {
+    expect(httpErrorText(402, credits)).toBe('OpenRouter HTTP 402: Insufficient credits. Add more using https://openrouter.ai/settings/credits')
+  })
+
+  it('keeps a plain body (first 300 characters) and says nothing more for an empty one', () => {
+    expect(httpErrorText(400, 'upstream busy')).toBe('OpenRouter HTTP 400: upstream busy')
+    expect(httpErrorText(400, 'x'.repeat(400))).toBe(`OpenRouter HTTP 400: ${'x'.repeat(300)}`)
+    expect(httpErrorText(401, '')).toBe('OpenRouter HTTP 401')
+    expect(httpErrorText(500, '{"error":{"message":"  "}}')).toBe('OpenRouter HTTP 500: {"error":{"message":"  "}}')
+  })
+
+  it('chat() reports the readable sentence for a refused request and does not retry it', async () => {
+    const f = vi.fn(async () => new Response(credits, { status: 402, headers: { 'Content-Type': 'application/json' } }))
+    const errors: string[] = []
+    const r = await chat([{ role: 'user', content: 'hi' }], { apiKey: 'k', model: 'm/x', retries: 2, backoffMs: 1, fetchImpl: f as unknown as typeof fetch, onError: (m) => errors.push(m) })
+    expect(r).toBeNull()
+    expect(f).toHaveBeenCalledTimes(1)
+    expect(errors).toEqual(['OpenRouter HTTP 402: Insufficient credits. Add more using https://openrouter.ai/settings/credits'])
   })
 })
 

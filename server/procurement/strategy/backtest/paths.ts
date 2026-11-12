@@ -29,11 +29,12 @@
 // saving against ratable is reported downstream, so the frozen legs largely cancel; modeledComponents
 // names every leg, generated from the waterfall's own step keys.
 // Lanes: the import route each backtested line is landed on — its BUDGET_ORIGINS route for corn,
-// milling wheat and soybean meal; sugar from Thailand, its only import origin (its budget origin is
-// the domestic SRA route, which the strip does not price). The route is the one the landed resolver
-// ships the line on from that origin (landedCost.ts DEFAULT_ROUTES is private: PATH_LANES copies it
-// and a test pins the two together). Feed wheat reads the milling wheat path (one contract, ZW);
-// malt, molasses and ethanol have no decision backtest.
+// milling wheat, feed wheat and soybean meal (feed wheat: the CBOT ZW strip, its proxy, landed at its
+// own origin, Australia, with the policy's feed-wheat basis and feed wheat's own frozen legs); sugar
+// from Thailand, its only import origin (its budget origin is the domestic SRA route, which the strip
+// does not price). The route is the one the landed resolver ships the line on from that origin
+// (landedCost.ts DEFAULT_ROUTES is private: PATH_LANES copies it and a test pins the two together).
+// Malt, molasses and ethanol have no decision backtest.
 // Demand: ONE modeled path, identical for every strategy — today's 12-month profile (resolveRequirements:
 // actual > plan > modeled, summed over the units, the 12 months from the as-of month) repeated by
 // calendar month. A calendar month the profile does not hold is null with the reason, never filled.
@@ -71,8 +72,8 @@ import { resolveRequirements } from '../../requirements.js'
 // Lanes
 // ---------------------------------------------------------------------------
 
-/** The lines a decision backtest runs on (facts §4 Scope); feed wheat reads milling wheat's path. */
-export const BACKTEST_LINES = ['corn', 'milling_wheat', 'soymeal', 'sugar'] as const
+/** The lines a decision backtest runs on (facts §4 Scope, 5b B4: feed wheat on its own lane). */
+export const BACKTEST_LINES = ['corn', 'milling_wheat', 'feed_wheat', 'soymeal', 'sugar'] as const
 export type BacktestLine = (typeof BACKTEST_LINES)[number]
 
 export interface PathLane {
@@ -89,6 +90,7 @@ export interface PathLane {
 export const PATH_LANES: Readonly<Record<BacktestLine, PathLane>> = {
   corn: { line: 'corn', origin: 'US', routeId: 'us_gulf', basisSeries: 'BASIS_GULF_CORN' },
   milling_wheat: { line: 'milling_wheat', origin: 'US', routeId: 'us_pnw', basisSeries: 'BASIS_GULF_WHEAT' },
+  feed_wheat: { line: 'feed_wheat', origin: 'AU', routeId: 'australia_kwinana', basisSeries: null },
   soymeal: { line: 'soymeal', origin: 'US', routeId: 'us_gulf', basisSeries: null },
   sugar: { line: 'sugar', origin: 'TH', routeId: 'thailand', basisSeries: null },
 }
@@ -98,7 +100,7 @@ export const NO_DECISION_BACKTEST = 'No decision backtest: cash-only / regulated
 
 export type BacktestLineOf = { line: BacktestLine; note: string | null } | { line: null; reason: string }
 
-/** The path a requirement line's decision backtest reads: its own, milling wheat's for feed wheat, none for malt, molasses and ethanol (the reason said). PURE. */
+/** The path a requirement line's decision backtest reads: its own (feed wheat's: the ZW strip at its own origin), none for malt, molasses and ethanol (the reason said). PURE. */
 export function backtestLineOf(commodity: ProcCommodityId): BacktestLineOf {
   switch (commodity) {
     case 'corn':
@@ -107,7 +109,7 @@ export function backtestLineOf(commodity: ProcCommodityId): BacktestLineOf {
     case 'sugar':
       return { line: commodity, note: null }
     case 'feed_wheat':
-      return { line: 'milling_wheat', note: 'feed wheat reads the milling wheat path (one contract, CBOT ZW)' }
+      return { line: 'feed_wheat', note: "the CBOT ZW strip (a proxy) at feed wheat's own origin" }
     case 'malt':
       return { line: null, reason: `${NO_DECISION_BACKTEST} (malt: no listed future, priced by supplier contract)` }
     case 'molasses':

@@ -33,6 +33,19 @@
 //   overlay is priced (decision 4: the service prices it through optionOverlayFor, so its notes — the
 //   "budget priced … off …" one included — are kept); else the lead rule. 0 t → none. Never a collar or
 //   bare futures. A band that allows none of the proposed instruments gives a wait with 0 t, said.
+// - Calls are delta-counted (5b B2): the ladder counts an option at delta × its tonnes, so a call is
+//   sized at the top-up ÷ its delta in WHOLE lots (rounded up, so the minimum is reached), its own tonnes
+//   never above the band max (the room to the band's maximum: at full delta the call would be that much
+//   price protection) and its delta-equivalent cover never above the effective max; a top-up the band max
+//   holds below the minimum is said. When not one lot fits, the lead rule's instrument stands in, said.
+//   The card's `tonnes` are the call's own (whole lots × lot tonnes: what the seam drafts, what
+//   governance sizes the notional on); the sentence and the call chip state both the call's tonnes and
+//   its delta-equivalent cover (detail.coverT, what the 'after' CFaR adds). The clips judge a call's
+//   cover where the rule is about price protection (policy.ts). The band max is CUMULATIVE: the month's
+//   held calls (`heldCalls`: bought calls submitted, or approved and open on the ladder — their cover
+//   already in the gap) count at their full notional against it, as the new call's own tonnes do, so
+//   successive runs never pile call tonnes past the band max; the room and the held calls are said.
+//   Without `heldCalls` the bound is per card (the reading before; the service always passes it).
 // - Clips: policy.ts policyClip in the frozen order (the authority row routes, never shrinks). A call
 //   is judged on the line's hedge ceiling exactly as governance judges the drafted hedge (the ladder
 //   cell's derivativeT plus the call's whole lots × lot tonnes × delta): above it the approval routes to
@@ -56,19 +69,22 @@
 //   involved), else the line's OWN strategy backtest: passed when ladder_model's saving vs ratable has a
 //   CI lower bound > 0 AND a permutation p < 0.10; failed when one exists without that; untested
 //   without one. Expected saving and worst case are that backtest's ladder_model row (n = the months
-//   of its period, periodFrom → periodTo: the monthly saving vector spans it), else null.
+//   of its period, periodFrom → periodTo: the monthly saving vector spans it), else null. The backtest
+//   read is the latest one WITH results (repo.ts latestStrategyBacktests, 5b B3); a newer run that stored
+//   none is said beside the validation, on the validation chip ('· a newer strategy backtest (#N, as of
+//   D) stored no results: <its reason>').
 // - The counter-argument is the strongest contradicting chip (the weighted signals by weight × |score|
 //   first, then coverage and substitution); without one, what the engine cannot see (a failed backtest,
 //   gated signals) is said. The sentence follows Blueprint D:403's example.
-// PURE: windowScore, chooseInstrument, strategyBacktestRead, validationChip, awaitingChip,
-// unfixedBasisChip, recommend.
+// PURE: windowScore, chooseInstrument, callSize, strategyBacktestRead, backtestAttemptText,
+// validationChip, awaitingChip, unfixedBasisChip, recommend.
 import type { Provenance } from '../../../shared/api.js'
 import { PROC_COMMODITIES, bandFor, lotTonnes, monthOf, monthsAhead, type ApprovalLadder, type PolicyInstrument, type ProcCommodityId, type ProcPolicy } from '../../../shared/procurement.js'
 import type { ValidationStatus } from '../../../shared/procurement/forecast.js'
 import { SIGNAL_WEIGHTS, type CarryVerdict, type EvidenceChip, type RecommendationAction, type SignalKey, type StrategyBacktestResult, type StrategyInstrument } from '../../../shared/procurement/strategy.js'
 import { coverageChip, type CoverageGap } from './coverage.js'
 import type { OptionOverlay } from './options.js'
-import { MIN_TONNES, TONNES_EPS, isBinding, policyClip, tonnesEps, type HedgeCeilingCheck, type NotionalPrice, type ReleaseBlackout } from './policy.js'
+import { LOT_EPS, MIN_TONNES, TONNES_EPS, isBinding, policyClip, tonnesEps, type HedgeCeilingCheck, type HeldCalls, type NotionalPrice, type ReleaseBlackout } from './policy.js'
 import type { RecommendationInput } from './repo.js'
 import { clamp, fmtNum, fmtSigned, monthLabel, ordinal, pValueText, stanceFor, type SignalComponent } from './skillGate.js'
 import { valueThresholds } from './value.js'
@@ -209,6 +225,52 @@ export function chooseInstrument(input: {
 
 const STRATEGY_LABEL_SHORT: Record<ProposedInstrument, string> = { physical_fixed: 'fixed-price physical', cfr_basis_fix_futures: 'CFR basis contract', call: 'call' }
 
+/** A call sized on its delta (5b B2, header). */
+export interface CallSize {
+  /** The call's own tonnes: lots × lotT (the seam drafts max(1, round(tonnes ÷ lotT)) = lots of them). */
+  tonnes: number
+  lots: number
+  /** Tonnes per lot of the call's root (lotTonnes). */
+  lotT: number
+  /** The overlay's Black-76 delta. */
+  delta: number
+  /** The delta-equivalent cover the ladder counts: delta × tonnes. */
+  coverT: number
+  /** The cover the top-up asked for. */
+  wantedT: number
+  /** Why the call covers less than the top-up asks (the band max, or the max on its cover); null when it reaches it. */
+  capped: string | null
+  /** The largest call within both bounds, in tonnes (the size range's top). */
+  maxTonnes: number
+}
+
+/**
+ * The call that tops up `wantedT` of cover at `delta` (5b B2, header): the top-up ÷ delta in whole lots,
+ * rounded up so the minimum is reached; never above the band max — its own tonnes within `bandRoomT`,
+ * the room to the band's maximum (null: no band bound; the caller counts the held calls at their full
+ * notional in it, `heldNotionalT` naming them in the reason) — and its cover within `coverRoomT`, the
+ * room to the effective max. Refused, with the reason, when the delta adds no cover or not one lot
+ * fits. PURE.
+ */
+export function callSize(wantedT: number, delta: number, lotT: number, room: { bandRoomT: number | null; coverRoomT: number; heldNotionalT?: number | null }): { ok: true; size: CallSize } | { ok: false; reason: string } {
+  if (!Number.isFinite(wantedT) || wantedT < 0) throw new RangeError(`callSize: wantedT must be a finite number ≥ 0 (got ${wantedT})`)
+  if (!Number.isFinite(lotT) || !(lotT > 0)) throw new RangeError(`callSize: lotT must be a positive number (got ${lotT})`)
+  if (!Number.isFinite(delta) || !(delta > 0)) return { ok: false, reason: `the call's delta is ${fmtNum(delta, 2)}: it adds no cover` }
+  const perLot = delta * lotT
+  const wantedLots = Math.max(0, Math.ceil(wantedT / perLot - LOT_EPS))
+  const bandLots = room.bandRoomT == null ? Number.POSITIVE_INFINITY : Math.max(0, Math.floor(Math.max(0, room.bandRoomT) / lotT + LOT_EPS))
+  const coverLots = Math.max(0, Math.floor(Math.max(0, room.coverRoomT) / perLot + LOT_EPS))
+  const lots = Math.min(wantedLots, bandLots, coverLots)
+  const one = `one lot (${fmtNum(lotT, 2)} t, ${fmtNum(perLot, 0)} t of cover at delta ${fmtNum(delta, 2)})`
+  const held = room.heldNotionalT != null && room.heldNotionalT > 0 ? `, the ${fmtNum(room.heldNotionalT, 0)} t of calls already held counted at their full notional` : ''
+  if (!(lots >= 1)) {
+    return { ok: false, reason: bandLots < 1 ? `${one} does not fit within the band max (${fmtNum(Math.max(0, room.bandRoomT ?? 0), 0)} t of room${held})` : `${one} would take cover above the max (${fmtNum(Math.max(0, room.coverRoomT), 0)} t of room)` }
+  }
+  const tonnes = lots * lotT
+  const capped = lots >= wantedLots ? null : bandLots <= coverLots ? `capped at the band max: the call's own ${fmtNum(tonnes, 0)} t stay within the ${fmtNum(room.bandRoomT ?? 0, 0)} t of room to it${held}` : `capped at the max: its cover stays within the ${fmtNum(room.coverRoomT, 0)} t of room to it`
+  return { ok: true, size: { tonnes, lots, lotT, delta, coverT: delta * tonnes, wantedT, capped, maxTonnes: Math.min(bandLots, coverLots) * lotT } }
+}
+
 // ---------------------------------------------------------------------------
 // Validation: the line's strategy backtest (decision 2)
 // ---------------------------------------------------------------------------
@@ -228,18 +290,37 @@ export interface BacktestRead {
   pValue: number | null
   /** The validation chip's value (decision 2's wording). */
   text: string
+  /** 5b B3: a newer backtest run of the line that stored no results, and why — said beside the validation (validationChip); null when none. */
+  latestAttempt?: BacktestAttemptRead | null
+}
+
+/** A newer strategy backtest without results (repo.ts latestStrategyBacktests' latestAttempt, 5b B3). */
+export interface BacktestAttemptRead {
+  runId: number
+  asOf: string
+  reason: string
+}
+
+/** What the validation says beside itself of a newer backtest without results (5b B3). PURE. */
+export function backtestAttemptText(a: BacktestAttemptRead): string {
+  return `a newer strategy backtest (#${a.runId}, as of ${a.asOf}) stored no results: ${a.reason}`
 }
 
 const monthIdx = (m: string): number => Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7)) - 1
 const ciText = (lo: number, hi: number): string => `${fmtNum(lo, 0)}…${fmtNum(hi, 0)}`
 
 /**
- * The validation read of a line (decision 2) from its latest succeeded strategy backtest (null before
- * the first), with `untested` saying why there is none ('No strategy backtest yet', or the line's
- * explicit 'No decision backtest: …' state). PURE.
+ * The validation read of a line (decision 2) from its latest strategy backtest with results (repo.ts
+ * latestStrategyBacktests: null before the first), with `untested` saying why there is none ('No strategy
+ * backtest yet', or the line's explicit 'No decision backtest: …' state), and the newer run without
+ * results when the read carries one (5b B3: latestAttempt). PURE.
  */
-export function strategyBacktestRead(latest: { run: { id: number; asOf: string; summary?: Record<string, unknown> | null }; results: readonly StrategyBacktestResult[] } | null, untested: string): BacktestRead {
-  const none = (text: string, run: { id: number; asOf: string } | null = null): BacktestRead => ({ status: 'untested', runId: run?.id ?? null, asOf: run?.asOf ?? null, period: null, saving: null, worst12m: null, pValue: null, text })
+export function strategyBacktestRead(
+  latest: { run: { id: number; asOf: string; summary?: Record<string, unknown> | null }; results: readonly StrategyBacktestResult[]; latestAttempt?: { run: { id: number; asOf: string }; reason: string } | null } | null,
+  untested: string,
+): BacktestRead {
+  const attempt: BacktestAttemptRead | null = latest?.latestAttempt ? { runId: latest.latestAttempt.run.id, asOf: latest.latestAttempt.run.asOf, reason: latest.latestAttempt.reason } : null
+  const none = (text: string, run: { id: number; asOf: string } | null = null): BacktestRead => ({ status: 'untested', runId: run?.id ?? null, asOf: run?.asOf ?? null, period: null, saving: null, worst12m: null, pValue: null, text, latestAttempt: attempt })
   if (latest == null) return none(untested)
   const lm = latest.results.find((r) => r.strategy === 'ladder_model')
   if (lm == null) {
@@ -263,15 +344,16 @@ export function strategyBacktestRead(latest: { run: { id: number; asOf: string; 
     worst12m: lm.worst12m,
     pValue: p,
     text,
+    latestAttempt: attempt,
   }
 }
 
-/** The validation chip of a card (header): the line's strategy backtest. PURE. */
+/** The validation chip of a card (header): the line's strategy backtest, a newer run without results said beside it (5b B3). PURE. */
 export function validationChip(read: BacktestRead): EvidenceChip {
   return {
     kind: 'forecast',
     label: VALIDATION_CHIP_LABEL,
-    value: read.text,
+    value: read.latestAttempt ? `${read.text} · ${backtestAttemptText(read.latestAttempt)}` : read.text,
     asOf: read.asOf,
     stance: read.status === 'passed' ? 'supports' : read.status === 'failed' ? 'neutral' : 'absent',
     modeled: true,
@@ -343,9 +425,9 @@ export interface RecommendInput {
   asOf: string
   policyVersion: number
   policy: ProcPolicy
-  /** The month's gap after decision 20's netting (coverage.ts coverageGapAt(cell, ladder + awaiting + unfixed basis, awaiting)). */
+  /** The month's gap after decision 20's netting (coverage.ts coverageGapAt(cell, ladder + awaiting + unfixed basis, awaiting, unfixed basis)). */
   gap: CoverageGap
-  /** The band's own maximum, % of P50 (cell.band.maxPct): the max clip. */
+  /** The band's own maximum, % of P50 (cell.band.maxPct): the max clip, and a call's size bound (5b B2). */
   bandMaxPct: number | null
   signals: RecommendSignals
   /** The month's subjects awaiting approval (their tonnes are already in the gap). */
@@ -354,6 +436,12 @@ export interface RecommendInput {
   unfixedBasis?: readonly UnfixedBasis[]
   /** The month's delta-adjusted derivative tonnes on the ladder (CoverageCell.derivativeT): a call's hedge ceiling. Absent: 0. */
   derivativeT?: number | null
+  /**
+   * The month's held calls (5b B2, cumulative; header): bought option calls submitted, or approved and
+   * open on the ladder — their cover is already in the gap. A new call's band-max room counts them at
+   * their full notional. Absent or null: none (the bound is then per card).
+   */
+  heldCalls?: HeldCalls | null
   /** The substitution chip and its lean (corn and feed wheat). */
   substitution?: { chip: EvidenceChip; lean: number | null } | null
   backtest: BacktestRead
@@ -389,6 +477,10 @@ export interface RecommendDetail extends WindowScore {
   blackout: boolean
   /** Evidence chips that support the action (confidence). */
   supporting: number
+  /** The call as sized on its delta (5b B2); null unless the card is a call. */
+  call: CallSize | null
+  /** The cover the final tonnes add on the ladder: delta × tonnes for a call (5b B2), the tonnes for a physical instrument; what the 'after' CFaR counts. */
+  coverT: number
 }
 
 export type RecommendResult = { ok: true; recommendation: RecommendationInput; detail: RecommendDetail } | { ok: false; month: string; reason: string }
@@ -461,8 +553,25 @@ export function recommend(input: RecommendInput): RecommendResult {
 
   // The instrument (decisions 6 and 11, 5a).
   const wantsCall = action === 'wait' && raw > 0 && valueRestrict
-  const choice = chooseInstrument({ line, lead, allowed: band?.allowedInstruments ?? [], carryHint: signals.carry.gated ? null : signals.carry.instrumentHint, wantsCall, overlay: input.overlay, bucket })
+  const instrumentInput = { line, lead, allowed: band?.allowedInstruments ?? [], carryHint: signals.carry.gated ? null : signals.carry.instrumentHint, overlay: input.overlay, bucket }
+  let choice = chooseInstrument({ ...instrumentInput, wantsCall })
   const callWanted = wantsCall && (band?.allowedInstruments ?? []).includes('call') && futuresPriced(line) ? { tonnes: raw } : null
+  // 5b B2 (header): a call is sized on its delta, in whole lots, within the band max — the month's held calls counted
+  // there at their full notional (cumulative); when not one lot fits, the lead rule.
+  const held = input.heldCalls ?? null
+  if (held != null && (!Number.isFinite(held.notionalT) || held.notionalT < 0 || !Number.isFinite(held.coverT) || held.coverT < 0)) throw new RangeError(`recommend: heldCalls must carry finite tonnes ≥ 0 (got ${held.notionalT} t of notional, ${held.coverT} t of cover)`)
+  const heldBeyondT = held ? Math.max(0, held.notionalT - held.coverT) : 0
+  const bandRoomT = input.bandMaxPct != null && g.r50 > 0 ? Math.max(0, (input.bandMaxPct / 100) * g.r50 - g.protectedT - heldBeyondT) : null
+  let call: CallSize | null = null
+  if (choice.instrument === 'call' && input.overlay?.priced) {
+    if (held != null && held.notionalT > 0) notes.push(`calls already held for ${monthLabel(g.month)}: ${tt(held.notionalT)} t (${tt(held.coverT)} t of cover counted), at their full notional against a new call's band max (5b B2, cumulative)`)
+    const sized = callSize(raw, input.overlay.delta, lotTonnes(input.overlay.root), { bandRoomT, coverRoomT: Math.max(0, g.gapToMaxT!), heldNotionalT: heldBeyondT > 0 ? held!.notionalT : null })
+    if (sized.ok) call = sized.size
+    else {
+      const fallback = chooseInstrument({ ...instrumentInput, wantsCall: false })
+      choice = { instrument: fallback.instrument, notes: [...choice.notes, `no call: ${sized.reason}`, ...fallback.notes] }
+    }
+  }
   const notional: NotionalPrice =
     choice.instrument === 'call' && input.overlay?.priced
       ? { priceUsdT: input.overlay.forward.usdT, usdPhp: input.notional?.usdPhp ?? null, label: `the ${input.overlay.contract.symbol} forward` }
@@ -484,7 +593,11 @@ export function recommend(input: RecommendInput): RecommendResult {
       asOf,
       action,
       instrument: choice.instrument ?? 'none',
-      tonnes: raw,
+      // A call's own tonnes (whole lots), judged at its delta where a rule is about price protection, the held calls at their full notional against its band max (5b B2).
+      tonnes: call ? call.tonnes : raw,
+      delta: call?.delta ?? null,
+      lotT: call?.lotT ?? null,
+      heldCalls: call ? held : null,
       r50: g.r50,
       r10: g.r10,
       protectedT: g.protectedT,
@@ -507,13 +620,19 @@ export function recommend(input: RecommendInput): RecommendResult {
   if (tonnes === 0 && raw > 0 && rule !== 'no_instrument') [action, rule] = ['wait', 'clipped']
   const instrument: StrategyInstrument = tonnes > 0 && choice.instrument ? choice.instrument : 'none'
   const direction: 1 | -1 = action === 'buy_now' || action === 'layer' ? 1 : -1
+  // 5b B2: a call's cover is delta × its own tonnes (the ladder's count); a physical tonne is a tonne of cover.
+  const callCard = instrument === 'call' && call != null ? call : null
+  const coverT = callCard ? callCard.delta * tonnes : tonnes
+  const lots = callCard ? Math.round(tonnes / callCard.lotT) : null
+  if (callCard) notes.push(`call: ${fmtNum(lots!, 0)} lots × ${fmtNum(callCard.lotT, 2)} t = ${tt(tonnes)} t at delta ${fmtNum(callCard.delta, 2)}: ${tt(coverT)} t of cover, as the ladder counts an option (5b B2)${callCard.capped ? `; ${callCard.capped}` : ''}`)
 
-  // Tranches and the size range.
+  // Tranches and the size range (a call's in its own tonnes: the smallest reaching the minimum, the largest within its bounds).
   const count = tonnes > 0 ? clamp(Math.round(tonnes / PARCEL_T[line]), 1, MAX_TRANCHES) : 0
   const tranches = tonnes > 0 ? { count, cadenceDays: TRANCHE_CADENCE_DAYS, completeBy: addDays(clipped.trancheStart, count * TRANCHE_CADENCE_DAYS) } : { count: 0, cadenceDays: 0, completeBy: asOf }
   let hi = Math.max(0, g.gapToMaxT!)
   if (valueRestrict) hi = Math.min(hi, Math.max(0, g.gapToTargetT!))
-  const lo = Math.min(g.minTopUpT!, tonnes)
+  if (callCard) hi = Math.min(callCard.maxTonnes, Math.floor(hi / (callCard.delta * callCard.lotT) + LOT_EPS) * callCard.lotT)
+  const lo = callCard ? tonnes : Math.min(g.minTopUpT!, tonnes)
   const range: [number, number] = [lo, Math.max(hi, tonnes, lo)]
 
   // Evidence (header): the signals re-stanced for a wait or a hold, coverage, awaiting, unfixed basis, substitution, the call, validation.
@@ -529,7 +648,7 @@ export function recommend(input: RecommendInput): RecommendResult {
       ? {
           kind: 'value',
           label: `Cap-at-budget call (${input.overlay.contract.symbol})`,
-          value: `strike ${fmtNum(input.overlay.strike.quote, 2)} ${input.overlay.unit} (the budget's futures leg), premium ${fmtNum(input.overlay.premium.quote, 2)} ${input.overlay.unit} (${fmtNum(input.overlay.premium.usdT, 2)} USD/t), delta ${fmtNum(input.overlay.delta, 2)} — Black-76, modeled`,
+          value: `strike ${fmtNum(input.overlay.strike.quote, 2)} ${input.overlay.unit} (the budget's futures leg), premium ${fmtNum(input.overlay.premium.quote, 2)} ${input.overlay.unit} (${fmtNum(input.overlay.premium.usdT, 2)} USD/t), delta ${fmtNum(input.overlay.delta, 2)} — Black-76, modeled; ${fmtNum(lots ?? 0, 0)} lots (${tt(tonnes)} t) count as ${tt(coverT)} t of cover (delta-adjusted, as the ladder counts an option)`,
           asOf: input.overlay.forward.date,
           stance: 'neutral',
           modeled: true,
@@ -575,7 +694,12 @@ export function recommend(input: RecommendInput): RecommendResult {
       head = words ? `Layer in ${tt(tonnes)} t of ${mon} ${words.via}${words.fix} ${trancheText}` : noInstrument
       break
     case 'wait_topup':
-      head = words ? `Wait on ${mon} but top up ${tt(tonnes)} t to the minimum ${words.via}${words.fix} ${trancheText}` : noInstrument
+      // 5b B2: a call states its own tonnes and the cover they count for.
+      head = !words
+        ? noInstrument
+        : callCard
+          ? `Wait on ${mon} but top up ${tt(coverT)} t of cover ${callCard.capped ? `of the ${tt(callCard.wantedT)} t to the minimum (${callCard.capped})` : 'to the minimum'} via a cap-at-budget call on ${tt(tonnes)} t (${fmtNum(lots!, 0)} lots at delta ${fmtNum(callCard.delta, 2)}) ${trancheText}`
+          : `Wait on ${mon} but top up ${tt(tonnes)} t to the minimum ${words.via}${words.fix} ${trancheText}`
       break
     case 'wait_signals':
       head = `Wait on ${mon}: the signals lean against buying (score ${fmtSigned(ws.S)}) and cover sits at or above the minimum (${cur})`
@@ -651,6 +775,8 @@ export function recommend(input: RecommendInput): RecommendResult {
       trancheStart: clipped.trancheStart,
       blackout: clipped.blackout,
       supporting,
+      call: callCard,
+      coverT,
     },
   }
 }

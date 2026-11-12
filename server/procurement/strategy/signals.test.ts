@@ -630,7 +630,7 @@ function cell(over: Partial<CoverageCell> = {}): CoverageCell {
 describe('coverage gap (PURE)', () => {
   it('shares of P50 on the effective corridor, the reachable target and the tonnes', () => {
     const g = coverageGap(cell())
-    expect(g).toMatchObject({ lead: 4, bucket: 'M3-4', current: 0.52, target: 0.85, bandTarget: 0.85, min: 0.7, max: 0.94, p10Cap: 0.94, belowMin: true, aboveMax: false, modeled: true, awaitingT: 0, protectedT: 520 })
+    expect(g).toMatchObject({ lead: 4, bucket: 'M3-4', current: 0.52, target: 0.85, bandTarget: 0.85, min: 0.7, max: 0.94, p10Cap: 0.94, belowMin: true, aboveMax: false, modeled: true, awaitingT: 0, unfixedT: 0, protectedT: 520 })
     expect(g.gapToTarget).toBeCloseTo(0.33, 12)
     expect(g.gapToMax).toBeCloseTo(0.42, 12)
     expect(g.gapToTargetT).toBeCloseTo(330, 9)
@@ -709,6 +709,27 @@ describe('coverage gap (PURE)', () => {
     expect(coverageChip(held, { asOf: AS_OF, policyVersion: 1 }).chip.value).toBe('52.0 % of P50 1,000 t (target 85 %, min 70 %, max 80 %: target capped at 80 % by the P10 cap)')
     // A fractional cap prints to one decimal, as the field holds it.
     expect(coverageChip(coverageGap(cell({ p10CapPct: 93.75, effectiveMaxPct: 93.75 })), { asOf: AS_OF, policyVersion: 1 }).chip.value).toBe('52.0 % of P50 1,000 t (target 85 %, min 70 %, max 93.8 %)')
+  })
+
+  it('5b B5: the unfixed basis tonnes are kept on the gap and said on the chip, after the tonnes awaiting approval', () => {
+    // 520 t on the ladder + 300 t awaiting approval + 75 t on basis with its futures not fixed.
+    const g = coverageGapAt(cell(), 895, 300, 75)
+    expect(g).toMatchObject({ protectedT: 895, awaitingT: 300, unfixedT: 75, current: 0.895, belowMin: false })
+    expect(coverageGap(cell(), { awaitingT: 300, unfixedT: 75 })).toEqual(g)
+    expect(coverageChip(g, { asOf: AS_OF, policyVersion: 1 }).chip.value).toBe('89.5 % of P50 1,000 t (target 85 %, min 70 %, max 94 %, 300 t awaiting approval counted, 75 t on basis unfixed counted)')
+    // The unfixed tonnes alone; the default of every caller that passes none (strategies.ts's synthetic cells) is 0, never said.
+    const alone = coverageGap(cell(), { unfixedT: 75 })
+    expect(alone).toMatchObject({ protectedT: 595, awaitingT: 0, unfixedT: 75 })
+    expect(coverageChip(alone, { asOf: AS_OF, policyVersion: 1 }).chip.value).toBe('59.5 % of P50 1,000 t (target 85 %, min 70 %, max 94 %, 75 t on basis unfixed counted)')
+    expect(coverageGapAt(cell(), 520).unfixedT).toBe(0)
+    // Behind the cap clause, the clauses follow it as the awaiting one does.
+    const capPct = (100 * 700) / 3000
+    const capped = cell({ r50: 3000, r10: 700, p10CapPct: capPct, effectiveMaxPct: capPct, effectiveMinPct: capPct, status: 'capped', priceProtectedT: 100 })
+    expect(coverageChip(coverageGap(capped, { awaitingT: 500, unfixedT: 100 }), { asOf: AS_OF, policyVersion: 1 }).chip.value).toBe(
+      '23.3 % of P50 3,000 t (target 85 %, min 70 %, max 23.3 %: target and min capped at 23.3 % by the P10 cap; 500 t awaiting approval counted; 100 t on basis unfixed counted)',
+    )
+    expect(() => coverageGap(cell(), { unfixedT: -1 })).toThrow(/unfixedT/)
+    expect(() => coverageGap(cell(), { unfixedT: Number.NaN })).toThrow(/unfixedT/)
   })
 })
 

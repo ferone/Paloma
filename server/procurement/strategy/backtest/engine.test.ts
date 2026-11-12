@@ -6,7 +6,7 @@ import { publishedAtFor, type CotReport } from '../../../macro/cot.js'
 import { upsertCotReports } from '../../../macro/cot-repo.js'
 import { contractExpiry } from '../../../quant/universe/contracts.js'
 import type { SeriesPoint } from '../../../quant/types/index.js'
-import { DEFAULT_POLICY, addMonths, lotTonnes, monthEnd, monthRange, monthsAhead, type FreightRoute, type RequirementLine } from '../../../../shared/procurement.js'
+import { DEFAULT_POLICY, addMonths, lotTonnes, monthEnd, monthOf, monthRange, monthsAhead, type FreightRoute, type RequirementLine } from '../../../../shared/procurement.js'
 import { freightUsdT } from '../../../../shared/procurement/landedCost.js'
 import { mulberry32 } from '../../../../shared/procurement/rng.js'
 import type { EvidenceChip, SignalKey, StrategyBacktestResult } from '../../../../shared/procurement/strategy.js'
@@ -22,12 +22,10 @@ import { latestStrategyBacktests, listStrategyRuns, readStrategyBacktests } from
 import { NO_STRATEGY_BACKTEST, StrategyAsOfError, noBacktestReason } from '../service.js'
 import {
   BACKTEST_RUN_LINES,
-  FEED_WHEAT_ROUTE,
   FORECAST_GATED_IN_BACKTEST,
   MIN_DELIVERY_MONTHS,
   backtestLine,
   backtestViewOf,
-  feedWheatPath,
   pointInTimeSignals,
   runStrategyBacktest,
   seasonalFolds,
@@ -35,6 +33,7 @@ import {
   type SeasonalFold,
   type StrategyBacktestSummary,
 } from './engine.js'
+import { PATH_LANES, buildLandedPath, landedPath, pathFxSeries, type LandedPath, type PathLane } from './paths.js'
 import type { RegimeWindow } from './regimes.js'
 import type { PriceGrid } from './strategies.js'
 
@@ -453,34 +452,41 @@ describe('runStrategyBacktest (reader)', () => {
     expect(listStrategyRuns({ kind: 'backtest' })).toEqual([])
   })
 
-  it('lands feed wheat from its budget origin on the route the landed resolver ships it on', () => {
-    upsertDailyBars([{ symbol: 'PHP=X', date: '2026-11-11', close: 63.04, source: 'yahoo' }])
-    const r = resolveLandedInput({ commodity: 'feed_wheat', origin: 'AU', month: '2026-11', asOf: AS_OF, price: { basis: 'fob', value: 1, currency: 'USD' } })
-    const route = listFreightRoutes().find((x) => x.id === FEED_WHEAT_ROUTE) as FreightRoute
-    expect(route).toBeDefined()
-    expect(r.input?.freightUsdT).toBe(freightUsdT(route, null).value)
-  })
-
-  it('builds feed wheat’s own path: the ZW strip at AU with the feed-wheat basis (not milling wheat’s) and feed wheat’s frozen legs', () => {
-    // The ZW strip of 2024-01: its covering contracts closing on 2024-01-20; Yahoo PHP=X at the origin and today.
+  /** The ZW strip of 2024-01 (its covering contracts closing on 2024-01-20) and Yahoo PHP=X at that origin and today. */
+  const zwStrip = (): TargetBar[] => {
     const symbols = [...new Set(Array.from({ length: H }, (_, k) => contractSymbol('ZW', tradingCoverMonth('ZW', addMonths('2024-01', k + 1)))))]
-    const bars: TargetBar[] = symbols.map((symbol) => ({ symbol, date: '2024-01-20', close: 600 }))
     upsertDailyBars([
       { symbol: 'PHP=X', date: '2024-01-31', close: 56, source: 'yahoo' },
       { symbol: 'PHP=X', date: '2026-11-11', close: 63.04, source: 'yahoo' },
     ])
-    const policy = { version: 1, policy: DEFAULT_POLICY, setBy: 'test', setAt: '2026-11-10T00:00:00Z', note: null }
-    const path = feedWheatPath(AS_OF, bars, policy)
-    expect(path).toMatchObject({ root: 'ZW', origin: 'AU', routeId: FEED_WHEAT_ROUTE, fxSource: 'Yahoo PHP=X (indicative)' })
+    return symbols.map((symbol) => ({ symbol, date: '2024-01-20', close: 600 }))
+  }
+
+  it('builds feed wheat’s own path through paths.ts (5b B4): the ZW strip at AU with the feed-wheat basis (not milling wheat’s) and feed wheat’s frozen legs', () => {
+    const bars = zwStrip()
+    const path = landedPath('feed_wheat', { asOf: AS_OF, bars })
+    expect(path).toMatchObject({ line: 'feed_wheat', root: 'ZW', origin: 'AU', routeId: PATH_LANES.feed_wheat.routeId, fxSource: 'Yahoo PHP=X (indicative)' })
     const jan = path.months.find((m) => m.month === '2024-01')!
     expect(jan.basis).toEqual({ usdT: DEFAULT_POLICY.defaultBasis.feed_wheat!.AU.usdT, stamp: null, source: 'policy v1 defaultBasis feed_wheat AU' })
     expect(DEFAULT_POLICY.defaultBasis.feed_wheat!.AU.usdT).not.toBe(DEFAULT_POLICY.defaultBasis.milling_wheat!.AU.usdT)
-    expect(jan.freight.usdT).toBe(freightUsdT(listFreightRoutes().find((x) => x.id === FEED_WHEAT_ROUTE) as FreightRoute, null).value)
+    expect(jan.freight.usdT).toBe(freightUsdT(listFreightRoutes().find((x) => x.id === 'australia_kwinana') as FreightRoute, null).value)
     const zwUsdT = usdPerTonne('wheat', 600)!
     expect(jan.cells.every((c) => c.fobUsdT != null && Math.abs(c.fobUsdT - (zwUsdT + 25)) < 1e-9 && c.landedPhpT != null && c.gap == null)).toBe(true)
     expect(path.modeledComponents.find((c) => c.startsWith('contract_price ('))).toMatch(/policy default FOB basis 25 USD\/t at AU \(policy v1: Australian feed wheat over CBOT, modeled\)/)
     expect(path.modeledComponents.some((c) => /params feed_wheat:/.test(c))).toBe(true)
-    expect(path.notes.at(-1)).toMatch(/^feed wheat's own lane: the CBOT ZW strip \(a proxy\) landed from AU on australia_kwinana/)
+  })
+
+  it('the feed-wheat lane lands, cell for cell, what the retired engine assembly landed (5b B4: the rows a backtest computes from it are unchanged)', () => {
+    const bars = zwStrip()
+    const lane = landedPath('feed_wheat', { asOf: AS_OF, bars })
+    const retired = retiredFeedWheatPath(AS_OF, bars)
+    expect(lane.months.length).toBeGreaterThan(30)
+    expect(lane.months.flatMap((m) => m.cells).filter((c) => c.landedPhpT != null).length).toBeGreaterThanOrEqual(H)
+    // Everything the grid, the costs, the carry rate and the rows read: identical (only the line key and its basis label differ).
+    expect(figures(lane)).toEqual(figures(retired))
+    expect(retired.line).toBe('milling_wheat')
+    expect(retired.months[0].basis.source).toBe('policy v1 defaultBasis milling_wheat AU')
+    expect(lane.months[0].basis.source).toBe('policy v1 defaultBasis feed_wheat AU')
   })
 
   it('runs corn end to end on a seeded store: five rows, every shift, the summary, the validation read', async () => {
@@ -550,22 +556,86 @@ describe('runStrategyBacktest (reader)', () => {
     othersAsUsual(res.lines)
     expect(res.summary).toContain(' · failed: corn (test: createStrategyRun refused for corn)')
   })
+
+  it('runs feed wheat end to end on its own lane (5b B4): its own run and rows, the ZW strip landed from AU with the feed-wheat basis', async () => {
+    seedCorn({ root: 'ZW', requirements: false })
+    upsertRequirements(monthRange('2026-11', 12).map((month, i) => ({ id: `R-fw-${month}`, entityId: 'bmeg', commodity: 'feed_wheat', month, scenario: 'base', source: 'modeled', p10: 18_000 + i, p50: 20_000 + 100 * i, p90: 24_000 + i, derivation: null, modelId: null, asOf: '2026-11-01', tag: 'live' })))
+    const res = await runStrategyBacktest(undefined, { asOf: AS_OF, today: AS_OF, line: 'feed_wheat', bootstrapDraws: 100 })
+    expect(res.lines[0]).toMatchObject({ line: 'feed_wheat', status: 'succeeded' })
+    const latest = latestStrategyBacktests('feed_wheat')!
+    expect(latest.run).toMatchObject({ id: res.lines[0].runId, commodity: 'feed_wheat', status: 'succeeded' })
+    expect(latest.results.map((r) => r.strategy)).toEqual(['ratable', 'budget_lock', 'ladder_time', 'ladder_model', 'perfect_foresight'])
+    expect(latest.results.every((r) => r.commodity === 'feed_wheat')).toBe(true)
+    const s = latest.run.summary as unknown as StrategyBacktestSummary
+    expect(s.path).toMatchObject({ line: 'feed_wheat', lane: 'feed_wheat lane (backtest/paths.ts PATH_LANES)', origin: 'AU', routeId: 'australia_kwinana' })
+    // The policy basis prices every month (no 'basis' gap; a frozen-leg gap of the params rows is the resolver's own).
+    expect(s.path!.missing).not.toContain('basis')
+    expect(latest.results[0].modeledComponents.find((c) => c.startsWith('contract_price ('))).toMatch(/policy default FOB basis 25 USD\/t at AU/)
+    // Milling wheat's backtest is not feed wheat's: none was run for it.
+    expect(latestStrategyBacktests('milling_wheat')).toBeNull()
+  }, 60_000)
 })
+
+/** The figures of a landed path the decision backtest reads (the grid, the costs' and carry's FX, the modeled components): never its labels. */
+function figures(p: LandedPath) {
+  return {
+    root: p.root,
+    origin: p.origin,
+    routeId: p.routeId,
+    fxSource: p.fxSource,
+    missing: p.missing,
+    modeledComponents: p.modeledComponents,
+    months: p.months.map((m) => ({ month: m.month, origin: m.origin, basis: m.basis.usdT, stamp: m.basis.stamp, freight: m.freight, fx: m.fx, cells: m.cells.map((c) => ({ ...c })) })),
+  }
+}
+
+/**
+ * The feed-wheat path engine.ts assembled before 5b B4 (its retired feedWheatPath, minus the relabelling of
+ * the basis words): the ZW strip under milling wheat's line key, landed at feed wheat's origin and route
+ * with the policy's feed-wheat basis and feed wheat's frozen legs. Kept here only as the reference the
+ * paths.ts lane must land identically.
+ */
+function retiredFeedWheatPath(asOf: string, bars: readonly TargetBar[]): LandedPath {
+  const lane: PathLane = { line: 'milling_wheat', origin: 'AU', routeId: 'australia_kwinana', basisSeries: null }
+  const lastComplete = addMonths(monthOf(asOf), -1)
+  const firstBar = bars.reduce<string | null>((d, b) => (d == null || b.date < d ? b.date : d), null)
+  const from = firstBar ? monthOf(firstBar) : lastComplete
+  const months = from <= lastComplete ? monthRange(from, monthsAhead(from, lastComplete) + 1) : []
+  const def = DEFAULT_POLICY.defaultBasis.feed_wheat!.AU
+  const route = listFreightRoutes().find((r) => r.id === lane.routeId) ?? null
+  if (route?.proxySeries) throw new Error('the reference assumes the Kwinana route has no freight proxy (its fixed estimate)')
+  const fx = months.length ? pathFxSeries(monthEnd(months[0]), asOf) : { source: null, points: [] }
+  const r = resolveLandedInput({ commodity: 'feed_wheat', origin: 'AU', month: monthOf(asOf), asOf, fxKind: 'spot', price: { basis: 'fob', value: 1, currency: 'USD' } })
+  return buildLandedPath({
+    lane,
+    asOf,
+    months,
+    bars,
+    basisSeries: null,
+    defaultBasis: { usdT: def.usdT, note: def.note, policyVersion: 1 },
+    route,
+    freightProxy: null,
+    fx,
+    frozen: { input: r.input, missing: r.missing, notes: r.notes, sources: r.sources.filter((s) => !s.startsWith('given price')) },
+  })
+}
 
 /**
  * A corn store of bars `from` … `to` (default 2014-01 … 2021-12): ZC contracts of the years around them
  * (2013-H … 2022-Z by default) with closes every other day, the Gulf basis, Yahoo PHP=X, CPI, CORN COT and,
- * unless `requirements` is false, the corn requirement profile.
+ * unless `requirements` is false, the corn requirement profile. `root: 'ZW'` seeds the same shape on the
+ * wheat root (ZW contracts and closes, WHEAT_SRW COT) for the wheat lines.
  */
-function seedCorn(o: { from?: string; to?: string; requirements?: boolean } = {}): void {
+function seedCorn(o: { from?: string; to?: string; requirements?: boolean; root?: 'ZC' | 'ZW' } = {}): void {
   const from = o.from ?? '2014-01'
   const to = o.to ?? '2021-12'
+  const root = o.root ?? 'ZC'
   const pad = (n: number): string => String(n).padStart(2, '0')
   const contracts: ContractRow[] = []
   for (let y = Number(from.slice(0, 4)) - 1; y <= Number(to.slice(0, 4)) + 1; y++) {
     for (const m of [3, 5, 7, 9, 12]) {
-      const e = contractExpiry('ZC', m, y)
-      contracts.push({ symbol: contractSymbol('ZC', `${y}-${pad(m)}`), root: 'ZC', year: y, month: m, lastTrade: e?.lastTrade ?? null, firstNotice: e?.firstNotice ?? null })
+      const e = contractExpiry(root, m, y)
+      contracts.push({ symbol: contractSymbol(root, `${y}-${pad(m)}`), root, year: y, month: m, lastTrade: e?.lastTrade ?? null, firstNotice: e?.firstNotice ?? null })
     }
   }
   upsertContracts(contracts)
@@ -590,7 +660,7 @@ function seedCorn(o: { from?: string; to?: string; requirements?: boolean } = {}
   upsertDailyBars(monthRange('2013-12', 156).map((m, i) => ({ symbol: 'PHP=X', date: monthEnd(m), close: 48 + i / 25, source: 'yahoo' })))
   const reports: CotReport[] = Array.from({ length: 520 }, (_, i) => {
     const reportDate = new Date(Date.UTC(2012, 0, 3) + i * 7 * 86_400_000).toISOString().slice(0, 10)
-    return { market: 'CORN', report: 'disagg', reportDate, publishedAt: publishedAtFor(reportDate), openInterest: 1_000_000, positions: { mm: { long: 300_000 + 150_000 * Math.sin(i / 9), short: 300_000 } } }
+    return { market: root === 'ZC' ? 'CORN' : 'WHEAT_SRW', report: 'disagg', reportDate, publishedAt: publishedAtFor(reportDate), openInterest: 1_000_000, positions: { mm: { long: 300_000 + 150_000 * Math.sin(i / 9), short: 300_000 } } }
   })
   upsertCotReports(reports)
   const rows: RequirementLine[] = monthRange('2026-11', 12).map((month, i) => ({ id: `R-bmeg-${month}`, entityId: 'bmeg', commodity: 'corn', month, scenario: 'base', source: 'modeled', p10: 80_000 + i, p50: 90_000 + 1_000 * i, p90: 110_000 + i, derivation: null, modelId: null, asOf: '2026-11-01', tag: 'live' }))

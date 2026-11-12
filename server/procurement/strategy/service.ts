@@ -27,22 +27,35 @@
 //   the ladder prices a counted basis or to-be-fixed contract only through its fixations, so its UNFIXED
 //   tonnes are counted as covered too (the "On basis, futures not fixed" chip): an approved CFR basis
 //   contract whose futures are not fixed yet is never bought again. Both enter the gap through
-//   coverageGapAt(cell, ladder + awaiting + unfixed, awaiting). The CFaR counts neither (the ladder's
-//   approved price protection only).
+//   coverageGapAt(cell, ladder + awaiting + unfixed, awaiting, unfixed), so the coverage chip says both
+//   ('…, N t awaiting approval counted, N t on basis unfixed counted': 5b B5). The CFaR counts neither
+//   (the ladder's approved price protection only).
 // - Signals: the U2 readers at the as-of with the run's policy version; the forecast cell per month
 //   at the origin-based h (decision 1); the substitution chip for corn and feed wheat from one read per
-//   run; the line's OWN latest strategy backtest for validation, expected saving and worst case (5a:
-//   sugar, molasses, ethanol and malt state why they have none). The sizing price of the authority rule
-//   is the coverage reference of the month (coverage.ts referenceUsdTFor: the budget known at the as-of,
+//   run; the line's OWN latest strategy backtest WITH results for validation, expected saving and worst
+//   case (5b B3: a newer run without results is said beside the validation; 5a: sugar, molasses, ethanol
+//   and malt state why they have none). 5b B1: an SRA-regulated line (sugar, molasses) never acts on a
+//   world price — its value, carry and COT are gated with REGULATED_WORLD_PRICE_REASON (regulatedGate),
+//   once, before anything reads them, and so are its seasonal windows (ICE No. 11's SB.out) and its
+//   forecast tilt (the ICE No. 11 fan): B1's headline and "its cards follow the coverage gap" hold only
+//   with every world-price component gated (the windows and the forecast's own reading stay shown). Feed
+//   wheat keeps its ZW signals (ZW prices its landed cost). The sizing price of the authority rule is the coverage
+//   reference of the month (coverage.ts referenceUsdTFor: the budget known at the as-of,
 //   else the landed strip at the budget origin, USD/t) at the governance FX (fx.ts governanceFx: the
 //   budget rate) — the tier governance would name; governance re-sizes the drafted subject at submit.
-//   A wait's call is priced through optionOverlayFor (decision 4), its notes kept, and judged on the
-//   line's hedge ceiling against the cell's derivativeT as governance judges it (policy.ts). What each
-//   stored card was sized on (ladder, price, rate, notional, breach) is kept in the summary's `sizing`.
+//   A wait's call is priced through optionOverlayFor (decision 4), its notes kept, sized on its delta in
+//   whole lots within the band max (5b B2, recommend.ts) and judged on the line's hedge ceiling against
+//   the cell's derivativeT as governance judges it (policy.ts). The band max of a call is cumulative:
+//   the month's held calls (heldCallsByMonth: bought calls submitted, or approved and open on the ladder)
+//   count at their full notional against it, so successive runs never pile call tonnes past it. What
+//   each stored card was sized on (ladder, price, rate, notional, breach, cover, delta) is kept in the
+//   summary's `sizing`, the held calls in `heldCalls`.
 // - CFaR (decision 4): simulateGroup (jobs.ts) over the LINE's ladder alone, the exposure's marks of
-//   every root, the run's seed and paths; "after" adds each month's recommended tonnes to its
-//   price-protected tonnes. simulateGroup is imported at call time: jobs.ts registers this job and
-//   imports this file, so a static import would be a module cycle. Stored in the run summary
+//   every root, the run's seed and paths; "after" adds each month's recommended COVER to its
+//   price-protected tonnes (5b B2: a call at delta × its tonnes, as the ladder will count it; the
+//   netting of a submitted call is delta-adjusted the same way). simulateGroup is imported at call
+//   time: jobs.ts registers this job and imports this file, so a static import would be a module
+//   cycle. Stored in the run summary
 //   (StrategyRunSummary.cfar, the 'before' CFaR95 beside it), never re-simulated on a read.
 // - The artifact is rebuilt from the latest succeeded recommend run of EVERY line (a one-line run never
 //   erases the other assets): per asset the first recommendation with tonnes or a binding clip across
@@ -52,9 +65,9 @@
 // - Value triggers (decision 17): per line, value_trigger_buy at or below the buy percentile and
 //   value_trigger_restrict at or above the restrict one, key '<kind>:<line>:', the book's tag; every
 //   other open row of those two kinds for the line is resolved (openAlerts + resolveAlert, line by line:
-//   never another line's, never another kind). A SCORED value only: malt's cash proxy (stance null) never
-//   alerts, while sugar and feed wheat do alert on their ICE No. 11 and ZW proxies (5a's "proxies never
-//   drive an action" read as malt's unscored cash proxy and the lines without a price series). Only the
+//   never another line's, never another kind). A SCORED value only: malt's cash proxy (stance null) and
+//   an SRA-regulated line's B1-gated ICE No. 11 value never alert — the sync still runs on the gated value,
+//   so an open trigger of such a line is resolved — while feed wheat alerts on its ZW proxy. Only the
 //   line's LATEST run syncs them (latestStrategyRun after the commit): a backdated run leaves the live
 //   alerts as they are, and says so (StrategyLineResult.triggersNotSynced, the job summary), as it does
 //   when the sync throws (the line's run stays succeeded).
@@ -85,7 +98,7 @@ import {
 } from '../../../shared/procurement.js'
 import { ARTIFACTS, type ProcurementStrategyLite } from '../../../shared/artifacts.js'
 import type { CfarSide, CfarView, WindowCalendarView } from '../../../shared/procurement-views.js'
-import { SIGNAL_WEIGHTS, type BuyWindow, type CarryRead, type RecommendationAction, type SignalKey } from '../../../shared/procurement/strategy.js'
+import { SIGNAL_WEIGHTS, type BuyWindow, type CarryRead, type EvidenceChip, type RecommendationAction, type SignalKey } from '../../../shared/procurement/strategy.js'
 import { writeArtifact } from '../../db/repo.js'
 import { bookTag } from '../alerts.js'
 import { coverageFor, referenceUsdTFor, type ReferencePrices } from '../coverage.js'
@@ -100,11 +113,11 @@ import { readCarrySignal, type CarrySignal } from './carry.js'
 import { readCotSignal, type CotSignal } from './cot.js'
 import { STRATEGY_MONTHS, coverageGapAt } from './coverage.js'
 import { optionOverlayFor } from './options.js'
-import { MIN_TONNES, isBinding, type ReleaseBlackout } from './policy.js'
-import { recommend, strategyBacktestRead, windowScore, type AwaitingSubject, type BacktestRead, type RecommendInput, type RecommendSignals, type UnfixedBasis } from './recommend.js'
+import { MIN_TONNES, isBinding, type HeldCalls, type ReleaseBlackout } from './policy.js'
+import { recommend, strategyBacktestRead, windowScore, type AwaitingSubject, type BacktestAttemptRead, type BacktestRead, type RecommendInput, type RecommendSignals, type UnfixedBasis } from './recommend.js'
 import { completeStrategyRun, createStrategyRun, failStrategyRun, insertRecommendations, latestRecommendations, latestStrategyBacktests, latestStrategyRun, type RecommendationInput, type StoredRecommendation } from './repo.js'
-import { readSeasonalSignal, type SeasonalRead } from './seasonal.js'
-import { endOfAsOf, fmtNum, forecastSignal, monthLabel, ordinal, readForecastContext, type ForecastSignal } from './skillGate.js'
+import { readSeasonalSignal, type SeasonalRead, type SeasonalSignal } from './seasonal.js'
+import { endOfAsOf, fmtNum, forecastSignal, monthLabel, ordinal, readForecastContext, type ForecastSignal, type SignalComponent } from './skillGate.js'
 import { readSubstitution, substitutionChip, type SubstitutionRead } from './substitution.js'
 import { readValueSignal, type ValueSignal } from './value.js'
 
@@ -154,6 +167,71 @@ export function noBacktestReason(line: ProcCommodityId): string {
   if (line === 'sugar') return SUGAR_NO_BACKTEST
   const b = backtestLineOf(line)
   return b.line == null ? b.reason : NO_STRATEGY_BACKTEST
+}
+
+// ---------------------------------------------------------------------------
+// 5b B1: regulated lines never act on a world price
+// ---------------------------------------------------------------------------
+
+/** Why an SRA-regulated line's world-price components (value, carry, COT, the seasonal windows, the forecast tilt) are gated (5b B1, frozen wording). */
+export const REGULATED_WORLD_PRICE_REASON = 'ICE No. 11 is a world reference for an SRA-regulated line: it never drives a regulated purchase'
+
+/** What B1 gates on a regulated line, as the run manifest says it. */
+const REGULATED_COMPONENTS_TEXT = 'value, seasonal, forecast, carry and COT'
+
+/** An SRA-regulated line (priceBasis 'regulated': sugar, molasses), whose world-price components never score (5b B1). Feed wheat is not one: ZW prices its landed cost. PURE. */
+export function isRegulatedLine(line: ProcCommodityId): boolean {
+  return PROC_COMMODITIES[line].priceBasis === 'regulated'
+}
+
+/** A B1-gated chip: a reading the reader scored stays shown, never scored; one it had gated says both reasons. */
+function regulatedChip(c: Pick<SignalComponent, 'gated' | 'gateReason' | 'chip'>): EvidenceChip {
+  if (!c.gated) return { ...c.chip, value: `${c.chip.value} — not scored: ${REGULATED_WORLD_PRICE_REASON}`, stance: 'neutral' }
+  return { ...c.chip, value: `Not judged: ${REGULATED_WORLD_PRICE_REASON}${c.gateReason ? ` (${c.gateReason})` : ''}`, stance: 'absent' }
+}
+
+/**
+ * The forecast's B1 chip in decision 2's shape (no forecast tilt: the reason in the label, stance
+ * absent): a tilt the reader allowed stays on the value, not scored; a cell the reader had gated keeps its
+ * value and its own reason.
+ */
+function regulatedForecastChip(c: ForecastSignal): EvidenceChip {
+  return { ...c.chip, label: `No forecast tilt: ${REGULATED_WORLD_PRICE_REASON}`, value: `${c.chip.value} — ${c.gated ? (c.gateReason ?? 'no forecast cell') : 'not scored'}`, stance: 'absent' }
+}
+
+/** The components an SRA-regulated line gates (5b B1): every one that reads the ICE No. 11 world price. */
+export type RegulatedComponent = ValueSignal | CarrySignal | CotSignal | SeasonalSignal | ForecastSignal
+
+/** The B1 gate of one component (regulatedGate's body, on the concrete union). PURE. */
+function gateRegulated(c: RegulatedComponent): RegulatedComponent {
+  const gated = { score: null, gated: true, gateReason: REGULATED_WORLD_PRICE_REASON }
+  switch (c.key) {
+    case 'value':
+      return { ...c, ...gated, chip: regulatedChip(c), stance: null }
+    case 'carry':
+      return { ...c, ...gated, chip: regulatedChip(c), read: null, verdict: null, instrumentHint: null }
+    case 'cot':
+      return { ...c, ...gated, chip: regulatedChip(c), stance: null }
+    case 'seasonal':
+      // The windows (and a SeasonalRead's block) stay: the page still draws them; none counts.
+      return { ...c, ...gated, chip: regulatedChip(c), counting: [] }
+    case 'forecast':
+      // No tilt (decision 2: validation falls back to the line's strategy backtest); the gate status stays the cell's own.
+      return { ...c, ...gated, chip: regulatedForecastChip(c), allowed: false, tilt: null, gateStatus: c.allowed ? (c.gate?.status ?? 'untested') : c.gateStatus }
+  }
+}
+
+/**
+ * A component read as the engine uses it (5b B1): unchanged for every line but an SRA-regulated one, whose
+ * world-price components are GATED with REGULATED_WORLD_PRICE_REASON — score null (out of S and Σ w);
+ * value: no trigger (stance null: no value-trigger alert, no restrict rule); carry: no read, verdict or
+ * instrument hint; COT: no stance; seasonal: no counting window (the windows and the block kept); forecast:
+ * no tilt (allowed false) — each reading kept on its chip. The cards of a regulated line then follow the
+ * coverage gap. PURE.
+ */
+export function regulatedGate<T extends RegulatedComponent>(line: ProcCommodityId, c: T): T {
+  if (!isRegulatedLine(line)) return c
+  return gateRegulated(c) as T
 }
 
 /**
@@ -228,6 +306,45 @@ export function unfixedBasisByMonth(
   return out
 }
 
+/** A month's held calls with the hedges behind them (heldCallsByMonth). */
+export interface HeldCallsMonth extends HeldCalls {
+  hedgeIds: string[]
+}
+
+/**
+ * The line's held calls per month (header, 5b B2 cumulative): the bought commodity option calls whose
+ * cover the gap already counts — submitted ones in every linked month (decision 20's netting), approved
+ * and open ones in the months whose ladder cell counted them (CoverageCell.hedgeIds) — each with its
+ * full notional (linked share × lots × the root's lot tonnes) and that notional × its delta (the cover
+ * counted). A sell, an FX leg, futures and puts are not held calls. PURE.
+ */
+export function heldCallsByMonth(
+  cells: readonly Pick<CoverageCell, 'month' | 'hedgeIds'>[],
+  hedges: readonly Pick<Hedge, 'id' | 'status' | 'instrument' | 'root' | 'side' | 'lots' | 'delta' | 'linkedMonths'>[],
+): Map<string, HeldCallsMonth> {
+  const counted = new Map(cells.map((c) => [c.month, new Set(c.hedgeIds)]))
+  const out = new Map<string, HeldCallsMonth>()
+  for (const h of hedges) {
+    if (h.instrument !== 'option_call' || h.side !== 'buy' || isFxHedge(h) || !(h.lots > 0) || !Number.isFinite(h.lots)) continue
+    const onLadder = h.status === 'approved' || h.status === 'open'
+    if (h.status !== 'submitted' && !onLadder) continue
+    const perLot = lotTonnes(h.root)
+    // A call's delta lies in [0, 1]; a stored value outside it (bad data) is clamped, never a throw that fails the line.
+    const delta = Number.isFinite(h.delta) ? Math.min(1, Math.max(0, h.delta)) : 0
+    for (const m of h.linkedMonths) {
+      if (!(m.share > 0) || !Number.isFinite(m.share)) continue
+      if (onLadder && !(counted.get(m.month)?.has(h.id) ?? false)) continue
+      const notionalT = m.share * h.lots * perLot
+      const cur = out.get(m.month) ?? { notionalT: 0, coverT: 0, hedgeIds: [] }
+      cur.notionalT += notionalT
+      cur.coverT += notionalT * delta
+      if (!cur.hedgeIds.includes(h.id)) cur.hedgeIds.push(h.id)
+      out.set(m.month, cur)
+    }
+  }
+  return out
+}
+
 const sumT = (subjects: readonly { tonnes: number }[] | undefined): number => (subjects ?? []).reduce((s, x) => s + x.tonnes, 0)
 
 // ---------------------------------------------------------------------------
@@ -295,9 +412,11 @@ export interface StrategyRunSummary {
   /** Months not stored, with the reason (no requirement, no band). */
   skipped: { month: string; reason: string }[]
   byAction: Record<RecommendationAction, number>
-  /** Σ recommended tonnes. */
+  /** Σ recommended tonnes, each card in its own instrument's tonnes (a call's: its notional, whole lots — 5b B2). */
   tonnes: number
-  /** The first recommendation with tonnes or a binding clip, else the first month; null without rows. */
+  /** Σ the cover those tonnes add on the ladder (a call at delta × its tonnes, 5b B2): what the 'after' CFaR adds. Optional for readers of runs stored before B2. */
+  coverT?: number
+  /** The first recommendation with tonnes or a binding clip, else the first month; null without rows (its tonnes the card's own: a call's notional). */
   headline: { recommendationId: number; deliveryMonth: string; action: RecommendationAction; tonnes: number } | null
   /** The window calendar of the line over the twelve months (frozen WindowCalendarView). */
   calendar: WindowCalendarView
@@ -309,13 +428,30 @@ export interface StrategyRunSummary {
   awaiting: { month: string; tonnes: number; approvalIds: number[] }[]
   /** The counted basis and to-be-fixed contracts' unfixed tonnes per month, counted as covered (header). */
   unfixedBasis: { month: string; tonnes: number; contractIds: string[] }[]
+  /** The held calls per month (heldCallsByMonth): their full notional and the cover counted, at full notional against a new call's band max (5b B2, cumulative). Optional for runs stored before. */
+  heldCalls?: { month: string; notionalT: number; coverT: number; hedgeIds: string[] }[]
   /**
    * What each stored card's requiredTier was sized on (finding: the seam and the views read it, never
    * recompute it): the ladder, the sizing price and rate (a call's: its forward), the notional of the
    * final tonnes and the policy breach it routes on; one entry per stored recommendation, month order.
    */
-  sizing: { month: string; ladder: ApprovalLadder; requiredTier: Persona; priceUsdT: number | null; usdPhp: number | null; label: string; notionalPhp: number | null; notionalUsd: number | null; policyBreach: string | null }[]
-  validation: { status: BacktestRead['status']; text: string; backtestRunId: number | null }
+  sizing: {
+    month: string
+    ladder: ApprovalLadder
+    requiredTier: Persona
+    priceUsdT: number | null
+    usdPhp: number | null
+    label: string
+    notionalPhp: number | null
+    notionalUsd: number | null
+    policyBreach: string | null
+    /** The card's cover on the ladder (5b B2: a call's delta × its tonnes; else its tonnes). Optional for runs stored before B2. */
+    coverT?: number
+    /** A call's Black-76 delta (5b B2); null for a physical card. Optional for runs stored before B2. */
+    delta?: number | null
+  }[]
+  /** The line's strategy-backtest read (decision 2); latestAttempt: a newer run without results, said beside it (5b B3; optional for runs stored before B3). */
+  validation: { status: BacktestRead['status']; text: string; backtestRunId: number | null; latestAttempt?: BacktestAttemptRead | null }
   value: { pct: number | null; stance: ValueSignal['stance']; gated: boolean; gateReason: string | null }
   forecast: { backtestRunId: number | null; liveOrigin: string | null; unavailable: string | null }
   release: ReleaseBlackout
@@ -431,13 +567,17 @@ function lineCoverage(coverage: CoverageResponse, ladder: CoverageLadder, add?: 
   return { ...coverage, ladders: [{ ...ladder, cells }] }
 }
 
-/** The CFaR of a line before and after its recommended tonnes (decision 4), as the Strategy page shows it. */
-function lineCfar(sh: Shared, ladder: CoverageLadder, recs: readonly RecommendationInput[]): Pick<StrategyRunSummary, 'cfar' | 'cfarState' | 'cfarNote' | 'cfar95Php'> {
+/**
+ * The CFaR of a line before and after its recommended cards (decision 4), as the Strategy page shows it:
+ * 'after' adds each card's COVER to its month's price-protected tonnes (5b B2: a call at delta × its
+ * tonnes, as the ladder will count it; a physical card its tonnes).
+ */
+function lineCfar(sh: Shared, ladder: CoverageLadder, covers: readonly { month: string; coverT: number }[]): Pick<StrategyRunSummary, 'cfar' | 'cfarState' | 'cfarNote' | 'cfar95Php'> {
   const before: GroupRun = sh.simulateGroup(lineCoverage(sh.coverage, ladder), sh.exposure, sh.asOf, sh.policy.policy, sh.paths, sh.seed)
   if (before.risk == null) return { cfar: null, cfarState: 'unavailable', cfarNote: before.note, cfar95Php: null }
   if (before.risk.empty) return { cfar: null, cfarState: 'empty', cfarNote: before.note ?? 'nothing to simulate', cfar95Php: null }
   const add = new Map<string, number>()
-  for (const r of recs) if (r.tonnes > 0) add.set(r.deliveryMonth, (add.get(r.deliveryMonth) ?? 0) + r.tonnes)
+  for (const c of covers) if (c.coverT > 0) add.set(c.month, (add.get(c.month) ?? 0) + c.coverT)
   const afterRun = add.size > 0 ? sh.simulateGroup(lineCoverage(sh.coverage, ladder, add), sh.exposure, sh.asOf, sh.policy.policy, sh.paths, sh.seed) : null
   const after = afterRun?.risk && !afterRun.risk.empty ? cfarSide(afterRun.risk) : add.size === 0 ? cfarSide(before.risk) : null
   const r = before.risk
@@ -446,7 +586,7 @@ function lineCfar(sh: Shared, ladder: CoverageLadder, recs: readonly Recommendat
     before: cfarSide(r),
     after,
     budgetPhp: r.budgetPhp,
-    method: `simulateGroup (jobs.ts) → simulateCost: correlated lognormal Monte Carlo of ${PROC_COMMODITIES[ladder.commodity].label}'s open and covered tonnes over ${r.horizonMonths} months, the landed reference curve as the expected path; after = the recommended tonnes added as price-protected in their months (${add.size === 0 ? 'none recommended: after = before' : `${add.size} month${add.size === 1 ? '' : 's'}`}); same seed and paths; tonnes awaiting approval are counted on neither side`,
+    method: `simulateGroup (jobs.ts) → simulateCost: correlated lognormal Monte Carlo of ${PROC_COMMODITIES[ladder.commodity].label}'s open and covered tonnes over ${r.horizonMonths} months, the landed reference curve as the expected path; after = the recommended cover added as price-protected in its months (a call at delta × its tonnes, as the ladder counts it; ${add.size === 0 ? 'none recommended: after = before' : `${add.size} month${add.size === 1 ? '' : 's'}`}); same seed and paths; tonnes awaiting approval are counted on neither side`,
     nPaths: r.paths,
     seed: r.seed,
     earningsAtRisk: r.earningsAtRisk,
@@ -478,31 +618,40 @@ function computeLine(line: ProcCommodityId, sh: Shared, runId: number): LineOutp
   const cells = ladder.cells.slice(0, STRATEGY_MONTHS)
   const months = cells.map((c) => c.month)
   const contracts = listContracts({ commodity: line })
+  // The hedges whose cover the gap counts: submitted (decision 20) and approved / open (the ladder's).
+  const hedges = listHedges({ commodity: line, status: ['submitted', 'approved', 'open'] })
   const awaiting = awaitingByMonth(
     contracts.filter((c) => c.status === 'submitted'),
-    listHedges({ commodity: line, status: ['submitted'] }),
+    hedges.filter((h) => h.status === 'submitted'),
   )
+  // 5b B2 (cumulative, header): the held calls count at their full notional against a new call's band max.
+  const heldCalls = heldCallsByMonth(cells, hedges)
   const countedIds = [...new Set(cells.flatMap((c) => c.contractIds))]
   const unfixed = unfixedBasisByMonth(cells, contracts, countedIds.length ? listFixations(countedIds) : [])
-  const value = readValueSignal(line, asOf, { policy: p })
-  const seasonal: SeasonalRead = readSeasonalSignal(line, asOf)
-  const carry: CarrySignal = readCarrySignal(line, asOf, { policy: p })
-  const cot: CotSignal = readCotSignal(line, asOf)
+  // 5b B1: an SRA-regulated line's world-price components are gated here, once (the forecast per month below): S, the calendar, the summary, the chips and the value trigger read these.
+  const value = regulatedGate(line, readValueSignal(line, asOf, { policy: p }))
+  const seasonal: SeasonalRead = regulatedGate(line, readSeasonalSignal(line, asOf))
+  const carry: CarrySignal = regulatedGate(line, readCarrySignal(line, asOf, { policy: p }))
+  const cot: CotSignal = regulatedGate(line, readCotSignal(line, asOf))
   const fctx = readForecastContext(line, asOf)
+  // 5b B3: the latest backtest WITH results; a newer one without is said beside the validation.
   const btLatest = latestStrategyBacktests(line)
-  const backtest = strategyBacktestRead(btLatest ? { run: btLatest.run, results: btLatest.results } : null, noBacktestReason(line))
+  const backtest = strategyBacktestRead(btLatest ? { run: btLatest.run, results: btLatest.results, latestAttempt: btLatest.latestAttempt ?? null } : null, noBacktestReason(line))
   const reference = referenceUsdTFor(line, months, asOf)
   const sub = line === p.substitution.from || line === p.substitution.to ? sh.substitution() : null
   const recs: RecommendationInput[] = []
   const sizing: StrategyRunSummary['sizing'] = []
+  /** Each stored card's cover on the ladder (5b B2: a call's delta × its tonnes): what the 'after' CFaR adds. */
+  const covers: { month: string; coverT: number }[] = []
   const skipped: { month: string; reason: string }[] = []
   const forecasts: ForecastSignal[] = []
   for (const cell of cells) {
-    const forecast = forecastSignal(fctx, cell.month)
+    const forecast = regulatedGate(line, forecastSignal(fctx, cell.month))
     forecasts.push(forecast)
-    // Decision 20 (extended, header): the ladder's price protection plus the tonnes awaiting approval and the unfixed basis tonnes.
+    // Decision 20 (extended, header): the ladder's price protection plus the tonnes awaiting approval and the unfixed basis tonnes (5b B5: both said on the coverage chip).
     const awaitingT = sumT(awaiting.get(cell.month))
-    const gap = coverageGapAt(cell, cell.priceProtectedT + awaitingT + sumT(unfixed.get(cell.month)), awaitingT)
+    const unfixedT = sumT(unfixed.get(cell.month))
+    const gap = coverageGapAt(cell, cell.priceProtectedT + awaitingT + unfixedT, awaitingT, unfixedT)
     const point = sub?.forward.find((x) => x.deliveryMonth === cell.month) ?? null
     const input: RecommendInput = {
       line,
@@ -515,6 +664,7 @@ function computeLine(line: ProcCommodityId, sh: Shared, runId: number): LineOutp
       awaiting: awaiting.get(cell.month) ?? [],
       unfixedBasis: unfixed.get(cell.month) ?? [],
       derivativeT: cell.derivativeT,
+      heldCalls: heldCalls.get(cell.month) ?? null,
       substitution: sub ? substitutionChip(line, point, p.substitution) : null,
       backtest,
       release: sh.release,
@@ -530,12 +680,25 @@ function computeLine(line: ProcCommodityId, sh: Shared, runId: number): LineOutp
     if (r.ok) {
       recs.push(r.recommendation)
       const d = r.detail
-      sizing.push({ month: cell.month, ladder: d.ladder, requiredTier: r.recommendation.requiredTier, priceUsdT: d.notional.priceUsdT, usdPhp: d.notional.usdPhp, label: d.notional.label, notionalPhp: d.notionalPhp, notionalUsd: d.notionalUsd, policyBreach: d.policyBreach })
+      covers.push({ month: cell.month, coverT: d.coverT })
+      sizing.push({
+        month: cell.month,
+        ladder: d.ladder,
+        requiredTier: r.recommendation.requiredTier,
+        priceUsdT: d.notional.priceUsdT,
+        usdPhp: d.notional.usdPhp,
+        label: d.notional.label,
+        notionalPhp: d.notionalPhp,
+        notionalUsd: d.notionalUsd,
+        policyBreach: d.policyBreach,
+        coverT: d.coverT,
+        delta: d.call?.delta ?? null,
+      })
     } else skipped.push({ month: r.month, reason: r.reason })
   }
   const byAction: Record<RecommendationAction, number> = { buy_now: 0, layer: 0, wait: 0, restrict: 0 }
   for (const r of recs) byAction[r.action]++
-  const cfar = lineCfar(sh, ladder, recs)
+  const cfar = lineCfar(sh, ladder, covers)
   const summary: LineOutput['summary'] = {
     line,
     asOf,
@@ -544,13 +707,15 @@ function computeLine(line: ProcCommodityId, sh: Shared, runId: number): LineOutp
     skipped,
     byAction,
     tonnes: recs.reduce((s, r) => s + r.tonnes, 0),
+    coverT: covers.reduce((s, c) => s + c.coverT, 0),
     calendar: windowCalendar(months, { value, seasonal, carry, cot }, forecasts),
     carry: carry.read,
     windows: seasonal.windows,
     awaiting: [...awaiting.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([month, subjects]) => ({ month, tonnes: sumT(subjects), approvalIds: [...new Set(subjects.flatMap((s) => (s.approvalId == null ? [] : [s.approvalId])))] })),
     unfixedBasis: [...unfixed.entries()].map(([month, list]) => ({ month, tonnes: sumT(list), contractIds: list.map((c) => c.contractId) })),
+    heldCalls: [...heldCalls.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([month, h]) => ({ month, notionalT: h.notionalT, coverT: h.coverT, hedgeIds: [...h.hedgeIds] })),
     sizing,
-    validation: { status: backtest.status, text: backtest.text, backtestRunId: backtest.runId },
+    validation: { status: backtest.status, text: backtest.text, backtestRunId: backtest.runId, latestAttempt: backtest.latestAttempt ?? null },
     value: { pct: value.pct, stance: value.stance, gated: value.gated, gateReason: value.gateReason },
     forecast: { backtestRunId: fctx.backtestRunId, liveOrigin: fctx.liveOrigin, unavailable: fctx.unavailable },
     release: sh.release,
@@ -563,6 +728,8 @@ function computeLine(line: ProcCommodityId, sh: Shared, runId: number): LineOutp
     signals: { value: value.chip.source, seasonal: seasonal.chip.source, carry: carry.chip.source, cot: cot.chip.source },
     forecast: { backtestRunId: fctx.backtestRunId, liveOrigin: fctx.liveOrigin, liveRunIds: fctx.liveRunIds },
     strategyBacktestRunId: backtest.runId,
+    strategyBacktestAttemptRunId: backtest.latestAttempt?.runId ?? null,
+    regulatedLine: isRegulatedLine(line) ? `${REGULATED_COMPONENTS_TEXT} gated: ${REGULATED_WORLD_PRICE_REASON} (5b B1)` : null,
     substitution: sub ? { notes: sub.notes } : null,
     pointInTime:
       'the coverage book (approved, open and submitted subjects, fixations) and the line’s latest strategy backtest are read as they stand at run time, with no as-of cut: a run dated before today is not point-in-time for them',

@@ -13,9 +13,12 @@
 //   job, never a 404.
 // - GET /:line/windows · /:line/carry · /:line/value — the signal readers at `?asOf=` (a calendar date,
 //   never after today), by default the as-of of the line's latest run (so the read agrees with the
-//   cards), else today.
-// - GET /:line/backtest — the latest strategy backtest of the line with the validation read the cards
-//   use (decision 2), or the explicit empty state (no run yet, or the line's 'No decision backtest: …').
+//   cards), else today; an SRA-regulated line's seasonal windows, value and carry come gated as the
+//   cards read them (5b B1: service.ts regulatedGate — the windows and the block still served).
+// - GET /:line/backtest — the latest strategy backtest of the line WITH results and the validation read
+//   the cards use (decision 2), with `latestAttempt` (5b B3: a newer run that stored no results, its
+//   reason said in `message`, beside the validation), or the explicit empty state (no run yet, or the
+//   line's 'No decision backtest: …').
 // - GET /:line/cfar — the CFaR before / after stored by the latest run (never re-simulated on a read).
 // - POST /run { asOf?, line?, paths? } → 202 starting procurement.strategy; a future as-of is refused
 //   (400): a run dated in the future would make every later run stale for the seam.
@@ -29,9 +32,9 @@ import { UnknownJobError, runJob } from '../../jobs/registry.js'
 import { currentPolicy } from '../repo.js'
 import { readCarrySignal } from './carry.js'
 import { strategyBacktestRead, type BacktestRead } from './recommend.js'
-import { latestRecommendations, latestStrategyBacktests, type StoredRecommendation, type StrategyRun } from './repo.js'
+import { latestRecommendations, latestStrategyBacktests, type StoredRecommendation, type StrategyBacktestAttempt, type StrategyRun } from './repo.js'
 import { readSeasonalSignal } from './seasonal.js'
-import { JOB_STRATEGY, NO_STRATEGY_BACKTEST, STRATEGY_BACKTEST_FIX, STRATEGY_RUN_FIX, StrategyAsOfError, noBacktestReason, strategyJobParamsSchema, type StrategyRunSummary } from './service.js'
+import { JOB_STRATEGY, NO_STRATEGY_BACKTEST, STRATEGY_BACKTEST_FIX, STRATEGY_RUN_FIX, StrategyAsOfError, noBacktestReason, regulatedGate, strategyJobParamsSchema, type StrategyRunSummary } from './service.js'
 import { readValueSignal } from './value.js'
 
 export type StrategyRouteHandler = (req: Request, res: Response) => unknown
@@ -60,10 +63,13 @@ export interface StrategyLineResponse {
 /** GET /:line/backtest. */
 export interface StrategyBacktestResponse {
   line: ProcCommodityId
+  /** The latest succeeded backtest run with results (else the latest without: its reason is the validation's text). */
   run: StrategyRun | null
   results: StrategyBacktestResult[]
   /** What the cards read from it (decision 2). */
   validation: BacktestRead
+  /** 5b B3: a newer succeeded run that stored no results, and why; null when none. */
+  latestAttempt?: StrategyBacktestAttempt | null
   message: string | null
 }
 
@@ -161,7 +167,7 @@ export function createStrategyRouter(wrap: StrategyRouteWrap): Router {
     route((req, res) => {
       const line = lineParam(req)
       const asOf = signalAsOf(line, req)
-      res.json({ line, asOf, ...readSeasonalSignal(line, asOf) })
+      res.json({ line, asOf, ...regulatedGate(line, readSeasonalSignal(line, asOf)) })
     }),
   )
 
@@ -170,7 +176,7 @@ export function createStrategyRouter(wrap: StrategyRouteWrap): Router {
     route((req, res) => {
       const line = lineParam(req)
       const asOf = signalAsOf(line, req)
-      res.json({ line, asOf, ...readCarrySignal(line, asOf, { policy: currentPolicy().policy }) })
+      res.json({ line, asOf, ...regulatedGate(line, readCarrySignal(line, asOf, { policy: currentPolicy().policy })) })
     }),
   )
 
@@ -179,7 +185,7 @@ export function createStrategyRouter(wrap: StrategyRouteWrap): Router {
     route((req, res) => {
       const line = lineParam(req)
       const asOf = signalAsOf(line, req)
-      res.json({ line, asOf, ...readValueSignal(line, asOf, { policy: currentPolicy().policy }) })
+      res.json({ line, asOf, ...regulatedGate(line, readValueSignal(line, asOf, { policy: currentPolicy().policy })) })
     }),
   )
 
@@ -189,9 +195,19 @@ export function createStrategyRouter(wrap: StrategyRouteWrap): Router {
       const line = lineParam(req)
       const latest = latestStrategyBacktests(line)
       const reason = noBacktestReason(line)
-      const validation = strategyBacktestRead(latest ? { run: latest.run, results: latest.results } : null, reason)
-      const message = latest == null ? (reason === NO_STRATEGY_BACKTEST ? `${NO_STRATEGY_BACKTEST} for ${PROC_COMMODITIES[line].label}: ${STRATEGY_BACKTEST_FIX}` : reason) : latest.results.length === 0 ? validation.text : null
-      const out: StrategyBacktestResponse = { line, run: latest?.run ?? null, results: latest?.results ?? [], validation, message }
+      const attempt = latest?.latestAttempt ?? null
+      const validation = strategyBacktestRead(latest ? { run: latest.run, results: latest.results, latestAttempt: attempt } : null, reason)
+      const message =
+        latest == null
+          ? reason === NO_STRATEGY_BACKTEST
+            ? `${NO_STRATEGY_BACKTEST} for ${PROC_COMMODITIES[line].label}: ${STRATEGY_BACKTEST_FIX}`
+            : reason
+          : latest.results.length === 0
+            ? validation.text
+            : attempt
+              ? `The latest strategy backtest of ${PROC_COMMODITIES[line].label} (#${attempt.run.id}, as of ${attempt.run.asOf}) stored no results: ${attempt.reason} — the validation reads #${latest.run.id} (as of ${latest.run.asOf}), the latest with results`
+              : null
+      const out: StrategyBacktestResponse = { line, run: latest?.run ?? null, results: latest?.results ?? [], validation, latestAttempt: attempt, message }
       res.json(out)
     }),
   )

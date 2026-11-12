@@ -11,9 +11,11 @@
 // - A cell without a requirement or without a band ('no_requirement', 'no_band') has null shares, null
 //   gaps and a null `pct` — never zeros.
 // - Netting (decision 20) is the service's: coverageGapAt(cell, protectedT) is the whole arithmetic as a
-//   function of the price-protected tonnes, and coverageGap(cell, { awaitingT }) adds the tonnes a caller
-//   counts as covered (the subjects awaiting approval) on top of the ladder's. CoverageGapRow is always the
-//   ladder as the book has it.
+//   function of the price-protected tonnes, and coverageGap(cell, { awaitingT, unfixedT }) adds the tonnes
+//   a caller counts as covered on top of the ladder's — the subjects awaiting approval, and the UNFIXED
+//   tonnes of the counted basis contracts (5b B5: the ladder prices those only through their fixations).
+//   Both are kept on the gap (awaitingT, unfixedT) so the chip says what `current` counts beyond the
+//   ladder. CoverageGapRow is always the ladder as the book has it.
 // - Edges are judged with a 1e-9 tolerance on the shares (the value, COT and carry rules' own): a gap within
 //   it of 0 IS 0 (a month netted exactly to its reachable target or max — tonnes awaiting approval on top of
 //   the ladder's — must not read a near-zero layer or a breach from float noise), below_min = current <
@@ -23,7 +25,9 @@
 //   0 inside; stance relative to buying (stanceFor). It is modeled when the month's requirement is. Its
 //   figures are the `coverage` field's (`pct`: the band target and band min, the effective max), so the
 //   chip and the field on one card never disagree; when the P10 cap holds the reachable target (and the
-//   minimum) below the band's, the chip says so ('target and min capped at 25 % by the P10 cap').
+//   minimum) below the band's, the chip says so ('target and min capped at 25 % by the P10 cap'), and the
+//   tonnes counted beyond the ladder are said after it ('30,000 t awaiting approval counted', '7,500 t on
+//   basis unfixed counted').
 // PURE: coverageGapAt, coverageGap, coverageGapRow, coverageChip; readCoverageGaps does the I/O.
 import { type BucketKey, type CoverageCell, type CoverageLadder, type CoverageStatus, type ProcCommodityId } from '../../../shared/procurement.js'
 import type { EvidenceChip } from '../../../shared/procurement/strategy.js'
@@ -48,10 +52,12 @@ export interface CoverageGap {
   status: CoverageStatus
   r10: number
   r50: number
-  /** Price-protected tonnes counted: the ladder's plus `awaitingT`. */
+  /** Price-protected tonnes counted: the ladder's plus `awaitingT` and `unfixedT`. */
   protectedT: number
-  /** Tonnes counted as covered on top of the ladder (decision 20's netting; 0 by default). */
+  /** Tonnes of subjects awaiting approval counted as covered on top of the ladder (decision 20's netting; 0 by default). */
   awaitingT: number
+  /** Tonnes of approved basis (or to-be-fixed) contracts whose futures are not fixed, counted as covered on top of the ladder (5b B5; 0 by default). */
+  unfixedT: number
   /** Shares of P50 (0–1); null without a requirement or a band. */
   current: number | null
   /** The reachable target: min(band target, effective max). */
@@ -79,8 +85,12 @@ export interface CoverageGap {
   modeled: boolean
 }
 
-/** The gap of a cell for a given count of price-protected tonnes (header). PURE. */
-export function coverageGapAt(cell: CoverageCell, protectedT: number, awaitingT = 0): CoverageGap {
+/**
+ * The gap of a cell for a given count of price-protected tonnes (header): `protectedT` is everything
+ * counted (the ladder's plus `awaitingT` plus `unfixedT`, added by the caller); those two are kept for the
+ * chip. PURE.
+ */
+export function coverageGapAt(cell: CoverageCell, protectedT: number, awaitingT = 0, unfixedT = 0): CoverageGap {
   const out: CoverageGap = {
     month: cell.month,
     lead: cell.monthsAhead,
@@ -90,6 +100,7 @@ export function coverageGapAt(cell: CoverageCell, protectedT: number, awaitingT 
     r50: cell.r50,
     protectedT,
     awaitingT,
+    unfixedT,
     current: null,
     target: null,
     bandTarget: null,
@@ -137,11 +148,13 @@ export function coverageGapAt(cell: CoverageCell, protectedT: number, awaitingT 
   }
 }
 
-/** The gap of a cell with `awaitingT` tonnes counted as covered on top of the ladder's (decision 20 is the caller's). PURE. */
-export function coverageGap(cell: CoverageCell, opts: { awaitingT?: number } = {}): CoverageGap {
+/** The gap of a cell with `awaitingT` and `unfixedT` tonnes counted as covered on top of the ladder's (decision 20 and 5b B5 are the caller's). PURE. */
+export function coverageGap(cell: CoverageCell, opts: { awaitingT?: number; unfixedT?: number } = {}): CoverageGap {
   const awaiting = opts.awaitingT ?? 0
+  const unfixed = opts.unfixedT ?? 0
   if (!Number.isFinite(awaiting) || awaiting < 0) throw new Error(`coverageGap: awaitingT must be a finite number ≥ 0, got ${awaiting}`)
-  return coverageGapAt(cell, cell.priceProtectedT + awaiting, awaiting)
+  if (!Number.isFinite(unfixed) || unfixed < 0) throw new Error(`coverageGap: unfixedT must be a finite number ≥ 0, got ${unfixed}`)
+  return coverageGapAt(cell, cell.priceProtectedT + awaiting + unfixed, awaiting, unfixed)
 }
 
 /** The frozen gap-table row of a cell (the ladder as the book has it; tonnes to the reachable and to the raw band target). PURE. */
@@ -182,8 +195,11 @@ export function coverageChip(gap: CoverageGap, opts: { asOf: string; policyVersi
   const minHeld = gap.min < p.min / 100 - EPS
   const by = p.p10Cap <= p.max + EPS * 100 ? 'the P10 cap' : "the band's max"
   const capped = held ? `: ${minHeld ? 'target and min' : 'target'} capped at ${pctWord(p.max)} % by ${by}` : ''
-  const awaiting = gap.awaitingT > 0 ? `${held ? '; ' : ', '}${fmtNum(gap.awaitingT, 0)} t awaiting approval counted` : ''
-  const value = `${fmtNum(gap.current * 100, 1)} % of P50 ${fmtNum(gap.r50, 0)} t (target ${pctWord(p.target)} %, min ${pctWord(p.min)} %, max ${pctWord(p.max)} %${capped}${awaiting})`
+  // The tonnes counted beyond the ladder, each its own clause, separated as the first one is from the cap clause.
+  const sep = held ? '; ' : ', '
+  const awaiting = gap.awaitingT > 0 ? `${sep}${fmtNum(gap.awaitingT, 0)} t awaiting approval counted` : ''
+  const unfixed = gap.unfixedT > 0 ? `${sep}${fmtNum(gap.unfixedT, 0)} t on basis unfixed counted` : ''
+  const value = `${fmtNum(gap.current * 100, 1)} % of P50 ${fmtNum(gap.r50, 0)} t (target ${pctWord(p.target)} %, min ${pctWord(p.min)} %, max ${pctWord(p.max)} %${capped}${awaiting}${unfixed})`
   return { chip: { kind: 'coverage', label, value, asOf: opts.asOf, stance: stanceFor(lean), modeled: gap.modeled, source }, lean }
 }
 

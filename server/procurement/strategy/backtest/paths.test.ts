@@ -223,9 +223,12 @@ describe('buildLandedPath (pure)', () => {
 })
 
 describe('backtestLineOf', () => {
-  it('maps every line to its path or to the empty state', () => {
-    for (const line of BACKTEST_LINES) expect(backtestLineOf(line)).toEqual({ line, note: null })
-    expect(backtestLineOf('feed_wheat')).toEqual({ line: 'milling_wheat', note: 'feed wheat reads the milling wheat path (one contract, CBOT ZW)' })
+  it('maps every line to its path or to the empty state; feed wheat answers its own lane (5b B4)', () => {
+    for (const line of BACKTEST_LINES) if (line !== 'feed_wheat') expect(backtestLineOf(line)).toEqual({ line, note: null })
+    expect(backtestLineOf('feed_wheat')).toEqual({ line: 'feed_wheat', note: "the CBOT ZW strip (a proxy) at feed wheat's own origin" })
+    expect(BACKTEST_LINES).toEqual(['corn', 'milling_wheat', 'feed_wheat', 'soymeal', 'sugar'])
+    // Feed wheat's lane: its budget origin, the route the resolver ships it on from there, the policy basis.
+    expect(PATH_LANES.feed_wheat).toEqual({ line: 'feed_wheat', origin: 'AU', routeId: 'australia_kwinana', basisSeries: null })
     for (const line of ['malt', 'molasses', 'ethanol'] as const) {
       const r = backtestLineOf(line)
       expect(r.line).toBeNull()
@@ -326,12 +329,13 @@ describe('readers on an in-memory database', () => {
     expect(path.notes).toContain('BASIS_GULF_CORN holds no stored value: no decision month is landed (3 month(s), 2024-01 → 2024-03) — run npm run proc:data (the derived Gulf basis)')
   })
 
-  it('ships each lane on the route the landed resolver picks from its origin', () => {
+  it('ships each lane on the route the landed resolver picks from its origin (feed wheat from AU included)', () => {
     upsertDailyBars([{ symbol: 'PHP=X', date: '2026-11-11', close: 63.04, source: 'yahoo' }])
     upsertMacro([
       { seriesId: 'FRT_GULF_JAPAN', date: '2026-10-01', value: 76, source: 'agtransport' },
       { seriesId: 'FRT_PNW_JAPAN', date: '2026-10-01', value: 41, source: 'agtransport' },
     ])
+    expect(BACKTEST_LINES).toContain('feed_wheat')
     for (const line of BACKTEST_LINES) {
       const lane = PATH_LANES[line]
       const r = resolveLandedInput({ commodity: line, origin: lane.origin, month: '2026-11', asOf: AS_OF, price: STAND_IN })

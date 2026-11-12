@@ -2,13 +2,11 @@
 // 5a): the five strategies of strategies.ts on a line's point-in-time landed-cost path, scored against
 // ratable with honest significance, and stored per line through the strategy repository. Decisions a
 // reader must know:
-// - Lines (5a). Corn, milling wheat and soybean meal on their own landed paths (backtest/paths.ts); feed
-//   wheat on ITS OWN lane — the ZW strip (CBOT SRW, its proxy) landed at its budget origin (Australia,
-//   the route the landed resolver ships it on) with the policy's feed-wheat basis and feed wheat's frozen
-//   legs — in its own run (paths.ts has no feed-wheat lane: the reader assembles the input of the pure
-//   buildLandedPath, whose lane is typed to the four path lines, so it carries milling wheat's line key —
-//   the ZW strip — beside feed wheat's origin, route, basis and legs). Sugar, molasses, ethanol and malt
-//   answer the explicit state of noBacktestReason (service.ts) and store nothing.
+// - Lines (5a, 5b B4). Corn, milling wheat, feed wheat and soybean meal, each on its own landed path
+//   (backtest/paths.ts landedPath and its PATH_LANES: feed wheat's lane is the ZW strip, CBOT SRW, its
+//   proxy, landed at its budget origin, Australia, on the route the landed resolver ships it on, with the
+//   policy's feed-wheat basis and feed wheat's frozen legs), in its own run. Sugar, molasses, ethanol and
+//   malt answer the explicit state of noBacktestReason (service.ts) and store nothing.
 // - Period. Decisions run from the first month the 48-month value warm-up allows (the price target
 //   series' first month + 48); a delivery month D counts when its 12 decision cells are priced and its
 //   demand is known, and the period is the longest run of consecutive such months (strategies.ts), so the
@@ -53,9 +51,9 @@
 //   signals, the path's gaps, the costs) is the run summary (StrategyBacktestSummary).
 // - Deterministic: the one random draw is the bootstrap's (seed 7); nothing reads the clock but the
 //   future-as-of guard and the durations.
-// PURE: seasonalFoldAt, seasonalFolds, pointInTimeSignals, backtestLine, backtestViewOf. Readers:
-// feedWheatPath, runStrategyBacktest (it yields the event loop between seasons, phases, shifts and lines:
-// the job runs in the API process).
+// PURE: seasonalFoldAt, seasonalFolds, pointInTimeSignals, backtestLine, backtestViewOf. Reader:
+// runStrategyBacktest (it yields the event loop between seasons, phases, shifts and lines: the job runs in
+// the API process).
 import type { BacktestView } from '../../../../shared/procurement-views.js'
 import {
   PROC_COMMODITY_IDS,
@@ -75,7 +73,6 @@ import {
 import { priceRunLine, type ValidationStatus } from '../../../../shared/procurement/forecast.js'
 import { blockBootstrapCi } from '../../../../shared/procurement/metrics.js'
 import { quantile } from '../../../../shared/procurement/rng.js'
-import { procSeries } from '../../../../shared/procurement/series.js'
 import type { SignalKey, StrategyBacktestResult, StrategyId } from '../../../../shared/procurement/strategy.js'
 import type { CotPoint } from '../../../../shared/macro.js'
 import { UNIVERSE, usdPerTonne, type AssetId } from '../../../../shared/universe.js'
@@ -94,9 +91,8 @@ import { walkForwardSeasonal, type WalkForwardFold } from '../../../quant/valida
 import { bookTag } from '../../alerts.js'
 import { macroLagDays } from '../../forecast/covariates.js'
 import { barsBySymbol, lastBarOnOrBefore, priceTargetSeries, readRootContractBars, targetRootOf, tradingCoverMonth, type TargetBar } from '../../forecast/targets.js'
-import { BUDGET_ORIGINS, resolveLandedInput } from '../../landedCost.js'
 import { contractSymbol } from '../../prices.js'
-import { currentPolicy, ensureProcurement, listFreightRoutes, withTransaction, type ProcTag } from '../../repo.js'
+import { currentPolicy, ensureProcurement, withTransaction, type ProcTag } from '../../repo.js'
 import { EMPTY_REQUIREMENTS_NOTE } from '../../requirements.js'
 import { carryPair, carrySignal, commonSession, type CarrySignal } from '../carry.js'
 import { cotPoints, cotSignal, type CotSignal } from '../cot.js'
@@ -106,7 +102,7 @@ import { seasonalSignal, type SeasonalSignal } from '../seasonal.js'
 import { assertStrategyAsOf, noBacktestReason } from '../service.js'
 import { fmtNum, fmtSigned, forecastSignal, lineReference, pValueText, type ForecastContext, type ForecastSignal } from '../skillGate.js'
 import { CPI_SERIES, VALUE_LOOKBACK_MONTHS, valueSignal, valueThresholds, type CpiPoint, type ValueMonth, type ValueSignal, type ValueThresholds } from '../value.js'
-import { buildLandedPath, demandPath, landedPath, pathFxSeries, type LandedPath, type PathLane } from './paths.js'
+import { demandPath, landedPath } from './paths.js'
 import { backtestRegimes, regimesOfMonth, type RegimeWindow } from './regimes.js'
 import { budgetLock, deliverySchedule, ladder, ladderGap, ladderTimeDecide, perfectForesight, ratable, type DecideFn, type PriceGrid, type StrategyOutcome } from './strategies.js'
 
@@ -136,8 +132,6 @@ export const FORECAST_GATED_IN_BACKTEST =
 export const SEASONAL_FOLD_OPTIONS = { minTrainYears: 5, minWinRate: 0.7, minYearsInSample: 5, originDoy: 1 } as const
 /** The carry limitation (header). */
 export const CARRY_NO_TREND_NOTE = 'carry: no quant trend veto in the backtest (the stored quant read is a snapshot of today): flat is judged on the pair, the trend not judged'
-/** The import route feed wheat ships on from its budget origin (landedCost.ts DEFAULT_ROUTES.feed_wheat.AU, private there; a test pins it to the resolver's freight). */
-export const FEED_WHEAT_ROUTE = 'australia_kwinana'
 /** The validation read handed to recommend() inside the backtest (no strategy backtest is read inside it). */
 const IN_BACKTEST_READ = strategyBacktestRead(null, 'inside the decision backtest: no strategy backtest is read')
 const KEYS: readonly SignalKey[] = ['value', 'seasonal', 'forecast', 'carry', 'cot']
@@ -649,52 +643,6 @@ export function backtestViewOf(latest: { run: { summary?: Record<string, unknown
 // Readers
 // ---------------------------------------------------------------------------
 
-/** A stand-in FOB price: today's resolution then needs no settle (paths.ts's own rule). */
-const STAND_IN_PRICE = { basis: 'fob', value: 1, currency: 'USD' } as const
-
-/**
- * Feed wheat's landed path (header): the ZW strip landed at feed wheat's budget origin on the route the
- * resolver ships it on, with the policy's feed-wheat basis there and feed wheat's frozen legs — through
- * the pure buildLandedPath, the same rule as paths.ts landedPath. Reads only.
- */
-export function feedWheatPath(asOf: string, bars: readonly TargetBar[], policy: ProcPolicyVersion): LandedPath {
-  const origin = BUDGET_ORIGINS.feed_wheat
-  if (origin == null) throw new Error('feedWheatPath: feed wheat has no budget origin (landedCost.ts BUDGET_ORIGINS)')
-  const lane: PathLane = { line: 'milling_wheat', origin, routeId: FEED_WHEAT_ROUTE, basisSeries: null }
-  const lastComplete = addMonths(monthOf(asOf), -1)
-  const firstBar = bars.reduce<string | null>((d, b) => (d == null || b.date < d ? b.date : d), null)
-  const from = firstBar ? monthOf(firstBar) : lastComplete
-  const months = from <= lastComplete ? monthRange(from, monthsAhead(from, lastComplete) + 1) : []
-  const def = policy.policy.defaultBasis.feed_wheat?.[origin]
-  const route = listFreightRoutes().find((r) => r.id === lane.routeId) ?? null
-  const proxySpec = route?.proxySeries ? procSeries(route.proxySeries) : undefined
-  const freightProxy = proxySpec ? { id: proxySpec.id, lagDays: proxySpec.publicationLagDays, points: readMacro(proxySpec.id).map((p) => ({ date: p.date, value: p.value })) } : null
-  const fx = months.length ? pathFxSeries(monthEnd(months[0]), asOf) : { source: null, points: [] }
-  const r = resolveLandedInput({ commodity: 'feed_wheat', origin, month: monthOf(asOf), asOf, fxKind: 'spot', price: STAND_IN_PRICE })
-  const path = buildLandedPath({
-    lane,
-    asOf,
-    months,
-    bars,
-    basisSeries: null,
-    defaultBasis: def ? { usdT: def.usdT, note: def.note, policyVersion: policy.version } : null,
-    route,
-    freightProxy,
-    fx,
-    frozen: { input: r.input, missing: r.missing, notes: r.notes, sources: r.sources.filter((s) => !s.startsWith('given price')) },
-  })
-  if (route?.proxySeries && !proxySpec) path.notes.push(`freight proxy ${route.proxySeries} has no publication lag in the series catalog: the route's fixed estimate stands in`)
-  // buildLandedPath names the lane's line key (milling wheat's, for the ZW strip) where it states the basis: name feed wheat's.
-  const relabel = (s: string): string => s.replace(`defaultBasis milling_wheat ${origin}`, `defaultBasis feed_wheat ${origin}`).replace(`no FOB basis for milling_wheat from ${origin}`, `no FOB basis for feed_wheat from ${origin}`)
-  for (const m of path.months) {
-    m.basis = { ...m.basis, source: relabel(m.basis.source) }
-    for (const c of m.cells) if (c.gap != null) c.gap = relabel(c.gap)
-  }
-  path.notes = path.notes.map(relabel)
-  path.notes.push(`feed wheat's own lane: the CBOT ZW strip (a proxy) landed from ${origin} on ${lane.routeId} with the policy's feed-wheat basis and feed wheat's frozen legs (the path's line key is milling wheat's: the ZW strip)`)
-  return path
-}
-
 /** What one root's signals read, shared by the lines on it (milling and feed wheat: ZW). */
 interface RootRead {
   root: HedgeRoot
@@ -782,9 +730,9 @@ async function readLineInputs(line: BacktestRunLine, asOf: string, policy: ProcP
   const rr = cache.get(root) ?? (await readRoot(line, asOf))
   cache.set(root, rr)
   await yieldLoop()
-  const path = line === 'feed_wheat' ? feedWheatPath(asOf, rr.bars, policy) : landedPath(line, { asOf, bars: rr.bars })
+  const path = landedPath(line, { asOf, bars: rr.bars })
   await yieldLoop()
-  const lane = line === 'feed_wheat' ? `the ZW strip landed from ${path.origin} on ${path.routeId} (feed wheat's own lane)` : `${line} lane (backtest/paths.ts PATH_LANES)`
+  const lane = `${line} lane (backtest/paths.ts PATH_LANES)`
   const tick = SPECS[root]?.tickValue
   if (tick == null || !Number.isFinite(tick)) throw new Error(`no tick value for ${root} in the quant specs`)
   const lotT = lotTonnes(root)

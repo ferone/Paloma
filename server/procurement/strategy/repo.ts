@@ -1064,12 +1064,41 @@ export function readStrategyBacktests(runId: number, filter: { strategy?: Strate
   return rows.sort((a, b) => (STRATEGY_ORDER.get(a.strategy) ?? 99) - (STRATEGY_ORDER.get(b.strategy) ?? 99)).map(toBacktest)
 }
 
-/** The latest SUCCEEDED backtest run of a line and its rows (possibly none), read in one snapshot; null before the first. */
-export function latestStrategyBacktests(commodity: ProcCommodityId, opts: { tag?: ProcTag } = {}): { run: StrategyRun; results: StrategyBacktestResult[] } | null {
+/** A succeeded backtest run of a line that stored no rows, newer than the one latestStrategyBacktests returns, and why (5b B3). */
+export interface StrategyBacktestAttempt {
+  run: StrategyRun
+  /** The run's summary.reason (the decision backtest's explicit state), else a sentence saying it gave none. */
+  reason: string
+}
+
+/** Why a zero-row backtest run stored nothing: its summary's reason, else said explicitly. */
+function attemptReason(run: StrategyRun): string {
+  const said = run.summary?.reason
+  return typeof said === 'string' && said.trim() !== '' ? said : `strategy backtest #${run.id} (as of ${run.asOf}) succeeded without results and states no reason`
+}
+
+/**
+ * The latest strategy backtest of a line WITH results (5b B3), read in one snapshot:
+ * - the latest SUCCEEDED backtest run that holds rows, with its rows — a newer run that stored none (the
+ *   store lost an input, a partial requirement profile …) never hides an older one that has results;
+ * - when no succeeded run of the line holds a row, the latest succeeded run (zero rows: its summary says
+ *   why), so a line that never had a backtest keeps its reason;
+ * - `latestAttempt`: the line's latest succeeded run when it is NEWER than the one returned (latestStrategyRun's
+ *   order: newest as-of, then newest id) — it then holds no rows — with its reason, shown beside the
+ *   validation; null otherwise (and null when the run returned is itself that zero-row fallback).
+ * Failed and running runs never count. null before the first succeeded run.
+ */
+export function latestStrategyBacktests(commodity: ProcCommodityId, opts: { tag?: ProcTag } = {}): { run: StrategyRun; results: StrategyBacktestResult[]; latestAttempt?: StrategyBacktestAttempt | null } | null {
+  const at = 'latestStrategyBacktests'
   const db = getDb()
   return db.transaction(() => {
-    const run = latestStrategyRun('backtest', commodity, { tag: opts.tag })
-    return run == null ? null : { run, results: readStrategyBacktests(run.id) }
+    const latest = latestStrategyRun('backtest', commodity, { tag: opts.tag })
+    if (latest == null) return null
+    const w = runWhere({ kind: 'backtest', commodity, status: 'succeeded', tag: opts.tag }, at).add('EXISTS (SELECT 1 FROM proc_strategy_backtests b WHERE b.run_id = proc_strategy_runs.id)')
+    const row = db.prepare(`SELECT ${RUN_COLS} FROM proc_strategy_runs ${w.sql} ORDER BY as_of DESC, id DESC LIMIT 1`).get(...w.args) as RunDbRow | undefined
+    if (row == null) return { run: latest, results: readStrategyBacktests(latest.id), latestAttempt: null }
+    const run = toRun(row)
+    return { run, results: readStrategyBacktests(run.id), latestAttempt: run.id === latest.id ? null : { run: latest, reason: attemptReason(latest) } }
   })()
 }
 

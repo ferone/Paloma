@@ -39,6 +39,19 @@
 //   exchange trades a fraction of a tonne. The min rule never tops up less than it, and tonnes left
 //   below it after the clips are 0 (no authority, liquidity, margin or blackout row then; the tonnes
 //   zeroed are returned in belowFloorT for the provenance note). Separate from tonnesEps.
+// - Calls are delta-counted (5b B2): the caller passes a call's own tonnes with its delta and its lot
+//   size. The max rule bounds the call's OWN tonnes by the band max (at full delta they would be that
+//   much price protection); p10cap, min and value_restrict judge its delta-equivalent cover (delta ×
+//   tonnes, the ladder's count, as governance judges a breach); a resized call stays in whole lots
+//   (floored under a cap, rounded up to reach the minimum but never past a cap). Without a delta every
+//   rule reads exactly as before (a physical tonne is a tonne of cover). Authority, the hedge ceiling,
+//   liquidity and margin read the call's own tonnes (governance sizes a hedge's notional on its lots).
+// - The band max of a call is CUMULATIVE (5b B2): the month's held calls (bought calls submitted, or
+//   approved and open on the ladder: `heldCalls`) count at their full notional against it, as the new
+//   call's own tonnes do — at full delta they would all be price protection — so the month's call
+//   tonnes together never pass the band max (the min rule's top-up included). Read for a call only
+//   (delta or lot size given): a physical tonne is judged on the cover the ladder counts (counting the
+//   held calls at full notional there would leave a minimum the calls cannot reach unreachable).
 // PURE: no database, no clock.
 import { PERSONA_LABEL, requiredTier, type ApprovalLadder, type BucketKey, type DoaPolicy, type Persona, type ProcCommodityId } from '../../../shared/procurement.js'
 import { STRATEGY_INSTRUMENT_LABEL, type ClipRule, type PolicyClip, type RecommendationAction, type StrategyInstrument } from '../../../shared/procurement/strategy.js'
@@ -54,6 +67,8 @@ export const TONNES_EPS = 1e-6
 export const SHARE_EPS = 1e-9
 /** The materiality floor (header): a size below one tonne is nothing to execute. */
 export const MIN_TONNES = 1
+/** Fuzz of the whole-lot rounding (5b B2): a size a float ulp off a lot boundary keeps that lot. */
+export const LOT_EPS = 1e-9
 
 /**
  * The tonnes tolerance of a month: the larger of TONNES_EPS and the gap's share tolerance × P50, so a
@@ -97,6 +112,17 @@ export interface NotionalPrice {
   label: string
 }
 
+/**
+ * The month's held calls (header, 5b B2 cumulative): bought option calls submitted, or approved and open
+ * on the ladder, whose cover the month's price-protected tonnes already count.
+ */
+export interface HeldCalls {
+  /** Their full notional: Σ linked share × lots × lot tonnes. */
+  notionalT: number
+  /** The cover counted for them: Σ that notional × delta (the ladder's count). */
+  coverT: number
+}
+
 /** A call's hedge-ceiling check (header): the line's ceiling and what governance counts at submit. */
 export interface HedgeCeilingCheck {
   /** The line's ceiling, % of P50 (policy.hedgeCeilingPct). */
@@ -131,7 +157,7 @@ export interface ClipInput {
   action: RecommendationAction
   /** The instrument the tonnes would be secured with (decides the ladder and the exchange-leg rows). */
   instrument: StrategyInstrument
-  /** The tonnes proposed (≥ 0). */
+  /** The tonnes proposed (≥ 0), in the instrument's own tonnes: a call's notional, whole lots × lotT (its cover is delta × them, 5b B2). */
   tonnes: number
   r50: number
   r10: number
@@ -155,10 +181,16 @@ export interface ClipInput {
   release: ReleaseBlackout | null
   /** A call's hedge-ceiling check (header); null or absent for a physical instrument or a line without a ceiling. */
   hedgeCeiling?: HedgeCeilingCheck | null
+  /** The cover one tonne of the instrument counts on the ladder (5b B2): a call's Black-76 delta, in (0, 1]; null or absent: 1. */
+  delta?: number | null
+  /** Tonnes per lot of an instrument traded in whole lots (a call: lotTonnes(root)); null or absent: any size. */
+  lotT?: number | null
+  /** The month's held calls (header): counted at their full notional against a call's band max (max rule and the min rule's band cap). Read for a call only (delta or lotT given); null or absent: none. */
+  heldCalls?: HeldCalls | null
 }
 
 export interface ClipResult {
-  /** The tonnes after every clip (0, or at least MIN_TONNES). */
+  /** The tonnes after every clip (0, or at least MIN_TONNES), in the instrument's own tonnes (a call: whole lots). */
   tonnes: number
   /** The rows of the rules that applied, in CLIP_ORDER. */
   clips: PolicyClip[]
@@ -243,40 +275,73 @@ export function policyClip(input: ClipInput): ClipResult {
   const floor = Math.max(MIN_TONNES, eps)
   let tonnes = input.tonnes
   const room = (capT: number): number => Math.max(0, capT - input.protectedT)
+  // 5b B2 (header): a call's cover is delta × its own tonnes, and it trades in whole lots.
+  const delta = input.delta ?? 1
+  if (!Number.isFinite(delta) || !(delta > 0) || delta > 1 + LOT_EPS) throw new RangeError(`policyClip: delta must be in (0, 1] (got ${input.delta})`)
+  const lotT = input.lotT ?? null
+  if (lotT != null && (!Number.isFinite(lotT) || !(lotT > 0))) throw new RangeError(`policyClip: lotT must be a positive number (got ${input.lotT})`)
+  const sized = delta !== 1 || lotT != null
+  const held = input.heldCalls ?? null
+  if (held != null && (!Number.isFinite(held.notionalT) || held.notionalT < 0 || !Number.isFinite(held.coverT) || held.coverT < 0)) throw new RangeError(`policyClip: heldCalls must carry finite tonnes ≥ 0 (got ${held.notionalT} t of notional, ${held.coverT} t of cover)`)
+  /** The held calls' notional beyond the cover protectedT counts for them: what the band max adds for a call (header). */
+  const heldBeyondT = sized && held != null ? Math.max(0, held.notionalT - held.coverT) : 0
+  /** The room to the band max: a call's counts the held calls at their full notional (header). */
+  const bandRoom = (bandMaxPct: number): number => Math.max(0, (bandMaxPct / 100) * input.r50 - input.protectedT - heldBeyondT)
+  const heldWords = heldBeyondT > 0 ? `, the ${t(held!.notionalT)} t of calls already held counted at their full notional (${t(heldBeyondT)} t beyond the cover counted for them)` : ''
+  const cover = (x: number): number => x * delta
+  /** The largest size whose cover stays within `coverCapT` (whole lots, floored). */
+  const within = (coverCapT: number): number => (lotT == null ? coverCapT / delta : Math.max(0, Math.floor(coverCapT / delta / lotT + LOT_EPS)) * lotT)
+  /** The smallest size whose cover reaches `coverT` (whole lots, rounded up). */
+  const reaching = (coverT: number): number => (lotT == null ? coverT / delta : Math.max(0, Math.ceil(coverT / delta / lotT - LOT_EPS)) * lotT)
+  /** The largest size whose OWN tonnes stay within `capT` (whole lots, floored): the band max on a call. */
+  const ownWithin = (capT: number): number => (lotT == null ? capT : Math.max(0, Math.floor(capT / lotT + LOT_EPS)) * lotT)
+  /** What a resized call is, in its own tonnes and in cover (said in its row). */
+  const callWords = (x: number): string => (sized ? ` (the call: ${t(x)} t${lotT == null ? '' : `, ${fmtNum(Math.round(x / lotT), 0)} whole lots`}, ${t(cover(x))} t of cover at delta ${fmtNum(delta, 2)})` : '')
 
-  // max: the band's own maximum.
+  // max: the band's own maximum (a call's own tonnes: at full delta they would be that much price protection, the held calls' too).
   if (input.bandMaxPct != null && input.r50 > 0) {
-    const cap = room((input.bandMaxPct / 100) * input.r50)
+    const capT = bandRoom(input.bandMaxPct)
+    const cap = ownWithin(capT)
     if (tonnes > cap + eps) {
-      rows.push({ rule: 'max', before: tonnes, after: cap, reason: `the ${bucket} band's maximum is ${pct(input.bandMaxPct)} % of P50 (${t((input.bandMaxPct / 100) * input.r50)} t of ${mon}) and ${t(input.protectedT)} t are price-protected: at most ${t(cap)} t more` })
+      rows.push({ rule: 'max', before: tonnes, after: cap, reason: `the ${bucket} band's maximum is ${pct(input.bandMaxPct)} % of P50 (${t((input.bandMaxPct / 100) * input.r50)} t of ${mon}) and ${t(input.protectedT)} t are price-protected${heldWords}: at most ${t(capT)} t more${callWords(cap)}` })
       tonnes = cap
     }
   }
-  // p10cap: the hard rule.
+  // p10cap: the hard rule, on the cover.
   if (input.p10CapPct != null && input.r50 > 0) {
-    const cap = room(input.r10)
-    if (tonnes > cap + eps) {
-      rows.push({ rule: 'p10cap', before: tonnes, after: cap, reason: `hard rule: price-protected cover never exceeds the P10 low case (${t(input.r10)} t, ${pct(input.p10CapPct)} % of P50) and ${t(input.protectedT)} t are price-protected: at most ${t(cap)} t more` })
-      tonnes = cap
+    const capCover = room(input.r10)
+    if (cover(tonnes) > capCover + eps) {
+      const after = within(capCover)
+      rows.push({ rule: 'p10cap', before: tonnes, after, reason: `hard rule: price-protected cover never exceeds the P10 low case (${t(input.r10)} t, ${pct(input.p10CapPct)} % of P50) and ${t(input.protectedT)} t are price-protected: at most ${t(capCover)} t more${callWords(after)}` })
+      tonnes = after
     }
   }
-  // min: the effective floor (never a top-up below the materiality floor).
+  // min: the effective floor, on the cover (never a top-up below the materiality floor; a call in whole lots, never past the caps above).
   if (input.effectiveMinPct != null && input.r50 > 0) {
     const need = (input.effectiveMinPct / 100) * input.r50 - input.protectedT
-    if (need >= floor && tonnes < need - eps) {
-      rows.push({ rule: 'min', before: tonnes, after: need, reason: `the ${bucket} band's effective minimum is ${pct(input.effectiveMinPct)} % of P50 (${t((input.effectiveMinPct / 100) * input.r50)} t of ${mon}) and ${t(input.protectedT)} t are price-protected: top up ${t(need)} t` })
-      tonnes = need
+    if (need >= floor && cover(tonnes) < need - eps) {
+      let after = need
+      if (sized) {
+        after = reaching(need)
+        if (input.bandMaxPct != null) after = Math.min(after, ownWithin(bandRoom(input.bandMaxPct)))
+        if (input.p10CapPct != null) after = Math.min(after, within(room(input.r10)))
+      }
+      if (after > tonnes + eps) {
+        rows.push({ rule: 'min', before: tonnes, after, reason: `the ${bucket} band's effective minimum is ${pct(input.effectiveMinPct)} % of P50 (${t((input.effectiveMinPct / 100) * input.r50)} t of ${mon}) and ${t(input.protectedT)} t are price-protected: top up ${t(need)} t${callWords(after)}` })
+        tonnes = after
+      }
     }
   }
   const atAuthority = tonnes
-  // value_restrict (applied now, its row placed in order below): never buy now above the reachable target.
+  // value_restrict (applied now, its row placed in order below): never buy now above the reachable target (on the cover).
   let valueRow: PolicyClip | null = null
   if (input.action === 'buy_now' && input.value.restrict && input.gapToTargetT != null) {
-    const cap = Math.max(0, input.gapToTargetT)
-    if (tonnes > cap + eps) {
+    const capCover = Math.max(0, input.gapToTargetT)
+    if (cover(tonnes) > capCover + eps) {
+      const after = within(capCover)
       const at = input.value.pct == null ? 'at or above' : `at the ${ordinal(input.value.pct * 100)} percentile, at or above`
-      valueRow = { rule: 'value_restrict', before: tonnes, after: cap, reason: `value ${at} the ${ordinal(input.value.restrictPct * 100)}: never buy now above the reachable target (${t(cap)} t to it)` }
-      tonnes = cap
+      valueRow = { rule: 'value_restrict', before: tonnes, after, reason: `value ${at} the ${ordinal(input.value.restrictPct * 100)}: never buy now above the reachable target (${t(capCover)} t to it)${callWords(after)}` }
+      tonnes = after
     }
   }
   // Below the materiality floor nothing is left to execute (header).

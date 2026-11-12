@@ -813,12 +813,61 @@ describe('decision backtest rows', () => {
     expect(readStrategyBacktests(runId, { strategy: 'ladder_model' })).toEqual([result('ladder_model')])
     expect(latestStrategyBacktests('corn')).toBeNull() // still running
     done(runId)
-    expect(latestStrategyBacktests('corn')).toEqual({ run: expect.objectContaining({ id: runId, kind: 'backtest', status: 'succeeded' }), results: STRATEGY_IDS.map((s) => result(s)) })
+    expect(latestStrategyBacktests('corn')).toEqual({ run: expect.objectContaining({ id: runId, kind: 'backtest', status: 'succeeded' }), results: STRATEGY_IDS.map((s) => result(s)), latestAttempt: null })
     // Extra keys are not stored: the row reads back as the frozen type.
     const later = newRun('backtest')
     insertStrategyBacktests(later, [{ ...result('ratable'), extra: 1, savingPhpPerT: { mean: 0, ciLo: 0, ciHi: 0, n: 5 } } as never])
     done(later)
     expect(latestStrategyBacktests('corn')?.results).toEqual([result('ratable', { savingPhpPerT: { mean: 0, ciLo: 0, ciHi: 0 } })])
+    expect(latestStrategyBacktests('soymeal')).toBeNull()
+  })
+
+  it('5b B3: the latest backtest WITH results — a newer zero-row run never hides it, and is returned beside it as latestAttempt with its reason', () => {
+    const complete = (runId: number, summary: Record<string, unknown>) => completeStrategyRun(runId, { summary, finishedAt: '2026-11-12T22:31:00Z' })
+    // Only zero-row runs: the latest of them, with its reason; no attempt beside it (it IS the attempt).
+    const empty1 = newRun('backtest', { asOf: '2026-11-10' })
+    complete(empty1, { reason: 'No decision backtest: no ZC contract bars' })
+    const empty2 = newRun('backtest', { asOf: '2026-11-11' })
+    complete(empty2, { reason: 'No decision backtest: no demand path' })
+    expect(latestStrategyBacktests('corn')).toEqual({ run: expect.objectContaining({ id: empty2 }), results: [], latestAttempt: null })
+    // A run with rows: it is the result, whatever its age against the zero-row runs before it.
+    const good = newRun('backtest', { asOf: '2026-11-11' })
+    insertStrategyBacktests(good, [result('ratable'), result('ladder_model')])
+    complete(good, { reason: null })
+    expect(latestStrategyBacktests('corn')).toEqual({ run: expect.objectContaining({ id: good }), results: [result('ratable'), result('ladder_model')], latestAttempt: null })
+    // A newer succeeded run that stored no rows: the rows stay; the newer run is the attempt, its reason beside.
+    const lost = newRun('backtest', { asOf: '2026-11-12' })
+    complete(lost, { reason: 'No decision backtest: the landed path of corn holds no decision month' })
+    const read = latestStrategyBacktests('corn')!
+    expect(read.run.id).toBe(good)
+    expect(read.results).toEqual([result('ratable'), result('ladder_model')])
+    expect(read.latestAttempt).toEqual({ run: expect.objectContaining({ id: lost, asOf: '2026-11-12', status: 'succeeded' }), reason: 'No decision backtest: the landed path of corn holds no decision month' })
+    // Newer follows the as-of first: a zero-row run computed later for an EARLIER as-of is not a newer attempt.
+    const backdated = newRun('backtest', { asOf: '2026-11-01' })
+    complete(backdated, { reason: 'backdated' })
+    expect(latestStrategyBacktests('corn')!.latestAttempt!.run.id).toBe(lost)
+    // A failed or still running newer run never counts, as a result or as an attempt.
+    const failedRun = newRun('backtest', { asOf: '2026-11-13' })
+    failStrategyRun(failedRun, 'boom')
+    newRun('backtest', { asOf: '2026-11-14' })
+    expect(latestStrategyBacktests('corn')).toMatchObject({ run: { id: good }, latestAttempt: { run: { id: lost } } })
+    // A zero-row run that gives no reason is said explicitly.
+    const silent = newRun('backtest', { asOf: '2026-11-15' })
+    complete(silent, {})
+    expect(latestStrategyBacktests('corn')!.latestAttempt).toEqual({ run: expect.objectContaining({ id: silent }), reason: `strategy backtest #${silent} (as of 2026-11-15) succeeded without results and states no reason` })
+    // A newer run with rows supersedes both: no attempt beside it.
+    const fresh = newRun('backtest', { asOf: '2026-11-16' })
+    insertStrategyBacktests(fresh, [result('ladder_time')])
+    complete(fresh, {})
+    expect(latestStrategyBacktests('corn')).toEqual({ run: expect.objectContaining({ id: fresh }), results: [result('ladder_time')], latestAttempt: null })
+    // The tag filter holds for both reads; another line is untouched.
+    expect(latestStrategyBacktests('corn', { tag: 'DEMO' })).toBeNull()
+    const demo = newRun('backtest', { asOf: '2026-11-20', tag: 'DEMO' })
+    complete(demo, { reason: 'demo: no rows' })
+    expect(latestStrategyBacktests('corn', { tag: 'DEMO' })).toMatchObject({ run: { id: demo }, results: [], latestAttempt: null })
+    expect(latestStrategyBacktests('corn', { tag: 'live' })).toMatchObject({ run: { id: fresh }, latestAttempt: null })
+    // Untagged, the DEMO zero-row run is the line's newest: the attempt beside the live rows.
+    expect(latestStrategyBacktests('corn')).toMatchObject({ run: { id: fresh }, latestAttempt: { run: { id: demo }, reason: 'demo: no rows' } })
     expect(latestStrategyBacktests('soymeal')).toBeNull()
   })
 

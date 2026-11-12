@@ -41,6 +41,10 @@ export default defineConfig({
     // routers mark interrupted runs), and without this a test run opened data/gold.db, applied
     // whatever migration files existed in the tree — a draft included — and wrote to it.
     // ':memory:' gives every worker its own throwaway database (server/db/client.ts).
-    env: { DB_PATH: ':memory:' },
+    // No test may bill a paid integration either: server/lib/env.ts loads .env (dotenv), which holds
+    // the user's real OpenRouter and Databento keys, and dotenv never overrides a variable that is
+    // already set — so an empty value here keeps both out of every test process. A test that needs a
+    // key sets a dummy one and injects its fetch.
+    env: { DB_PATH: ':memory:', OPENROUTER_API_KEY: '', DATABENTO_API_KEY: '' },
   },
 })

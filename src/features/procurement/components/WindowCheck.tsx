@@ -88,13 +88,29 @@ function AskButton({ label, estimateUsd, model, onClick }: { label: string; esti
 }
 
 /** The month's AI budget is used up: the message and the way to raise the cap. */
+const SETTINGS_ASSISTANT = 'Settings → Assistant'
+
+/** The cap message with its "Settings → Assistant" turned into the link (appended when the message does not name it). */
 function CappedLine({ message }: { message: string }) {
+  const at = message.indexOf(SETTINGS_ASSISTANT)
+  const link = (
+    <Link to="/settings" className="text-brand underline underline-offset-2">
+      {SETTINGS_ASSISTANT}
+    </Link>
+  )
   return (
     <p className="text-neg-text">
-      {message}{' '}
-      <Link to="/settings" className="text-brand underline underline-offset-2">
-        Settings → Assistant
-      </Link>
+      {at < 0 ? (
+        <>
+          {message} {link}
+        </>
+      ) : (
+        <>
+          {message.slice(0, at)}
+          {link}
+          {message.slice(at + SETTINGS_ASSISTANT.length)}
+        </>
+      )}
     </p>
   )
 }

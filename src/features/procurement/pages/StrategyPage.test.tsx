@@ -872,7 +872,7 @@ describe('StrategyPage · Evidence', () => {
     const bt = await panel('Decision backtest — strategies on identical demand')
     const table = within(bt).getByRole('table', { name: 'Decision backtest, Yellow corn' })
     expect(within(table).getAllByRole('row')).toHaveLength(6)
-    expect(within(table).getByText('Policy ladder + validated model tilt')).toBeInTheDocument()
+    expect(within(table).getByText('Policy ladder + signal tilt')).toBeInTheDocument()
     expect(within(table).getByText('₱460 /t [₱110, ₱810]')).toBeInTheDocument()
     expect(within(bt).getByText('p 0.08 over 78 circular shifts')).toBeInTheDocument()
     expect(within(bt).getByText('Survives regimes')).toBeInTheDocument()

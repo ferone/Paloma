@@ -1135,7 +1135,7 @@ describe('strategy summary (pure)', () => {
     expect(l.summary).not.toContain('Coverage gap to the reachable target')
     const e = strategySummary(strategy, 'evidence')
     expect(e.summary).toContain('Decision backtest of Yellow corn 2018-06 → 2026-10 (8.4 years, saving vs ratable [95% CI]): Ratable (buy evenly) ₱0 /t [₱0, ₱0]; Budget lock (fix at budget) −₱280 /t [−₱610, ₱50];')
-    expect(e.summary).toContain('Policy ladder + validated model tilt ₱460 /t [₱110, ₱810]; Perfect foresight (ceiling) ₱1,690 /t [₱1,420, ₱1,960]; permutation p 0.08 over 78 circular shifts; survives regimes.')
+    expect(e.summary).toContain('Policy ladder + signal tilt ₱460 /t [₱110, ₱810]; Perfect foresight (ceiling) ₱1,690 /t [₱1,420, ₱1,960]; permutation p 0.08 over 78 circular shifts; survives regimes.')
     expect(e.summary).toMatch(/Cost at risk, 11 months \(MODELED, 2,000 paths, seed 20261108\): before expected ₱11\.1B, P95 ₱14\.4B, CFaR95 ₱3\.\dB, P\(cost > budget\) 56%; after the proposed actions expected ₱[\d.]+B, .*; budget ₱10\.7B\./)
     for (const s of [l.summary, e.summary]) {
       expect(s).toContain('Recommendations, Yellow corn (run #14)')

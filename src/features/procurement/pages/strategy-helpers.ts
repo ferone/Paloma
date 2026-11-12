@@ -578,7 +578,7 @@ export function backtestState(v: Pick<StrategyView, 'line' | 'backtest'>, line: 
   return { kind: 'none', title: `${lineLabel(line)}: not in this view`, text: `The strategy view serves the decision backtest of ${lineLabel(v.line)} only; ${lineLabel(line)} has its own run.` }
 }
 
-/** 'Policy ladder + validated model tilt' (the shared strategy labels). */
+/** 'Policy ladder + signal tilt' (the shared strategy labels). */
 export const strategyLabel = (s: StrategyBacktestResult['strategy']): string => STRATEGY_LABEL[s] ?? s
 
 /** '₱460 /t [₱110, ₱810]' — the saving vs ratable with its 95 % CI. */

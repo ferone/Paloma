@@ -83,7 +83,7 @@ export const STRATEGY_LABEL: Record<StrategyId, string> = {
   ratable: 'Ratable (buy evenly)',
   budget_lock: 'Budget lock (fix at budget)',
   ladder_time: 'Policy ladder, time triggers',
-  ladder_model: 'Policy ladder + validated model tilt',
+  ladder_model: 'Policy ladder + signal tilt',
   perfect_foresight: 'Perfect foresight (ceiling)',
 }
 

@@ -605,7 +605,7 @@ describe('the command line (cli.ts)', () => {
     expect(engine.calls.at(-1)).toEqual({ asOf: STRATEGY_AS_OF, line: undefined }) // every line: one engine call
 
     // The five strategies of a line that stored rows, as the table prints them.
-    expect(backtestRows([LADDER_MODEL_CORN])).toEqual([{ strategy: 'Policy ladder + validated model tilt', savingPhpT: '-82', ci: '-225…17', permutationP: '0.913 (126 shifts)', beatRatable: '0.41', worst12mPhpT: '-610' }])
+    expect(backtestRows([LADDER_MODEL_CORN])).toEqual([{ strategy: 'Policy ladder + signal tilt', savingPhpT: '-82', ci: '-225…17', permutationP: '0.913 (126 shifts)', beatRatable: '0.41', worst12mPhpT: '-610' }])
   })
 
   it('strategy says a newer decision backtest that stored no results beside the validation its cards read (5b B3), in the words of the card’s chip', async () => {

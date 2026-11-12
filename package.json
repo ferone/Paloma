@@ -18,6 +18,7 @@
     "test": "vitest run",
     "e2e": "playwright test",
     "e2e:ui": "playwright test --ui",
+    "e2e:visual": "playwright test -c playwright.visual.config.ts",
     "test:watch": "vitest",
     "typecheck": "tsc -b",
     "db:migrate": "tsx server/db/migrate-cli.ts",

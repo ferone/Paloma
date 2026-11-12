@@ -16,7 +16,10 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 // final assertions, and the policy edit comes last. Stage 9: e2e/run-strategy.ts runs the strategy
 // once after the seed, so the Strategy tabs read stored runs, the Overview names the headline card and
 // the desk sends a REAL recommendation to committee (after the persona flow, which counts 6 approvals;
-// a retry sends the next card the server still offers).
+// a retry sends the next card the server still offers). Stage 11: the derivative ladder's persona flow on
+// the seed's draft USD/PHP forward (after the corn flow, so its count of 6 holds), the committee report
+// (light without a saved theme, read-only cards, prints clean) and barley malt's empty states, each read
+// off the live view in the same test.
 
 // Offline mode answers some live-quote endpoints with errors on purpose; the
 // browser logs those as failed resources. Anything else is a real failure.
@@ -39,6 +42,35 @@ type StrategyLive = {
   landed: { totalPhpT: number; legs: { phpT: number }[]; byOrigin: unknown[] } | null
   backtest: unknown
   cfar: unknown
+}
+
+/** The seed books this USD/PHP forward ($10 M, May-2027) as a draft without an approval: the derivative ladder's item for the hedge flow. */
+const FX_HEDGE = 'DEMO-HG-0004'
+
+/** An approval as GET /approvals/:id answers it for one persona (server/procurement/views.ts approvalRow): the allowed actions and every refusal sentence. */
+type ApprovalLive = {
+  id: number
+  title: string
+  subjectType: string
+  subjectId: string
+  state: string
+  ladder: string
+  requiredTier: string
+  decidedBy: string | null
+  allowedActions: string[]
+  blocked: Partial<Record<string, string>>
+  blockedReason: string | null
+  subject?: { id: string; status: string } | null
+}
+
+/** The fields of GET /views/report (shared/procurement-views.ts CommitteeReportView) the report spec reads. */
+type ReportLive = {
+  preparedBy: string
+  sixNumbers: { requirement12mT: { value: number | null; derivationId: string | null }; ppvYtdPhp: number | null }
+  decisions: { id: number; allowedActions: string[]; blockedReason: string | null }[]
+  ladders: { commodity: string; cells: unknown[] }[]
+  ppvBridge: { legs: unknown[]; totalPhp: number }
+  derivations: { id: string; inputs: unknown[] }[]
 }
 
 function watchConsole(page: Page): string[] {
@@ -86,6 +118,13 @@ async function liveJson<T>(page: Page, path: string): Promise<T> {
   const r = await page.request.get(path)
   expect(r.ok(), `${path} answered ${r.status()}`).toBe(true)
   return (await r.json()) as T
+}
+
+/** An approval as the API answers it for the persona in the X-Persona header. */
+async function approvalAs(page: Page, id: number, persona: string): Promise<ApprovalLive> {
+  const r = await page.request.get(`/api/procurement/approvals/${id}`, { headers: { 'X-Persona': persona } })
+  expect(r.ok(), `approval #${id} as ${persona} answered ${r.status()}`).toBe(true)
+  return (await r.json()) as ApprovalLive
 }
 
 /** '903.7 kt' as src/design/format.ts fmtKt prints it (en-US grouping, one decimal). */
@@ -290,6 +329,91 @@ test.describe('procurement', () => {
     }
     await expect(row.getByText('approved', { exact: true })).toBeVisible()
     await expect(row.getByRole('button', { name: 'Approve' })).toHaveCount(0)
+  })
+
+  // Stage 11: the derivative ladder (shared/procurement.ts TRANSITIONS and DEFAULT_DOA). Treasury approves and executes
+  // derivatives and FX within ₱320 M, the Head of Procurement holds no derivative authority and only the desk submits; the
+  // forward's notional sits above Treasury's limit, so the CFO decides and Treasury executes. Every sentence asserted is the
+  // server's for the persona, read off GET /approvals/:id in the same test. After the corn flow, so its count of 6 holds.
+  test('the persona flow on a hedge: the Head holds no derivative authority, Treasury is refused above its limit, the CFO approves and only Treasury executes', async ({ page }) => {
+    const errors = watchConsole(page)
+    // The Book has no submit button for a draft subject: the desk (the API's default persona) submits the forward. A retried
+    // run (CI retries once, on the same database) finds the approval it opened and carries on from its state.
+    const queue = await liveJson<{ rows: ApprovalLive[] }>(page, '/api/procurement/approvals')
+    let approval = queue.rows.filter((a) => a.subjectType === 'hedge' && a.subjectId === FX_HEDGE).at(-1)
+    if (!approval) {
+      const submitted = await page.request.post('/api/procurement/approvals', { data: { subjectType: 'hedge', subjectId: FX_HEDGE, note: 'e2e: USD/PHP cover for the May-2027 cargoes' } })
+      expect(submitted.status()).toBe(201)
+      approval = (await submitted.json()) as ApprovalLive
+    }
+    expect(approval).toMatchObject({ subjectType: 'hedge', subjectId: FX_HEDGE, ladder: 'derivative', requiredTier: 'cfo' })
+    const id = approval.id
+    await openSection(page, '/procurement/book/approvals')
+    const row = page.getByRole('row').filter({ has: page.getByText(`#${id}`, { exact: true }) })
+
+    if (approval.state === 'submitted') {
+      // Head of Procurement: off the derivative chain — no button, the server's sentence, and the API refuses the approval.
+      await pickPersona(page, 'head_procurement', 'Head of Procurement')
+      const head = await approvalAs(page, id, 'head_procurement')
+      expect(head.allowedActions).toEqual([])
+      expect(head.blockedReason, 'the Head reads why it cannot act').toBeTruthy()
+      await expect(row).toContainText(head.blockedReason!)
+      await expect(row.locator('button')).toHaveCount(0)
+      const headRefused = await page.request.post(`/api/procurement/approvals/${id}/approve`, { headers: { 'X-Persona': 'head_procurement' }, data: { reason: 'e2e: no derivative authority' } })
+      expect(headRefused.status()).toBe(403)
+      expect(await headRefused.json()).toMatchObject({ error: 'persona_not_allowed', ladder: 'derivative', message: head.blocked.approve })
+
+      // Treasury: on the derivative chain, but the forward is above its limit — Reject and Escalate only, with the refusal beside them.
+      await pickPersona(page, 'treasury', 'Treasury')
+      const treasury = await approvalAs(page, id, 'treasury')
+      expect(treasury.allowedActions).toEqual(['reject', 'escalate'])
+      expect(treasury.blocked.approve).toMatch(/^Exceeds the Treasury derivative limit of .* — requires CFO$/)
+      await expect(row.getByRole('button', { name: 'Reject' })).toBeVisible()
+      await expect(row.getByRole('button', { name: 'Escalate' })).toBeVisible()
+      await expect(row.getByRole('button', { name: 'Approve' })).toHaveCount(0)
+      await expect(row).toContainText(treasury.blocked.approve!)
+      const refused = await page.request.post(`/api/procurement/approvals/${id}/approve`, { headers: { 'X-Persona': 'treasury' }, data: { reason: 'e2e: above the treasury limit' } })
+      expect(refused.status()).toBe(403)
+      expect(await refused.json()).toMatchObject({ error: 'doa_exceeded', requiredTier: 'cfo', ladder: 'derivative', message: treasury.blocked.approve })
+
+      // CFO: approves with a reason; the queue refreshes from the server.
+      await pickPersona(page, 'cfo', 'CFO')
+      await row.getByRole('button', { name: 'Approve' }).click()
+      const form = page.getByRole('form', { name: `Approve approval #${id}` })
+      await form.getByLabel('Reason').fill('e2e: within the CFO derivative limit')
+      await form.getByRole('button', { name: 'Confirm' }).click()
+      await expect(page.getByText(new RegExp(`^Approve recorded for #${id} as CFO`))).toBeVisible()
+      approval = { ...approval, state: 'approved' }
+    }
+
+    if (approval.state === 'approved') {
+      // The desk executes physical purchases only: no Execute on a hedge, and the API refuses it.
+      await pickPersona(page, 'desk', 'Desk (buyer)')
+      await expect(row.getByText('approved', { exact: true })).toBeVisible()
+      await expect(row.getByRole('button', { name: 'Execute' })).toHaveCount(0)
+      const desk = await approvalAs(page, id, 'desk')
+      const deskRefused = await page.request.post(`/api/procurement/approvals/${id}/execute`, { data: { reason: 'e2e: the desk executes physical purchases only' } })
+      expect(deskRefused.status()).toBe(403)
+      expect(await deskRefused.json()).toMatchObject({ error: 'persona_not_allowed', ladder: 'derivative', message: desk.blocked.execute })
+
+      // Treasury executes through group treasury.
+      await pickPersona(page, 'treasury', 'Treasury')
+      await row.getByRole('button', { name: 'Execute' }).click()
+      const form = page.getByRole('form', { name: `Execute approval #${id}` })
+      await form.getByLabel('Reason').fill('e2e: executed through SMC treasury')
+      await form.getByRole('button', { name: 'Confirm' }).click()
+      await expect(page.getByText(new RegExp(`^Execute recorded for #${id} as Treasury`))).toBeVisible()
+    }
+
+    // Executed is terminal: the item leaves the Open filter (the tab's default) and reads executed under All, decided by the
+    // CFO; the forward itself is now open.
+    await expect(row).toHaveCount(0)
+    await page.getByRole('group', { name: 'Approval state' }).getByRole('button', { name: 'All', exact: true }).click()
+    await expect(row.getByText('executed', { exact: true })).toBeVisible()
+    await expect(row.locator('button')).toHaveCount(0)
+    expect(await approvalAs(page, id, 'treasury')).toMatchObject({ state: 'executed', decidedBy: 'cfo', allowedActions: [], subject: { id: FX_HEDGE, status: 'open' } })
+    await page.waitForLoadState('networkidle').catch(() => {})
+    expect(errors, 'console errors').toEqual([])
   })
 
   // ── Stage 9: the Strategy page over the run e2e/run-strategy.ts stored after the seed ──────────────
@@ -500,6 +624,181 @@ test.describe('procurement', () => {
     await page.waitForLoadState('networkidle').catch(() => {})
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     expect(overflow, 'horizontal overflow (px)').toBeLessThanOrEqual(1)
+    expect(errors, 'console errors').toEqual([])
+  })
+
+  // Stage 11: the committee report (/procurement/report, outside the layout). It shows the light theme while it is open and
+  // never writes the saved choice; the decisions are the stored cards, read-only (no action button, no window check); a
+  // figure carries its chip, never the derivation drawer; and the printed page holds no control and no AI section when no
+  // fresh reading is stored (the e2e API blanks the OpenRouter key, so the panel is in its not-configured state).
+  test('the committee report: light without a saved theme, the six numbers, read-only cards, ladders, the PPV empty state, and it prints clean', async ({ page }) => {
+    const errors = watchConsole(page)
+    // Record every write of the saved theme (index.html reads gid.theme before paint): the report must never persist one.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __themeWrites: string[] }
+      w.__themeWrites = []
+      const setItem = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key: string, value: string) {
+        if (key === 'gid.theme') w.__themeWrites.push(value)
+        return setItem.call(this, key, value)
+      }
+    })
+    const themeWrites = () => page.evaluate(() => (window as unknown as { __themeWrites: string[] }).__themeWrites)
+    const savedTheme = () => page.evaluate(() => localStorage.getItem('gid.theme'))
+    await page.goto('/procurement/report')
+    await expect(page.getByRole('heading', { level: 1, name: 'Procurement committee report' })).toBeVisible({ timeout: 45_000 })
+    // A direct load paints the Suspense skeleton in the saved theme (dark by default); the page holds light once mounted.
+    await expect(page.locator('html')).not.toHaveClass(/\bdark\b/)
+    expect(await themeWrites()).toEqual([])
+    expect(await savedTheme()).toBeNull()
+    // The TopBar's theme switch stands down while the report holds the theme (asserted on screen: the bar is no-print).
+    const themeSwitch = page.getByRole('banner').getByRole('button', { name: 'Switch to dark theme' })
+    await expect(themeSwitch).toBeDisabled()
+    await expect(themeSwitch).toHaveAttribute('title', 'The committee report is shown in the light theme for print; the theme switch returns when you leave it')
+
+    const view = await liveJson<ReportLive>(page, '/api/procurement/views/report')
+    await expect(page.getByText(/^Prepared by Desk \(buyer\) — demo persona, not authenticated$/)).toBeVisible()
+    expect(view.preparedBy).toBe('desk')
+    await expect(page.getByText('Demo book', { exact: true }).first()).toBeVisible()
+
+    // The six numbers: the grid is the section's first list (a label repeats in the notes under it); the 12-month P50 the
+    // view serves, with its Modeled chip; no figure on the report opens the derivation drawer (FigureChip only).
+    const grid = page.getByRole('region', { name: 'Six numbers' }).locator('dl').first()
+    for (const label of ['12-month requirement', 'Price-protected', 'Landed cost vs budget', 'PPV year to date', 'Cost at risk (CFaR95)', 'Forecast skill vs futures']) {
+      await expect(grid.getByText(label, { exact: true })).toBeVisible()
+    }
+    expect(view.sixNumbers.requirement12mT.value, 'the group requirement is served').not.toBeNull()
+    await expect(grid.getByText(kt(view.sixNumbers.requirement12mT.value!), { exact: true })).toBeVisible()
+    await expect(grid.getByText('Modeled', { exact: true }).first()).toBeVisible()
+    await expect(page.locator('main [aria-haspopup="dialog"]')).toHaveCount(0)
+
+    // The decisions: up to three stored cards, served read-only to every persona; the page mounts them with no action button,
+    // no "Discuss" control and no AI window check (the only paid control on the page is the AI panel's own Read).
+    const decisions = page.getByRole('region', { name: 'Decisions for the committee' })
+    expect(view.decisions).toHaveLength(3)
+    for (const d of view.decisions) expect(d, `card #${d.id}`).toMatchObject({ allowedActions: [], blockedReason: null })
+    const cards = decisions.locator('article[aria-label]')
+    await expect(cards).toHaveCount(view.decisions.length)
+    await expect(decisions.locator('button')).toHaveCount(0)
+    await expect(decisions.getByRole('link', { name: 'Open on the Strategy page' })).toHaveCount(view.decisions.length)
+    await expect(page.getByRole('region', { name: /^AI window check/ })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /Is this window aligned/ })).toHaveCount(0)
+
+    // One coverage ladder per line with a requirement in the window, twelve delivery months each, drawn as a labelled image.
+    expect(view.ladders.length).toBeGreaterThan(0)
+    for (const l of view.ladders) expect(l.cells, `${l.commodity} ladder`).toHaveLength(12)
+    await expect(page.getByRole('region', { name: 'Coverage against policy' }).getByRole('img', { name: /^Coverage ladder, 12 months / })).toHaveCount(view.ladders.length)
+
+    // No contract delivered this fiscal year: no bridge, the view's own sentence in its place.
+    expect(view.sixNumbers.ppvYtdPhp).toBeNull()
+    expect(view.ppvBridge).toEqual({ legs: [], totalPhp: 0 })
+    const ppv = page.getByRole('region', { name: 'Purchase-price variance, year to date' })
+    await expect(ppv.getByText(/^No contract delivered in FY\d{4} up to \d{4}-\d{2} — the PPV bridge starts with the first delivery\.$/)).toBeVisible()
+    await expect(ppv.locator('[role="img"]')).toHaveCount(0)
+
+    // The appendix: the group requirement's derivation, its inputs a collapsed list on screen.
+    const group = view.derivations.find((d) => d.id === view.sixNumbers.requirement12mT.derivationId)
+    expect(group, 'the group derivation is served with the report').toBeTruthy()
+    const inputs = `${group!.inputs.length} inputs`
+    const sources = page.getByRole('region', { name: 'Sources and methodology' })
+    await expect(sources.getByText(inputs, { exact: true })).toBeVisible()
+    await expect(sources.locator('details[open]')).toHaveCount(0)
+
+    // The AI panel on screen: its not-configured state, with no paid read offered.
+    const analyst = page.getByRole('heading', { name: 'What the data says' })
+    await expect(analyst).toBeVisible()
+    await expect(page.getByText(/needs an OpenRouter API key/i).first()).toBeVisible()
+    await expect(page.getByRole('button', { name: /^Read this page/ })).toHaveCount(0)
+
+    // Printed: no control is left, the AI panel is gone (no fresh reading is stored), the cards, ladders and the PPV sentence
+    // stay, and each derivation prints the count of its inputs instead of the list.
+    await page.emulateMedia({ media: 'print' })
+    await expect(page.getByRole('button')).toHaveCount(0)
+    await expect(page.getByRole('link', { name: 'Open on the Strategy page' })).toHaveCount(0)
+    await expect(analyst).toBeHidden()
+    await expect(page.getByText(/needs an OpenRouter API key/i).first()).toBeHidden()
+    await expect(cards.first()).toBeVisible()
+    await expect(page.getByRole('img', { name: /^Coverage ladder, 12 months / })).toHaveCount(view.ladders.length)
+    await expect(ppv.getByText(/^No contract delivered in FY\d{4} up to \d{4}-\d{2}/)).toBeVisible()
+    await expect(sources.getByText(inputs, { exact: true })).toBeHidden()
+    await expect(sources.getByText(`${inputs}, each with its source, in the app under this figure.`, { exact: true })).toBeVisible()
+    await page.emulateMedia({ media: 'screen' })
+
+    // Leaving the report shows the saved theme again (dark, the default) and the switch returns; still nothing written.
+    await page.getByRole('link', { name: '← Procurement' }).click()
+    await expect(page.getByRole('heading', { level: 1, name: 'Commodity Procurement' })).toBeVisible()
+    await expect(page.locator('html')).toHaveClass(/\bdark\b/)
+    await expect(page.getByRole('banner').getByRole('button', { name: 'Switch to light theme' })).toBeEnabled()
+    expect(await themeWrites()).toEqual([])
+    expect(await savedTheme()).toBeNull()
+    await page.waitForLoadState('networkidle').catch(() => {})
+    expect(errors, 'console errors').toEqual([])
+  })
+
+  // Stage 11: barley lists no future (malt is priced by supplier contract), so every asset-scoped page states what it cannot
+  // build instead of drawing an empty chart. The server's sentences are read off the live views; the page's own are its fixed
+  // texts (outlook-helpers noForecastText, the Strategy page's empty states).
+  test('barley malt in focus: no fan, no forecast to score, no landed cost, no decision backtest, no draftable card and no driver series — each said', async ({ page }) => {
+    const errors = watchConsole(page)
+    await openSection(page, '/procurement/outlook')
+    await page.getByRole('group', { name: 'Commodity in focus' }).getByRole('button', { name: 'Barley', exact: true }).click()
+    const outlook = await liveJson<{ line: string; runId: number | null; emptyReason: string | null; fans: { usdT: unknown; landedPhpT: unknown }; scoredOrigins: number; fva: unknown[]; leaderboard: unknown[] }>(page, '/api/procurement/views/outlook?asset=barley')
+    expect(outlook).toMatchObject({ line: 'malt', runId: null, fans: { usdT: null, landedPhpT: null }, scoredOrigins: 0, fva: [], leaderboard: [] })
+    expect(outlook.emptyReason, 'the server says why malt has no fan').toBeTruthy()
+    const noForecast = 'No forecast is run for Barley malt: Barley lists no future, so there is no promotion gate and no track record to score (a cost build-up prices the line).'
+    const fan = page.locator('section', { has: page.getByRole('heading', { name: 'Twelve-month fan' }) }).last()
+    await expect(fan.getByText('No price fan for Barley malt', { exact: true })).toBeVisible()
+    await expect(fan.getByText(outlook.emptyReason!, { exact: true })).toBeVisible()
+    await expect(fan.locator('[role="img"]')).toHaveCount(0)
+    await expect(page.getByText('No forecast to score', { exact: true })).toBeVisible()
+    await expect(page.getByText(noForecast, { exact: true })).toBeVisible()
+    await expect(page.getByText(/^Track record building/)).toHaveCount(0)
+
+    await openSection(page, '/procurement/outlook/scorecard')
+    await expect(page.getByText('No skill scored yet', { exact: true })).toBeVisible()
+    await expect(page.getByText(noForecast, { exact: true })).toBeVisible()
+    await expect(page.getByText('No price fan for Barley malt', { exact: true })).toBeVisible()
+    // No chart is drawn (a chart is an svg with role img and its label; the icons carry no role).
+    await expect(page.locator('main [role="img"]')).toHaveCount(0)
+
+    // Strategy: the run is stored, but no card can be drafted (no reference settle) and every signal is gated with its reason.
+    await openSection(page, '/procurement/strategy')
+    const strategy = await liveJson<{ line: string; runId: number | null; landed: unknown; backtest: unknown; cfar: unknown; seasonal: unknown; calendar: { components: { key: string; gated: boolean; gateReason: string | null }[] }; recommendations: { id: number; sizeT: number; allowedActions: string[]; blockedReason: string | null }[] }>(page, '/api/procurement/views/strategy?asset=barley')
+    expect(strategy).toMatchObject({ line: 'malt', landed: null, backtest: null, cfar: null, seasonal: null })
+    expect(strategy.runId, 'e2e/run-strategy.ts stored a malt run').not.toBeNull()
+    await expect(page.getByText(`run #${strategy.runId}`, { exact: true })).toBeVisible()
+    expect(strategy.calendar.components.length).toBeGreaterThan(0)
+    expect(strategy.calendar.components.every((c) => c.gated)).toBe(true)
+    const sized = strategy.recommendations.filter((r) => r.sizeT > 0)
+    expect(sized.length, 'the malt run sizes layers').toBeGreaterThan(0)
+    for (const r of strategy.recommendations) expect(r.allowedActions, `card #${r.id}`).not.toContain('submit')
+    await expect(page.getByRole('button', { name: 'Send to committee' })).toHaveCount(0)
+    const unpriced = sized[0].blockedReason
+    expect(unpriced).toMatch(/^Barley malt has no listed future: no reference settle to price a draft/)
+    await expect(page.getByText(unpriced!, { exact: true }).first()).toBeVisible()
+    const seasonalReason = strategy.calendar.components.find((c) => c.key === 'seasonal')?.gateReason
+    expect(seasonalReason, 'the seasonal signal says why it is gated').toBeTruthy()
+    await expect(page.getByText(`No seasonal envelope for Barley malt: ${seasonalReason}`, { exact: true })).toBeVisible()
+
+    await openSection(page, '/procurement/strategy/landed-cost')
+    await expect(page.getByText('No landed cost for Barley malt', { exact: true })).toBeVisible()
+    await expect(page.getByText('The line has no reference price to land: no waterfall and no origin comparison are built for it.', { exact: true })).toBeVisible()
+    await expect(page.locator('main [role="img"]')).toHaveCount(0)
+
+    await openSection(page, '/procurement/strategy/evidence')
+    await expect(page.getByText('Barley malt: no decision backtest', { exact: true })).toBeVisible()
+    await expect(page.getByText('No decision backtest: cash-only / regulated line (malt: no listed future, priced by supplier contract)', { exact: true })).toBeVisible()
+    await expect(page.getByText('No cost at risk served', { exact: true })).toBeVisible()
+    await expect(page.getByText('The run serves no cost-at-risk block for Barley malt.', { exact: true })).toBeVisible()
+
+    // Requirements › Drivers: no free series is mapped to malt, and the server says why.
+    await openSection(page, '/procurement/requirements/drivers')
+    const requirements = await liveJson<{ lines: string[]; drivers: unknown[]; driverNotes: string[] }>(page, '/api/procurement/views/requirements?asset=barley')
+    expect(requirements).toMatchObject({ lines: ['malt'], drivers: [] })
+    expect(requirements.driverNotes.length).toBeGreaterThan(0)
+    await expect(page.getByText('No free driver series for Barley', { exact: true })).toBeVisible()
+    for (const note of requirements.driverNotes) await expect(page.getByText(note, { exact: true })).toBeVisible()
+    await page.waitForLoadState('networkidle').catch(() => {})
     expect(errors, 'console errors').toEqual([])
   })
 

@@ -1,4 +1,4 @@
-import { useLayoutEffect } from 'react'
+import { Suspense, lazy, useLayoutEffect } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
 import { PERSONA_LABEL, PROC_ASSETS, PROC_COMMODITIES, commoditiesForAsset, isProcAsset, type Persona } from '@shared/procurement'
 import { UNIVERSE, type AssetId } from '@shared/universe'
@@ -12,8 +12,12 @@ import { DerivationProvider } from './components/derivation-context'
 import { usePersona, useProcurementAsset } from './hooks'
 import { isAssetScopedRoute } from './tabs'
 
+// "Terms on this page" loads with the first procurement page, not with the app: the layout sits in
+// the entry chunk and the glossary it reads is long text.
+const PageGlossary = lazy(() => import('./components/PageGlossary').then((m) => ({ default: m.PageGlossary })))
+
 // The frame of the five in-layout procurement pages: one header with the commodity switch, the
-// section tabs, the page, the AI analyst and the one derivation drawer. Two decisions:
+// section tabs, the page, its "Terms on this page", the AI analyst and the one derivation drawer. Two decisions:
 //  - Entering the section with a fund asset in focus (gold is the app default) writes the clamp
 //    back to the global setting, because the AI analyst keys, scopes and caches its reading by
 //    the settings asset: without the write-back a reading for gold would sit under a header
@@ -69,6 +73,9 @@ export function ProcurementLayout() {
       />
       <RouteTabs items={TABS} />
       <Outlet />
+      <Suspense fallback={null}>
+        <PageGlossary />
+      </Suspense>
       <AiAnalyst density="dense" className="mt-4" />
       <DerivationDrawer persona={persona} />
     </DerivationProvider>

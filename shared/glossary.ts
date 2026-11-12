@@ -6,8 +6,35 @@
 // `body` is what the on-page explainer shows; `more` is extra detail only the
 // assistant sees. `pages` are route prefixes where the term is on screen.
 // Template placeholders like {num} are filled by `fillGlossary`.
+//
+// The Commodity Procurement entries (Stage 10) state the engine's rules from its code first and
+// docs/procurement/*.md second. Figures the shared contracts export are interpolated, so they move
+// with the code; the server-only constants a text states are pinned by
+// server/ai/assistant/retrieve.test.ts and the client-only ones by
+// src/features/procurement/components/PageGlossary.test.tsx. Their `pages` are the base paths of
+// PROCUREMENT_PAGES where the term is on screen (the in-app "Terms on this page" matches them
+// exactly; retrieval matches them as prefixes).
 
 import { MONTH_CODES, RELATIVE_VALUE_PAIRS, UNIVERSE, ASSETS } from './universe.js'
+import {
+  DEFAULT_DOA,
+  DEFAULT_HORIZON_BAND,
+  DEFAULT_POLICY,
+  FIGURE_STATE_LABEL,
+  MIN_SCORED_ORIGINS,
+  PERSONAS,
+  PERSONA_LABEL,
+  PROC_COMMODITIES,
+  TIER_LABEL,
+  doaLimitPhp,
+  lotTonnes,
+  type ApprovalLadder,
+  type ProcCommodityId,
+} from './procurement.js'
+import { HEDGEHOG_BACKTEST_VINTAGES, HORIZONS, QUANTILES, RELIABILITY_HORIZON } from './procurement/forecast.js'
+import { VAT_RATE } from './procurement/landedCost.js'
+import { procSeries } from './procurement/series.js'
+import { SIGNAL_WEIGHTS, STRATEGY_LABEL, VALUE_TRIGGER } from './procurement/strategy.js'
 
 export interface GlossaryEntry {
   id: string
@@ -43,6 +70,49 @@ const PRODUCT_LINES = ASSETS.flatMap((a) =>
 ).join('\n')
 
 const PAIR_LINES = RELATIVE_VALUE_PAIRS.map((r) => `${r.id} = ${r.label.toLowerCase()}`).join(', ')
+
+// ── Procurement figures, read from the shared contracts ───────────────────
+
+/** A "- " list block of a body (renderGlossary draws it as a list). */
+const list = (...items: string[]) => items.map((i) => `- ${i}`).join('\n')
+/** 0.3 → '30 %' (the procurement docs write a space before the sign). */
+const pct = (fraction: number): string => `${+(fraction * 100).toFixed(2)} %`
+const ordinal = (n: number): string => {
+  const teen = n % 100 >= 11 && n % 100 <= 13
+  return `${n}${teen ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th')}`
+}
+/** ₱320 M, ₱1.6 B; null is an unlimited authority. */
+const pesos = (php: number | null): string => (php == null ? 'unlimited' : php >= 1e9 ? `₱${+(php / 1e9).toFixed(2)} B` : `₱${+(php / 1e6).toFixed(1)} M`)
+
+const W = SIGNAL_WEIGHTS
+const HARD = DEFAULT_POLICY.hardRules
+const HBAND = DEFAULT_HORIZON_BAND
+const SUB = DEFAULT_POLICY.substitution
+const CARRY = DEFAULT_POLICY.carry
+const CEILING = DEFAULT_POLICY.hedgeCeilingPct
+const SRA_BAND = DEFAULT_POLICY.ladder.regulated[0]
+const BREACH_TIER = PERSONA_LABEL[DEFAULT_DOA.breachRoutesTo]
+const POULTRY_SWITCH = +(SUB.meRatio.poultry - SUB.hurdlePct).toFixed(3)
+const SRA_LAG_DAYS = procSeries('PH_SUGAR_MILLSITE_COMPOSITE')?.publicationLagDays
+
+/** The generic min/target/max bands of a futures line, one per horizon bucket. */
+const FUTURES_BANDS = DEFAULT_POLICY.ladder.futures
+  .filter((b) => b.commodity == null)
+  .map((b) => `${b.bucket} ${b.minPct}/${b.targetPct}/${b.maxPct} %${b.allowedInstruments.includes('physical_fixed') ? '' : ' (calls and collars only)'}`)
+  .join(', ')
+
+/** Tonnes per lot of the commodity hedge roots (the universe tonne factor). */
+const LOT_LINE = (['ZC', 'ZW', 'KE', 'ZM', 'SB'] as const).map((r) => `${r} ${lotTonnes(r).toFixed(2)} t`).join(', ')
+
+/** The policy's modeled FOB basis per line and origin, USD/t over the future. */
+const BASIS_LINE = Object.entries(DEFAULT_POLICY.defaultBasis)
+  .map(([line, byOrigin]) => `${PROC_COMMODITIES[line as ProcCommodityId].label.toLowerCase()} ${Object.entries(byOrigin ?? {}).map(([origin, b]) => `${origin} ${b.usdT}`).join(', ')}`)
+  .join('; ')
+
+/** 'Head of Procurement ₱320 M → CFO ₱1.6 B → Risk Committee unlimited'. */
+const doaChain = (ladder: ApprovalLadder): string => DEFAULT_DOA.chains[ladder].map((p) => `${PERSONA_LABEL[p]} ${pesos(doaLimitPhp(DEFAULT_DOA, ladder, p))}`).join(' → ')
+
+const QUANTILE_LINE = `${QUANTILES.map((q) => +(q * 100).toFixed(1)).join(', ')} %`
 
 export const GLOSSARY: GlossaryEntry[] = [
   // ── Quant Lab: the explainers shown on the pages ────────────────────────
@@ -440,6 +510,510 @@ export const GLOSSARY: GlossaryEntry[] = [
     pages: ['/'],
     related: ['verdict', 'qt-rank'],
   },
+
+  // ── Commodity Procurement: coverage, cost and risk ──────────────────────
+  {
+    id: 'coverage-ladder',
+    term: 'Coverage ladder',
+    title: 'How to read the coverage ladder',
+    aliases: ['coverage ladder', 'ladder', 'coverage', 'cover', 'policy corridor', 'corridor', 'policy band', 'policy bands', 'volume secured', 'basis-fixed', 'basis fixed', 'coverage gap', 'gap to target', 'in band', 'below min', 'above max', 'no band', 'days of cover'],
+    short: 'Month by month, the share of the P50 requirement already covered — volume secured, price-protected, basis-fixed — against the policy corridor.',
+    body: p(
+      'Each delivery month, from the as-of month to 24 months ahead, stacks what already covers its **P50 requirement** (the central demand case): stock, fixed-price contracts, contracts priced later and derivatives at delta. Three shares of P50:',
+      list('**Volume secured**: stock and every counted contract.', '**Price-protected**: stock, fixed tonnes, bought derivatives at delta.', '**Basis-fixed**: fixed and basis contracts (premium over futures agreed).'),
+      'The **policy corridor** is a min / target / max per horizon bucket, lowered by the P10 cap: effective max = min(band max, P10 ÷ P50), effective min = min(band min, effective max). Status, in this order: no requirement, no band, **Capped at P10**, **Below min**, **Above max**, **In band**.',
+    ),
+    more: `Counted: contracts approved, open or shipped (delivered only while the line has no stock count) and hedges approved or open. Default futures bands, min/target/max (DEFAULT_POLICY.ladder, a proposal to calibrate): ${FUTURES_BANDS}. shared/procurement/coverage.ts coverageLadder, effectiveCorridor, cellStatus.`,
+    pages: ['/procurement', '/procurement/strategy', '/procurement/book', '/procurement/report'],
+    related: ['price-protected', 'p10-cap', 'hedge-ceiling', 'action-rule'],
+  },
+  {
+    id: 'price-protected',
+    term: 'Price-protected cover',
+    aliases: ['price-protected', 'price protected', 'price protection', 'protected cover', 'priced cover', 'delta-adjusted', 'delta adjusted', 'options delta', 'derivative cover'],
+    short: 'Tonnes whose cost no longer moves with the market — stock, fixed-price contracts, fixed futures of basis contracts, bought derivatives at delta — as a share of P50.',
+    body: p(
+      'A tonne is **price-protected** once its cost no longer moves with the market: grain in stock, a fixed-price contract, the fixed part of a basis or to-be-fixed contract, a bought future or option. A contract whose price is still open (a basis contract before its futures are fixed, an index contract) secures the volume, not the price.',
+      "A derivative counts at **lots × tonnes per lot × delta** × the share linked to the month, so a call at delta 0.4 protects 40 % of its tonnes; sold legs never take the total below the physical layers. FX hedges add no tonnes. The Overview's 3 m · 12 m figures are the first 3 and 12 months' price-protected tonnes over their P50.",
+    ),
+    more: `priceProtectedT = inventoryT + fixedT + max(0, derivativeT) (shared/procurement/coverage.ts). Tonnes per lot (lotTonnes, from the universe tonne factor): ${LOT_LINE}. A contract or hedge still awaiting approval is not counted by the ladder; the strategy engine nets it out of the gap so the same tonnes are never proposed twice.`,
+    pages: ['/procurement', '/procurement/strategy', '/procurement/book'],
+    related: ['coverage-ladder', 'p10-cap', 'basis-procurement'],
+  },
+  {
+    id: 'p10-cap',
+    term: 'P10 cap',
+    title: 'The P10 cap (hard rule)',
+    aliases: ['p10 cap', 'p10', 'p10 rule', 'cap at p10', 'capped at p10', 'capped', 'low case', 'cap binding', 'over-hedging', 'over hedging', 'p10 cap breach'],
+    short: 'Hard rule: price-protected cover may never exceed the P10 (low-case) requirement, so a demand shortfall never leaves the group over-hedged.',
+    body: p(
+      'Demand is uncertain: **P10** is the low case, P50 the central and P90 the high. Cover above the low case is a position the business may not need — a speculative hedge if demand falls short. So the one policy rule that cannot be edited is: **price-protected tonnes ≤ P10 tonnes**.',
+      `The cap is P10 ÷ P50 of the month. For a modeled month the P10–P90 band is ±${pct(HBAND.h1Pct)} one month out, ±${pct(HBAND.h12Pct)} at 12 months and ±${pct(HBAND.h24Pct)} at 24, so the cap is ${pct(1 - HBAND.h1Pct)}, ${pct(1 - HBAND.h12Pct)} and ${pct(1 - HBAND.h24Pct)}. The corridor's maximum becomes min(band max, cap); when the cap sits below the band minimum the floor drops to it and the month reads **Capped at P10**.`,
+      `A breach raises an alert, the strategy engine clips any proposal at the cap, and an approval that would create or worsen a breach goes to the ${BREACH_TIER} whatever its size.`,
+    ),
+    more: 'HardRules.capAtP10 (DEFAULT_POLICY.hardRules, not editable); shared/procurement/coverage.ts effectiveCorridor and cellStatus (capped is judged before below_min); DEFAULT_HORIZON_BAND and requirementBand (shared/procurement.ts); the clip rule p10cap in server/procurement/strategy/policy.ts (a call is judged on its delta-equivalent cover); alert p10_cap_breach (breach); governance policyBreach routes a p10_cap breach the subject made worse to breachRoutesTo.',
+    pages: ['/procurement', '/procurement/strategy', '/procurement/book'],
+    related: ['coverage-ladder', 'price-protected', 'persona-doa'],
+  },
+  {
+    id: 'landed-cost',
+    term: 'Landed cost',
+    title: 'How the landed cost is built',
+    aliases: ['landed cost', 'landed', 'landed price', 'waterfall', 'cost build-up', 'build-up', 'ddp', 'ddp mill', 'delivered cost', 'cost of goods', 'cogs', 'cash view', 'freight', 'ocean freight', 'duty', 'import duty', 'vat', 'import vat', 'wharfage', 'handling', 'port dues', 'brokerage', 'shrink', 'demurrage', 'inland', 'fx vs budget', 'legs-only', 'fob', 'cfr', 'cif', 'modeled legs', 'refining premium', 'parcel premium', 'domestic discount', 'corn discount'],
+    short: 'Pesos per tonne at the mill: the contract price plus freight, insurance, duty, port charges, VAT, shrink, demurrage, trucking and finance, one waterfall step each.',
+    body: p(
+      `The waterfall builds the cost of one tonne at the mill in pesos: the **contract price** (FOB, CFR or CIF; a futures line's FOB = the settle in USD/t + the FOB basis), **freight** (FOB only), insurance, conversion to pesos, **duty** (the line's tariff row for its quota bucket and date, at the cheapest regime the origin qualifies for), the SRA fee, wharfage, handling, port dues, brokerage, **import VAT** (${pct(VAT_RATE)} of the customs value + duty + the charges paid before release, unless exempt), shrink, demurrage, trucking and finance. The steps add up to the total exactly.`,
+      'Two totals: the **cash view** (VAT included) and the **cost of goods** (VAT removed when the buying unit can credit it). **Modeled** legs — proxy freight, the FOB basis, most port and finance parameters — say so. A domestic purchase (origin PH) is the farmgate or SRA millsite price, a premium or discount, VAT unless exempt, and trucking. A chain missing its price or freight is a legs-only figure, never shown as a landed cost.',
+      "On the Strategy page the steps are priced at the budget USD/PHP rate where one is stored, and the **FX vs budget** step adds the difference at the rate picked: spot, forward, budget or the contracts' locked rate.",
+    ),
+    more: "shared/procurement/landedCost.ts landedCost, stepsSumCheck, VAT_RATE; server/procurement/landedCost.ts resolveLandedInput: a quota line prices in-quota unless asked out-quota; freight = proxy × distance factor + parcel premium, never below the proxy; the domestic corn discount (−800 PHP/t) and the refining premium (10,000 PHP/t) are modeled. The Overview's figure: the budget origin (BUDGET_ORIGINS) for the month after the as-of, at spot, cost of goods.",
+    pages: ['/procurement', '/procurement/outlook', '/procurement/strategy', '/procurement/book'],
+    related: ['basis-procurement', 'mav-quota', 'sra-millsite', 'ppv', 'modeled-figure'],
+  },
+  {
+    id: 'ppv',
+    term: 'Purchase-price variance (PPV)',
+    aliases: ['ppv', 'purchase price variance', 'purchase-price variance', 'ppv ytd', 'ppv bridge', 'price variance', 'variance vs budget', 'variance split'],
+    short: 'What the delivered tonnes cost against what the budget assumed for them, year to date; positive is above budget (adverse).',
+    body: p(
+      'PPV compares the contracts delivered in the fiscal year (the calendar year of the as-of, up to the as-of month) with the budget: each contract at its own price, origin and cost legs, cost-of-goods view, against the budget row known at the as-of. **Positive = cost above budget (adverse)**; negative is favourable.',
+      'The split runs in a fixed order — **price → basis → freight → FX → volume** — each factor moving from its budget value to the actual one with the earlier ones already moved, so the effects add up to the total exactly. Duty, VAT and port charges are not factors: what they explain lands in volume. A factor that cannot be observed (the freight inside a CFR price, the basis inside a fixed price) stays at budget, so its difference shows in price.',
+      "The Book's variance split applies the same order to the open book (budget against the current landed cost). The group PPV is withheld when a line with deliveries cannot be priced.",
+    ),
+    more: 'server/procurement/exposure.ts ppvAttribution over (price + basis + freight) × FX × budget tonnes; volume = the tonnes difference × the actual per-tonne cost; the residual of landed legs beyond the four factors is booked to volume. A budget row without components is one all-in figure: the split compares the effective landed USD/t with budgetUsdT in price and books the FX move on it to FX.',
+    pages: ['/procurement', '/procurement/book', '/procurement/report'],
+    related: ['landed-cost', 'modeled-figure'],
+  },
+  {
+    id: 'cfar',
+    term: 'Cost at risk (CFaR95)',
+    aliases: ['cfar', 'cfar95', 'cfar 95', 'cost at risk', 'cost-at-risk', 'p95', 'budget at risk', 'probability over budget', 'monte carlo', 'earnings at risk'],
+    short: 'How much more than expected the next 12 months could cost in a bad case: the 95th percentile of the simulated cost minus its mean, in pesos.',
+    body: p(
+      "CFaR95 = P95 − expected cost of the requirement over the horizon (12 months by default): what a 1-in-20 bad path adds to the average spend. It comes from a seeded **Monte Carlo** of correlated monthly moves in the five price factors, the FOB basis and the peso rates, centred on each month's reference cost (its budget, else the landed futures strip). Covered tonnes cost their locked price on every path; open tonnes move with the market and FX.",
+      "**P(cost > budget)** is the share of paths above the budget, not computed when a month lacks a budget row. The same seed always gives the same figures. On the Strategy page it runs twice on the same paths — the book as it stands, then with the recommended tonnes covered — so the difference is the risk the proposals remove. The decision backtest's *CFaR95 ₱/t* is another statistic: P95 − mean of its rolling 12-month cost per tonne.",
+      'Limits: lognormal moves without jumps or mean reversion, volatilities from short histories shrunk toward priors, a basis never estimated — a drought or a war shock lies outside it.',
+    ),
+    more: 'server/procurement/risk.ts simulateCost: RISK_FACTORS corn, wheat, soymeal, sugar, barley, basis, usdphp, audphp; DEFAULT_PATHS 10,000, DEFAULT_SEED 20261108, MAX_HORIZON_MONTHS 24; vol priors replaced where at least 24 monthly observations exist, shrunk toward them (λ 0.5, 0.25 from 60). Per-line figures do not add up to the group (diversification). procurement.mark stores the result; the Overview reads it.',
+    pages: ['/procurement', '/procurement/outlook', '/procurement/strategy', '/procurement/book'],
+    related: ['coverage-ladder', 'action-rule', 'decision-backtest'],
+  },
+  {
+    id: 'basis-procurement',
+    term: 'Basis and basis contracts',
+    aliases: ['basis', 'fob basis', 'basis contract', 'cfr basis', 'cfr basis contract', 'basis monitor', 'gulf basis', 'fix futures', 'futures not fixed', 'on basis', 'to be fixed', 'tbf', 'fixation', 'fixations', 'premium over futures', 'hrw srw spread'],
+    short: 'The premium a physical cargo pays over the futures it is priced against; a basis contract agrees it now and fixes the futures leg later.',
+    body: p(
+      'For a buyer, **basis** is the price of a physical cargo minus the futures contract it is priced against: FOB US Gulf corn = the CBOT settle in USD/t + the FOB basis. The two move separately, so they can be fixed at different times.',
+      'A **CFR basis contract** agrees the basis now and fixes its futures later, in one or more fixations. Until then its tonnes are volume-secured and basis-fixed but **not price-protected**: the strategy engine counts them as covered and asks to fix their futures, never to buy the volume again (*On basis, futures not fixed*).',
+      "Until the client's CFR quotes arrive, the FOB basis per origin is a modeled policy default. The Book's **basis monitor** compares local prices with their exchange reference: IMF US Gulf maize against the CBOT corn front (a modeled monthly proxy), and KC HRW against CBOT SRW wheat.",
+    ),
+    more: `DEFAULT_POLICY.defaultBasis, USD/t over the future (modeled research estimates): ${BASIS_LINE}. The ladder counts a basis or to-be-fixed contract as price-protected only through its fixations (capped at its quantity); basisFixedT counts the full quantity of fixed and basis contracts. BASIS_GULF_CORN = PMAIZMTUSDM − the monthly CBOT front in USD/t. Not the fund's cash-and-carry basis.`,
+    pages: ['/procurement', '/procurement/strategy', '/procurement/book'],
+    related: ['landed-cost', 'price-protected', 'carry-procurement'],
+  },
+
+  // ── Commodity Procurement: the strategy engine ──────────────────────────
+  {
+    id: 'carry-procurement',
+    term: 'Carry signal',
+    title: 'Carry for a buyer: does the curve pay to store?',
+    aliases: ['carry', 'carry signal', 'physical carry', 'cost of carry', 'storage cost', 'cost of storage', 'build stock', 'buy deferred paper', 'deferred paper', 'pays to store'],
+    short: 'Whether the futures spread pays more than storing grain costs: if it does, buy physical and store; if not, fix deferred paper or basis.',
+    body: p(
+      'The signal compares the futures spread with the cost of storing. The spread is the next active contract minus the contract covering the as-of month, in USD/t, on their last common session. **Physical carry** per month = price × WACC ÷ 12 + storage + price × (shrink + insurance), over the months between the two contracts.',
+      list('**Build stock** (+1): the spread pays more than storage — buy physical now and store.', '**Buy deferred paper** (−1): storing costs more than the curve pays — fix deferred futures or basis, do not build stock.', '**Neutral** (0): within 10 % of physical carry, or the curve is flat or its slope trending.'),
+      `Weight ${W.carry} in the window score. Three months out or more it also picks the instrument: fixed-price physical when building stock pays, otherwise a CFR basis contract.`,
+    ),
+    more: `server/procurement/strategy/carry.ts physicalCarryPerMonth, carryVerdict: CARRY_NEUTRAL_BAND 0.1; flat = |c1 − c0| ≤ 0.001 × c0 (CARRY_FLAT_EPS); trending = the quant engine's slope momentum |z| ≥ 2. Default policy carry (DEFAULT_POLICY.carry): WACC ${pct(CARRY.waccPct)}, storage ₱${CARRY.storagePhpPerTMonth}/t a month, shrink ${pct(CARRY.shrinkPctPerMonth)} and insurance ${pct(CARRY.insurancePctPerMonth)} a month; the storage leg is in pesos, so without a USD/PHP rate the signal is gated. Feed wheat reads ZW and sugar ICE No. 11 (proxies); SRA-regulated lines gate it. The fund's carry entry is the spread-trading sense.`,
+    pages: ['/procurement/strategy'],
+    related: ['action-rule', 'basis-procurement', 'carry'],
+  },
+  {
+    id: 'value-percentile',
+    term: 'Value percentile',
+    aliases: ['value percentile', 'value signal', 'value trigger', 'percentile', 'real price percentile', 'inflation-adjusted', 'cpi-deflated', 'cheap', 'expensive', 'value buy', 'value restrict'],
+    short: `Where today's price sits among four years of inflation-adjusted monthly prices: at or below the ${ordinal(HARD.valuePctBuy)} percentile it argues for buying, at or above the ${ordinal(HARD.valuePctRestrict)} for holding the minimum.`,
+    body: p(
+      `The value signal ranks the latest settle of the contract covering the as-of month among the average prices of the ${VALUE_TRIGGER.lookbackMonths} complete months before it, all deflated by US CPI as published (a CPI value only counts 50 days after its date). The percentile is the share of those real prices at or below today's.`,
+      list(
+        `At or below the **${ordinal(HARD.valuePctBuy)}** percentile: +1 (cheap) — cover may go to the band maximum, and a value-buy alert is raised.`,
+        `At or above the **${ordinal(HARD.valuePctRestrict)}**: −1 (expensive) — hold the minimum once cover reaches target, never buy now beyond target, top up with a cap-at-budget call where allowed; a value-restrict alert is raised.`,
+        'In between: 0.',
+      ),
+      `Weight ${W.value}. The thresholds are the versioned policy's defaults, editable and audited. The signal is gated — left out of the score, never counted as 0 — when the settle is more than 10 days old, fewer than ${VALUE_TRIGGER.lookbackMonths} months exist, a month in the window is missing, or the line is SRA-regulated; malt shows US feed barley as a proxy, never scored.`,
+    ),
+    more: 'server/procurement/strategy/value.ts valueSignal, valueScore (inclusive boundaries), valueThresholds (hardRules.valuePctBuy and valuePctRestrict ÷ 100), VALUE_LOOKBACK_MONTHS (VALUE_TRIGGER.lookbackMonths), VALUE_STALE_DAYS 10, CPI_SERIES CPIAUCSL usable 50 days after its stamp; the value triggers value_trigger_buy and value_trigger_restrict, one open alert per line (server/procurement/strategy/service.ts valueTriggerFiring).',
+    pages: ['/procurement', '/procurement/strategy'],
+    related: ['action-rule', 'coverage-ladder'],
+  },
+  {
+    id: 'action-rule',
+    term: 'Action rule and window score',
+    title: 'How a recommendation is decided',
+    aliases: ['action rule', 'window score', 'attractiveness', 'buy now', 'layer in', 'layer', 'hold minimum', 'hold the minimum', 'restrict', 'wait', 'covered to target', 'top up', 'tranche', 'tranches', 'agreement score', 'counter-argument', 'confidence', 'next action', 'recommendation', 'signal calendar', 'seasonal window', 'buy-before window', 'defer-until window'],
+    short: 'Each delivery month gets one action — buy now, layer in, wait or hold the minimum — from a weighted score of five signals and the gap to the policy ladder, sized inside the policy.',
+    body: p(
+      `Five signals score −1…+1 for buying now: **value** (weight ${W.value}), **seasonal** (${W.seasonal}: +1 when a buy-before window is open or opens within 30 days, −1 inside a defer-until window, only if its walk-forward test passed), **forecast** (${W.forecast}: only where a model passed the promotion gate), **carry** (${W.carry}) and **positioning** (${W.cot}). S = Σ weight × score over the signals not gated; a gated one is left out, never counted as 0.`,
+      "With cover, target, min and max as shares of the month's P50, in this order:",
+      list('**Hold minimum** when cover is at or above max, or value is expensive and cover is at or above target.', '**Buy now** when S ≥ 1: up to the reachable max.', '**Wait** when S ≤ −1: only a top-up to the minimum, if below it.', '**Layer in** when below target: the gap, in tranches.', 'Otherwise **wait**: covered to target.'),
+      "Policy clips then apply. **Confidence**: high needs three supporting evidence chips (the coverage and substitution chips count), an allowed forecast tilt and a backtest saving whose interval is above zero; medium, two supporting chips and a live weighted signal on the action's side. **Agreement** is the share of live signal weight on that side; the **counter-argument**, the strongest signal against.",
+    ),
+    more: "recommend.ts recommend, windowScore, ACTION_SCORE 1, chooseInstrument (lead ≤ 2: fixed-price physical; else carry's hint, then CFR basis), PARCEL_T tranches a week apart, at most 10; the coverage chip supports every layer by construction; policy.ts CLIP_ORDER max → p10cap → min → authority → liquidity → margin → value_restrict → release_blackout; SEASONAL_LEAD_DAYS 30.",
+    pages: ['/procurement', '/procurement/strategy'],
+    related: ['value-percentile', 'carry-procurement', 'cot-crowding', 'promotion-gate', 'coverage-ladder', 'validation-chip'],
+  },
+  {
+    id: 'ratable',
+    term: 'Ratable buying',
+    aliases: ['ratable', 'ratably', 'ratable buying', 'buy evenly', 'saving vs ratable', 'vs ratable', 'ratable benchmark', 'dollar-cost averaging', 'the benchmark'],
+    short: 'The plain benchmark: buy the same share of each delivery month in each of the twelve months before it. Timing rules are judged by their saving against it.',
+    body: p(
+      "Buying **ratably** spreads purchases evenly, without timing: in the decision backtest, a twelfth of each delivery month's tonnes in each of the twelve months before it. It needs no forecast and no judgement, so it is the bar every strategy must clear: the **saving vs ratable** (PHP per tonne, with its 95 % interval) is the honest measure of what timing added.",
+      'A recorded decision carries its own ratable benchmark, fixed when it is recorded: the mean landed cost of the months from the as-of to the target month, each priced off the curve at its forward FX.',
+    ),
+    more: `server/procurement/strategy/backtest/strategies.ts ratable; STRATEGY_LABEL.ratable '${STRATEGY_LABEL.ratable}'; server/procurement/decisions.ts preRegisteredBenchmarks ratablePhpT (set only when every month prices; cost-of-goods view). A card's expected saving is its line's decision backtest, ${STRATEGY_LABEL.ladder_model.toLowerCase()} against ratable.`,
+    pages: ['/procurement/strategy'],
+    related: ['decision-backtest', 'action-rule'],
+  },
+  {
+    id: 'decision-backtest',
+    term: 'Decision backtest',
+    aliases: ['decision backtest', 'strategy backtest', 'backtest', 'five strategies', 'budget lock', 'time ladder', 'model ladder', 'perfect foresight', 'permutation test', 'circular shift', 'circular shifts', 'block bootstrap', 'p(beat ratable)', 'worst 12 m', 'turnover', 'saving ex-regime'],
+    short: 'Five buying strategies replayed on the same history and demand, scored by their saving against ratable with an interval and a permutation test.',
+    body: p(
+      'The backtest replays history month by month on the prices and signals known at the time, with the same modeled demand for every strategy:',
+      list(
+        `**${STRATEGY_LABEL.ratable}**: a twelfth of each delivery month in each of the twelve months before it;`,
+        `**${STRATEGY_LABEL.budget_lock}**: each December fixes the next calendar year;`,
+        `**${STRATEGY_LABEL.ladder_time}**: top up to the band target;`,
+        `**${STRATEGY_LABEL.ladder_model}**: the same ladder plus the engine's own recommendation each month (no forecast tilt);`,
+        `**${STRATEGY_LABEL.perfect_foresight}**: the cheapest point of the strip — a bound no rule can beat.`,
+      ),
+      "The saving against ratable gets a 95 % interval from a 12-month moving-block bootstrap (1,000 draws, a fixed seed). The signal tilt is tested against chance on every circular shift of its signals by at least 12 months: p = (1 + shifts at least as good) ÷ (1 + shifts), so p never falls below 1 ÷ (1 + shifts) and a shift that changes nothing counts against the signal. A line's backtest **passes** with an interval above zero and p < 0.10.",
+      'Corn, milling wheat, feed wheat and soybean meal are backtested; sugar, molasses, ethanol and malt are not (regulated, cash-only or no futures-priced landed cost). Under 24 delivery months nothing is stored, and the reason is said.',
+    ),
+    more: "server/procurement/strategy/backtest/engine.ts: BACKTEST_SEED 7, BOOTSTRAP_DRAWS 1000, BLOCK_MONTHS 12, MIN_SHIFT_MONTHS 12 (n − 23 shifts), MIN_DELIVERY_MONTHS 24, COMMISSION_USD_PER_LOT 5 + one tick of bid/ask, PHYSICAL_PREMIUM_USD_T 3 (modeled); regime windows give the saving outside each; its CFaR95 ₱/t = P95 − mean of the rolling 12-month cost. Run: npm run proc:backtest -- kind=strategy.",
+    pages: ['/procurement/strategy'],
+    related: ['ratable', 'validation-chip', 'action-rule', 'backtest'],
+  },
+  {
+    id: 'validation-chip',
+    term: 'Validation chip',
+    title: 'Validated, not validated, untested',
+    aliases: ['validation chip', 'validation', 'not validated', 'validation passed', 'validation failed', 'untested recommendation'],
+    short: "Whether the evidence behind a recommendation passed its test: the forecast gate where a model tilts it, else the line's own decision backtest.",
+    body: p(
+      'Every recommendation carries one validation chip, read from the evidence that drives it:',
+      list(
+        "Where a promoted forecast model tilts the month: that horizon's **promotion gate**.",
+        `Otherwise the line's own **decision backtest**: *Validated* when its ${STRATEGY_LABEL.ladder_model.toLowerCase()} saves against ratable with a 95 % interval above zero and a permutation p below 0.10; *Not validated* when a backtest exists without that; *Untested* when the line has none.`,
+      ),
+      'A failed forecast gate never fails a recommendation: it reads *No forecast tilt* on its own line. *Not validated* is a finding — timing has not beaten ratable with significance — not an error.',
+    ),
+    more: "recommend.ts: validation = the forecast gate status where the tilt is allowed, else strategyBacktestRead's status (passed = ciLo > 0 and p < BACKTEST_P_MAX 0.1); validationChip label 'Strategy backtest (ladder_model vs ratable)'; ValidationStatus passed, failed, untested shown as Validated, Not validated, Untested.",
+    pages: ['/procurement/strategy'],
+    related: ['decision-backtest', 'promotion-gate'],
+  },
+  {
+    id: 'window-check',
+    term: 'AI window check',
+    title: 'Is this window aligned? (AI window check)',
+    aliases: ['window check', 'ai window check', 'is this window aligned', 'window aligned', 'partly aligned', 'not aligned', 'dissent', 'strongest case against', 'ai check'],
+    short: "An optional AI reading of one recommendation against the server's data: a verdict, the stance the AI would take and the strongest case against it. Advisory: it never changes the card.",
+    body: p(
+      "**Is this window aligned?** on a strategy card asks the AI analyst to judge that one proposed window against the server's data for the line — prices and curve, requirements and coverage, seasonality, landed cost, cost at risk, WASDE and positioning — and the card itself. It answers with a verdict (*Aligned*, *Partly aligned*, *Not aligned*), the stance it would take and whether that agrees with the card, a thesis, supporting points each marked as found in the data or not, the risks, the **strongest case against** that stance, what would change the call, and its confidence.",
+      "It is **advisory**: it never changes the card's action, tonnes, confidence, validation, clips, sizing or approval. It is offered for a buy-now, layer or wait card of the line's latest run, made on the book as it now stands (a demo book or a live one), whose delivery month has not passed — never for an SRA-regulated line. A check runs only on a click, is billed to the shared monthly AI budget (failed attempts too) and is reused while the card and its data are unchanged; once the data move on, the last check shows as stale. Without an OpenRouter key it reads *AI not configured*.",
+    ),
+    more: "Eligible only on a card of the line's latest succeeded recommend run whose tag is the book's current one (bookTag: DEMO or live; otherwise 'a newer strategy run replaced this card' or 'the book changed'). Stored in proc_window_checks; cached per prompt version, line, window (delivery month and action), the judged text, the book's tag and the data date; the monthly cap refuses a new check and the fallback model is used from 80 % of it. The decision backtest never contains an AI check.",
+    pages: ['/procurement/strategy'],
+    related: ['action-rule', 'validation-chip'],
+  },
+  {
+    id: 'me-switch',
+    term: 'Feed-energy pool and ME switch',
+    aliases: ['me switch', 'me ratio', 'metabolisable energy', 'metabolizable energy', 'feed-energy pool', 'feed energy pool', 'energy pool', 'corn-equivalent', 'corn equivalent', 'substitution', 'substitution monitor', 'switch threshold', 'hurdle', 'break-even', 'least-cost ration', 'feed lp'],
+    short: `Feed wheat replaces corn when its landed price relative to corn's falls below its energy value less a ${pct(SUB.hurdlePct)} hurdle: ME ratio ${SUB.meRatio.poultry} for poultry, ${SUB.meRatio.swine} for swine.`,
+    body: p(
+      `Corn and feed wheat form one **feed-energy pool**: a tonne of feed wheat carries ${SUB.meRatio.poultry} of corn's metabolisable energy for poultry and ${SUB.meRatio.swine} for swine. The pool is counted in corn-equivalent tonnes (corn 1 : 1, feed wheat × the species-weighted ME ratio), and feed wheat's ladder bands are lower because it is the swing grain.`,
+      `The switch: feed wheat is preferred for a species when landed wheat ÷ landed corn < its ME ratio − the ${pct(SUB.hurdlePct)} hurdle (${POULTRY_SWITCH} for poultry). The monitor reads *wheat* only when every species prefers it, *corn* when the ratio is at or above every species' ME ratio, else *indifferent*; the break-even wheat price = corn × (ME ratio − hurdle). The least-cost feed formulation (LP) is not run: it needs the client's formulation sheets.`,
+    ),
+    more: `DEFAULT_POLICY.substitution (meRatio, hurdlePct ${SUB.hurdlePct}, k ${SUB.k}); shared/procurement/coverage.ts substitutionSignal, poolShare (logistic share 1 ÷ (1 + e^(k × (ratio − threshold)))), poolCoverage; server/procurement/coverage.ts SPECIES_MIX poultry 0.6 / swine 0.4 (modeled until the client gives the split); server/procurement/strategy/substitution.ts substitutionVerdict, prices at cost of goods: corn at US Gulf, feed wheat at Australia, spot FX.`,
+    pages: ['/procurement/strategy', '/procurement/book'],
+    related: ['coverage-ladder', 'landed-cost'],
+  },
+
+  // ── Commodity Procurement: forecasting ──────────────────────────────────
+  {
+    id: 'futures-benchmark',
+    term: 'Futures benchmark',
+    title: 'The futures-implied benchmark',
+    aliases: ['futures benchmark', 'futures-implied', 'futures implied', 'futures strip', 'futures curve', 'strip', 'futures wins', 'no-change forecast', 'naive forecast', 'benchmark bands', 'the benchmark', 'vs benchmark', 'benchmark forecast'],
+    short: "The forecast every model must beat: for each month, the latest futures price of the contract covering it, with bands from the curve's own past errors.",
+    body: p(
+      "The futures curve already holds what the market knows, so it is the benchmark: the forecast for delivery month M is the last close, on or before the forecast origin, of the contract that covers M. Its bands come from its own past errors at that horizon (with fewer than 24 of them, the no-change forecast's errors stand in).",
+      "A model replaces it on the fan only at a horizon where the model passes the promotion gate; elsewhere the fan **is** the futures-implied path. The bands carry the curve's historical median error, so the fan's median need not equal the strip drawn beside it. **Futures wins** means no model has earned the right to move a decision at that horizon — a finding, not a fault.",
+    ),
+    more: "FORECAST_METHODS.futures ('Futures-implied strip', benchmark family); the covering contract is the first active month still trading in M (tradingCoverMonth: an ICE No. 11 month moves to the next contract); quantiles = point × exp(the empirical quantile of past h-step log errors before the origin), MIN_PAST_ERRORS 24 in ml/procurement/benchmarks.py. rRMSE vs futures ranks every method. On the Strategy page a month without a promoted model reads 'No forecast tilt: futures wins at h<N>'.",
+    pages: ['/procurement/outlook', '/procurement/strategy'],
+    related: ['promotion-gate', 'hedgehog', 'track-record'],
+  },
+  {
+    id: 'promotion-gate',
+    term: 'Promotion gate',
+    title: 'When a forecast model counts',
+    aliases: ['promotion gate', 'promoted', 'promotion', 'forecast gate', 'gate', 'not validated', 'forecast tilt', 'no forecast tilt', 'model tilt', 'rrmse', 'rrmse vs futures', 'relative rmse', 'forecast model', 'which model'],
+    short: `A forecast model may shape the fan and tilt a recommendation only where it beats the futures curve: rRMSE below 1, DM/HLN p below 0.10, at least ${MIN_SCORED_ORIGINS} scored origins.`,
+    body: p(
+      `Every method is backtested on rolling monthly origins at horizons 1–${HORIZONS}. At a horizon a method **passes** only when all three hold:`,
+      list("its RMSE is below the futures benchmark's (rRMSE vs futures < 1);", 'the Diebold–Mariano test with the Harvey–Leybourne–Newbold correction finds the difference real (p < 0.10);', `at least ${MIN_SCORED_ORIGINS} origins were scored.`),
+      `**Failed** = tested but short of the bar; **untested** = fewer than ${MIN_SCORED_ORIGINS} scored origins or no test. At each horizon the fan shows the lowest-rRMSE method that passed, else the futures-implied path. A bucket chip (h1–3, h4–6, h7–12) reads the gate of that bucket's lowest-rRMSE model on its pooled errors, so *Not validated* does not mean no model passed there.`,
+      `Only a passed horizon can tilt a recommendation: (model P50 − futures point) ÷ σ, clamped to ±1, weight ${W.forecast}. A failed gate reads *No forecast tilt*, never a failed recommendation.`,
+    ),
+    more: "validationStatus (shared/procurement/forecast.ts: rrmse < 1 and dmP < 0.1 over MIN_SCORED_ORIGINS); OUTLOOK_HEADLINE_BUCKET h1-3; σ = the promoted method's 10–90 % width ÷ (2 × 1.2816) (server/procurement/strategy/skillGate.ts forecastSignal); h counts from the live forecast's origin month (March 2027 from the October 2026 origin is h5). Labels: Validated, Not validated, Untested. The decision backtest never uses the forecast tilt.",
+    pages: ['/procurement/outlook', '/procurement/strategy'],
+    related: ['futures-benchmark', 'diebold-mariano', 'track-record', 'validation-chip'],
+  },
+  {
+    id: 'diebold-mariano',
+    term: 'Diebold–Mariano test (HLN)',
+    aliases: ['diebold-mariano', 'diebold mariano', 'dm test', 'dm p', 'dm p-value', 'dm p value', 'dm/hln', 'hln', 'harvey-leybourne-newbold', 'ns', 'nt', 'not significant', 'hatched cell', 'giacomini-white'],
+    short: "Tests whether two forecasts' errors really differ, allowing for short samples and overlapping horizons; the gate needs p below 0.10 against the futures curve.",
+    body: p(
+      'A lower RMSE over one backtest can be luck. The Diebold–Mariano test asks whether the loss difference between a model and the benchmark is distinguishable from zero, on squared errors with a Newey–West variance at lag h − 1 (consecutive monthly origins share outcomes). The Harvey–Leybourne–Newbold correction adjusts it for short samples; p is two-sided, from a Student t with n − 1 degrees of freedom.',
+      'On the Scorecard a hatched cell marked **ns** is one the test cannot tell from the benchmark (p > 0.10); **nt** is one it has not been run on. The promotion gate needs DM/HLN p < 0.10 against the futures curve.',
+    ),
+    more: 'shared/procurement/metrics.ts dieboldMarianoHln: d = L(e1) − L(e2), dm* = dm · √((n + 1 − 2h + h(h − 1)/n) / n); a negative dm favours the first forecast; null when the losses are identical. On a bucket row: the per-origin mean loss differential over its horizons, lag = the largest horizon − 1. Giacomini–White on the fixed window is a second comparison. Mirrored in ml/procurement/metrics.py within 1e-9.',
+    pages: ['/procurement/outlook', '/procurement/strategy'],
+    related: ['promotion-gate', 'crps'],
+  },
+  {
+    id: 'fva',
+    term: 'Forecast value added (FVA)',
+    aliases: ['fva', 'forecast value added', 'value added', 'stairstep', 'fva stairstep', 'value-added stairstep'],
+    short: 'The error of each step of the forecasting chain against the step before it: a step that raises the error adds no value.',
+    body: p(
+      'FVA asks whether each layer of forecasting effort pays. For each horizon bucket (h1–3, h4–6, h7–12) the stairstep shows the MAE of each step — no change → futures → statistical (the best of ETS, Theta and SARIMAX by MAE in that bucket) → machine learning → ensemble — and its change against the previous step. A fall is value added; a rise is waste.',
+      'The stairstep has no override or committee step yet: no analyst override of a price forecast exists. On the Requirements page each client override of a modeled volume carries its own FVA, in percentage points, once actuals score it (*pending actuals* until then).',
+    ),
+    more: 'FVA_STEPS naive, futures, stat, ml, ensemble, override, committee (shared/procurement/forecast.ts); FvaStep rows (bucket, step, metric mae, value, deltaVsPrev, n) from ml/procurement/backtest.py, expanding window, USD/t.',
+    pages: ['/procurement/requirements', '/procurement/outlook'],
+    related: ['futures-benchmark', 'track-record'],
+  },
+  {
+    id: 'mase',
+    term: 'MASE',
+    title: 'Mean absolute scaled error (MASE)',
+    aliases: ['mase', 'mean absolute scaled error', 'scaled error', 'rmsse', 'seasonal naive', 'beats naive'],
+    short: 'Forecast error divided by the in-sample error of a seasonal no-change forecast; below 1 beats that naive benchmark.',
+    body: p(
+      "MASE divides a forecast's mean absolute error by the mean absolute error of the seasonal no-change forecast over the training history (for monthly prices, the value 12 months earlier). It has no unit, so lines and horizons compare: **below 1** the forecast beats the seasonal naive.",
+      "The Requirements page's demand scorecard shows it per quarter ahead (*Beats naive* below 1) once demand forecasts are scored against the offtake the business records — none is yet. The price backtest stores it for every method, but the Outlook ranks methods on rRMSE against the futures curve.",
+    ),
+    more: "shared/procurement/metrics.ts mase(y, f, insample, m) = mae ÷ the mean absolute m-step difference of the in-sample series (null on a flat series or any non-finite value); price scores use m = 12 (MASE_SEASON, ml/procurement/score.py) with the first backtest origin's training window. RMSSE is the squared analogue.",
+    pages: ['/procurement/requirements'],
+    related: ['track-record', 'crps'],
+  },
+  {
+    id: 'crps',
+    term: 'CRPS and band coverage',
+    title: 'Scoring the whole fan (CRPS)',
+    aliases: ['crps', 'crps skill', 'continuous ranked probability score', 'pinball', 'pinball loss', 'quantile loss', 'winkler', 'winkler score', 'band coverage', 'cover 80', 'cover 90', 'pit', 'fan calibrated', 'fan calibration'],
+    short: 'Scores the whole forecast distribution, not just its median: a lower CRPS is better, and a CRPS skill above 0 beats the benchmark.',
+    body: p(
+      `A fan is a distribution, so it is scored as one. The **CRPS** is approximated from the seven quantiles (${QUANTILE_LINE}) as twice the mean pinball loss: a band narrow and in the right place scores best. **CRPS skill** = 1 − CRPS ÷ the benchmark's CRPS: above 0 beats it.`,
+      'Beside it the Scorecard shows **coverage** — how often the outcome fell inside the 80 % (P10–P90) and 90 % (P5–P95) bands; calibrated means close to 80 % and 90 % — and the **Winkler** score: the band width plus 2 ÷ α times any miss, averaged.',
+    ),
+    more: 'shared/procurement/metrics.ts crpsFromQuantiles = (2 ÷ K) Σ pinball(y, q_k, τ_k), coverage, winkler(y, lo, hi, α), pitKs (PIT uniformity); QUANTILES (shared/procurement/forecast.ts). Live vintages are scored the same way once their month has ended.',
+    pages: ['/procurement/outlook'],
+    related: ['promotion-gate', 'diebold-mariano', 'hedgehog'],
+  },
+  {
+    id: 'hedgehog',
+    term: 'Hedgehog chart',
+    aliases: ['hedgehog', 'hedgehog chart', 'vintage', 'vintages', 'forecast vintages', 'past forecasts', 'realised path'],
+    short: "Past forecasts drawn against what happened: each spine is one vintage's median path; spines leaning to one side reveal bias.",
+    body: p(
+      `The hedgehog draws the P50 path of up to the ${HEDGEHOG_BACKTEST_VINTAGES} latest backtest vintages and every live vintage (a live one replaces the backtest one of its origin) against the realised monthly price in USD/t, each path following the method the fan shows at each horizon.`,
+      'Read the spines: pointing systematically above or below the realised line, the forecasts were biased; scattered around it, the errors were noise. Live vintages are stored once and never changed, so the chart is a record anyone can score.',
+    ),
+    more: 'HEDGEHOG_BACKTEST_VINTAGES (shared/procurement/forecast.ts); proc_forecast_live is append-only in the database (an update or a delete aborts; a second insert of a stored key is dropped).',
+    pages: ['/procurement/outlook'],
+    related: ['futures-benchmark', 'track-record'],
+  },
+  {
+    id: 'track-record',
+    term: 'Track record building',
+    aliases: ['track record', 'track record building', 'track-record', 'scored origins', 'origins scored', 'quarters scored', 'withheld'],
+    short: `Shown until enough forecasts are scored against outcomes to judge skill: ${MIN_SCORED_ORIGINS} origins for price forecasts, 8 quarters for demand.`,
+    body: p(
+      `A skill figure means little on a handful of outcomes, so the app withholds it. **Price forecasts**: below ${MIN_SCORED_ORIGINS} scored origins at a horizon a cell shows its count only and no model can be promoted there; the Outlook reads the count at h = ${RELIABILITY_HORIZON}. **Demand forecasts**: below 8 scored quarters — and a quarter is scored only against actual offtake the business records, from a forecast stored before it.`,
+      'Nothing is backdated: a track record starts with the first stored forecast or decision.',
+    ),
+    more: `MIN_SCORED_ORIGINS (shared/procurement.ts) and RELIABILITY_HORIZON; SCORECARD_MIN_QUARTERS 8 (src/features/procurement/pages/requirements-helpers.ts); recorded decisions read 'Track record building: n of 24 decisions scored' below MIN_SCORED_DECISIONS (server/procurement/decisions.ts), each scored at its target month's end against benchmarks registered when it was recorded.`,
+    pages: ['/procurement/requirements', '/procurement/outlook'],
+    related: ['promotion-gate', 'hedgehog', 'mase'],
+  },
+  {
+    id: 'wasde-stocks-to-use',
+    term: 'WASDE stocks-to-use',
+    aliases: ['wasde', 'stocks-to-use', 'stocks to use', 'stocks-to-use tercile', 'tercile', 'ending stocks', 'world agricultural supply and demand estimates', 'wasde release', 'usda balance sheet'],
+    short: "US ending stocks as a share of total use in USDA's monthly WASDE: a tight balance (low tercile) or a loose one (high), read from the latest public vintage.",
+    body: p(
+      "WASDE is USDA's monthly balance sheet for each crop. **Stocks-to-use** = ending stocks ÷ total use of the US balance: low means a tight market that reacts to shocks, high a comfortable one. Each monthly report is a vintage stored with its release instant (17:00 UTC on release day), and nothing reads a vintage before it was public.",
+      'On the Outlook the regime panel places the latest visible US vintage in the **low**, **middle** or **high tercile** of every visible vintage (at least three are needed). It is context for the forecast, not a strategy signal: it enters no recommendation score. Release dates matter too: a verified WASDE due on the as-of day or within 24 hours after it holds a recommendation\'s tranches until the day after the release.',
+    ),
+    more: "Series WASDE:<commodity>:United States:StocksToUse (server/procurement/data/wasde.ts STOCKS_TO_USE: Ending Stocks ÷ Use, Total); proc_releases, read leakage-safe with readReleases(key, { availableAt }); server/procurement/views.ts outlookStocksToUse (mid-rank tercile); the forecast covariate wasde_stu_us (server/procurement/forecast/covariates.ts); the release blackout from data/calendar.ts trackedReleaseState.",
+    pages: ['/procurement/outlook'],
+    related: ['futures-benchmark', 'cot-crowding'],
+  },
+  {
+    id: 'cot-crowding',
+    term: 'COT crowding',
+    title: 'Managed-money positioning (COT crowding)',
+    aliases: ['cot', 'cot crowding', 'crowding', 'crowded', 'crowded long', 'crowded short', 'positioning', 'managed money', 'cot signal', 'positioning signal'],
+    short: 'Where managed money\'s net position sits in its three-year range: crowded short supports buying, crowded long argues for waiting or options.',
+    body: p(
+      'The CFTC publishes futures positions every Friday for the prior Tuesday. The positioning signal takes the managed-money net position as a share of open interest and ranks it within the trailing three years of weekly reports (156, at least 26), using only reports published by the as-of.',
+      list('**Crowded short** (3-year percentile ≤ 0.2): +1 — the funds\' selling is stretched, supportive for buying.', '**Crowded long** (≥ 0.8): −1 — washout risk; favour options or waiting.', `Otherwise 0. Weight ${W.cot} in the window score.`),
+      'Feed wheat reads the CBOT wheat report (a proxy); SRA-regulated sugar and molasses never act on it; malt has no COT market, and ethanol, like molasses, has no free price series. The Price outlook shows only the COT release dates — the last report out and the next one due — among its regime flags; the signal itself is read on the Strategy page.',
+    ),
+    more: "server/procurement/strategy/cot.ts cotScore (COT_CROWDED_SHORT 0.2, COT_CROWDED_LONG 0.8, inclusive), cotSignal (the latest report public by the end of the as-of day), readCotSignal (a line without a free price series — molasses, ethanol — or without a COT market — barley, so malt — is gated; a regulated line's chip also carries the SRA reason); server/macro/cot.ts deriveCot (the 3-year percentile over 156 reports, at least 26). The stored publication time is the scheduled release (report date + 3 days, 20:30 UTC). Listed on the Outlook for its COT release flag (server/procurement/views.ts outlookFlags) and because the Outlook's AI blocks carry the COT positioning. The fund's COT entry reads the same reports as macro context.",
+    pages: ['/procurement/outlook', '/procurement/strategy'],
+    related: ['action-rule', 'cot'],
+  },
+
+  // ── Commodity Procurement: the market and the rules of the Philippines ──
+  {
+    id: 'mav-quota',
+    term: 'Corn and sugar quotas (MAV)',
+    aliases: ['mav', 'minimum access volume', 'tariff-rate quota', 'tariff rate quota', 'trq', 'in-quota', 'out-quota', 'out-of-quota', 'quota', 'quota bucket', 'eo 62', 'eo 129', 'import tariff', 'corn tariff', 'sugar tariff', 'tariff rate', 'tariff rates', 'tariff applies'],
+    short: 'Corn and sugar pay a lower duty inside the minimum access volume (MAV) than outside it; the landed cost prices in-quota unless asked otherwise.',
+    body: p(
+      'For corn and sugar the Philippine tariff depends on the quota bucket: imports inside the **minimum access volume** pay the in-quota rate, the rest the out-quota rate. Under the EO 62 schedule (to 31 December 2028) corn pays 5 % in-quota and 15 % out-quota, reverting to 35 % and 50 % from 1 January 2029; sugar pays 50 % and 65 %, or 5 % from an ASEAN origin under ATIGA.',
+      "A corn or sugar import contract must state its bucket. A landed-cost quote is priced **in-quota** unless it asks for out-quota: the group's MAV allocation is not known to the app and no volume is tracked against it. The Overview's regime panel flags EO 129, which raised the corn MAV to 500,000 t for 2026 only.",
+    ),
+    more: 'QUOTA_LINES corn, sugar (shared/procurement.ts; contractInputSchema refuses an imported corn or sugar contract without a bucket); server/procurement/landedCost.ts reads a missing bucket as in; TARIFF_ROWS in server/procurement/reference-data.ts (corn_mfn_in_eo62, corn_mfn_out_eo62, corn_mfn_in_2029, corn_mfn_out_2029, sugar_mfn_in, sugar_mfn_out, sugar_atiga); policy event eo129_mav_2026 (baseline 216,940 t); tariffFor takes the lowest rate of a regime the origin qualifies for, a tie going to MFN.',
+    pages: ['/procurement', '/procurement/strategy'],
+    related: ['landed-cost'],
+  },
+  {
+    id: 'sra-millsite',
+    term: 'SRA millsite price',
+    aliases: ['sra', 'sra millsite', 'millsite', 'millsite price', 'millsite composite', 'sugar regulatory administration', 'lkg', 'regulated', 'sra-regulated', 'regulated line', 'domestic sugar', 'world reference'],
+    short: 'Domestic sugar is regulated by the Sugar Regulatory Administration: its price reference is the SRA weekly millsite composite; ICE No. 11 is a world reference only.',
+    body: p(
+      'Sugar and molasses are bought on the domestic market the **Sugar Regulatory Administration** regulates. The price reference is the SRA weekly **millsite composite**, published per LKg (a 50-kg bag) and stored in PHP per tonne (× 20). ICE No. 11 is a world reference only, never the price paid.',
+      `So the regulated lines never act on a world price: on the Strategy page all five signals are gated with that reason and no value alert is raised; their ladder is physical only, ${SRA_BAND.minPct}–${SRA_BAND.maxPct} % with a ${SRA_BAND.targetPct} % target. Refined sugar's landed cost is the composite + a modeled refining premium + ${pct(VAT_RATE)} VAT. When the bulletin cannot be read the series stays empty and the pages say so — never a substitute price.`,
+    ),
+    more: `Series PH_SUGAR_MILLSITE_COMPOSITE (source sra, weekly, usable ${SRA_LAG_DAYS} days after its date; server/procurement/data/sra.ts); DEFAULT_REFINING_PREMIUM_PHP_T 10,000 (modeled); molasses has no domestic price series (missing 'millsite', never priced off the sugar composite); PROC_COMMODITIES priceBasis 'regulated' for sugar and molasses; a regulated recommendation is never sent to the approval chain through a world-price contract.`,
+    pages: ['/procurement', '/procurement/requirements', '/procurement/outlook', '/procurement/strategy'],
+    related: ['landed-cost', 'action-rule'],
+  },
+  {
+    id: 'national-share',
+    term: 'National share check',
+    title: 'National share sanity check',
+    aliases: ['national share', 'national balance', 'share of national', 'national share sanity', 'check scale', 'scale check', 'smc central', 'psd balance'],
+    short: "The modeled 12-month requirement as a share of the country's balance (USDA PSD, GAIN, WITS): a scale check, flagged outside 10–25 %.",
+    body: p(
+      "Because the volumes are modeled, the Requirements page checks their scale against the country: the line's 12-month central (the resolved P50 from the as-of month) ÷ the national balance — corn total domestic use, wheat imports, soybean meal imports, malt imports or centrifugal sugar production, from USDA PSD, GAIN and the World Bank's WITS.",
+      "A share outside **10–25 %** — the range a buyer of this size plausibly holds — gets a *Check scale* chip. It is a sanity check, not a forecast: if the share looks wrong, enter the client's real tonnage over the modeled cells. A window the stored months cover only partly is annualised (× 12 ÷ the months covered) and says so.",
+    ),
+    more: 'server/procurement/requirements.ts nationalShare, NATIONAL_TOTALS (approximate; refresh after each WASDE or PSD release; none for molasses or ethanol); src/features/procurement/pages/requirements-helpers.ts SHARE_BAND (lowPct 10, highPct 25), shareOutside.',
+    pages: ['/procurement/requirements'],
+    related: ['modeled-figure'],
+  },
+  {
+    id: 'hedge-ceiling',
+    term: 'Hedge ceiling',
+    aliases: ['hedge ceiling', 'hedge ceilings', 'ceiling', 'derivative share', 'hedge limit', 'hedged share', 'share hedged', 'how much is hedged'],
+    short: `The most of a month's requirement the derivative book may cover: ${CEILING.milling_wheat?.pct} % for wheat and soybean meal (disclosed), ${CEILING.corn?.pct} % proposed for corn.`,
+    body: p(
+      `The ceiling caps derivative cover per line and month as a share of P50: **${CEILING.milling_wheat?.pct} %** for milling wheat, feed wheat and soybean meal — the SMC prospectus discloses that SMFB "generally hedges up to 20%" of its wheat and soybean meal requirements — and **${CEILING.corn?.pct} %** for corn, a proposal to calibrate with group treasury.`,
+      `The ladder measures the **derivative** share only (lots × tonnes per lot × delta), though the disclosed figure also counts physical forward purchases. A month above it is a breach: an alert, and an approval that would create or worsen one goes to the ${BREACH_TIER}. A proposed call that would cross it keeps its size; its card names the ${BREACH_TIER} as approver.`,
+    ),
+    more: "DEFAULT_POLICY.hedgeCeilingPct (basis disclosed or proposal, includesPhysicalForwards); shared/procurement/coverage.ts breach hedge_ceiling (the derivative % of P50 above the ceiling); server/procurement/strategy/policy.ts hedgeCeilingBreach (the month's delta-adjusted derivative tonnes + the call's whole lots × lot tonnes × delta, strictly above); alert hedge_ceiling (breach).",
+    pages: ['/procurement', '/procurement/strategy', '/procurement/book'],
+    related: ['coverage-ladder', 'persona-doa'],
+  },
+
+  // ── Commodity Procurement: governance and the figures' status ───────────
+  {
+    id: 'persona-doa',
+    term: 'Personas and approval limits',
+    title: 'Personas and the delegation of authority',
+    aliases: ['persona', 'personas', 'demo persona', 'delegation of authority', 'doa', 'approval limit', 'approval limits', 'authority', 'approver', 'required tier', 'risk committee', 'head of procurement', 'treasury', 'cfo', 'desk', 'policy breach', 'escalate', 'escalation', 'who can execute', 'who executes', 'who can approve', 'who approves'],
+    short: 'Five demo roles and two approval ladders: who may submit, approve and execute a purchase or a hedge, up to which peso limit.',
+    body: p(
+      `The **persona** in the top bar is a demo role sent with every request; nobody is authenticated. Five roles: ${PERSONAS.map((x) => PERSONA_LABEL[x]).join(', ')}. The desk drafts and submits every request and executes physical purchases; Treasury approves and executes derivative and FX legs; no one else executes.`,
+      'Two **delegation-of-authority** ladders route each approval to the lowest tier whose limit covers its notional (illustrative defaults, to calibrate with the client):',
+      list(`**Physical** (contracts, budgets, supplier awards, policy exceptions): ${doaChain('physical')}.`, `**Derivative and FX**: ${doaChain('derivative')}.`),
+      `A **policy breach** — beyond the P10 cap, the band maximum or the hedge ceiling, an FX leg of US$${+(DEFAULT_POLICY.fx.docThresholdUsd / 1e6).toFixed(2)} M or more without its documents, a policy exception — goes to the ${BREACH_TIER} whatever its size. An approval is judged against the policy version it was submitted under.`,
+    ),
+    more: 'PERSONAS, TRANSITIONS, DEFAULT_DOA (chains, breachRoutesTo), requiredTier, checkTransition (no transition → persona not allowed → maker-checker → limit) in shared/procurement.ts; server/procurement/governance.ts personaOf (no X-Persona header = desk; an unknown one is a 400), notionalFor, policyBreach, escalatedTier. Within limit = the limit covers the notional and the persona ranks at or above the required tier. Only the CFO or the Head of Procurement may enter a client figure.',
+    pages: ['/procurement', '/procurement/requirements', '/procurement/outlook', '/procurement/strategy', '/procurement/book'],
+    related: ['maker-checker', 'audit-chain', 'p10-cap'],
+  },
+  {
+    id: 'maker-checker',
+    term: 'Maker-checker',
+    aliases: ['maker-checker', 'maker checker', 'four eyes', 'four-eyes', 'maker', 'checker', 'approver must differ', 'segregation of duties'],
+    short: 'The persona that made a request can never approve or reject it: a second persona must decide.',
+    body: p(
+      '**Maker-checker** (four eyes): approving or rejecting needs a persona other than the maker — the persona stored when the request was submitted. The server refuses it with "Approver must differ from the maker".',
+      'In the app only the desk submits, so the desk is the maker of every live request and is refused earlier (it holds no approval rights). The rule is enforced on the stored maker regardless, so an imported or seeded approval cannot be decided by its own maker. In the demo it compares persona labels, not people: a pilot binds it to user identities.',
+    ),
+    more: 'TRANSITIONS approve and reject carry requiresNotMaker (shared/procurement.ts); checkTransition reports maker_checker after persona_not_allowed and before doa_exceeded (403 maker_checker); Approval.makerPersona; the Book\'s Approvals table shows the Maker column.',
+    pages: ['/procurement/book'],
+    related: ['persona-doa', 'audit-chain'],
+  },
+  {
+    id: 'audit-chain',
+    term: 'Audit chain',
+    title: 'The hash-chained audit trail',
+    aliases: ['audit chain', 'audit trail', 'audit log', 'hash chain', 'hash-chained', 'chain verified', 'verify chain', 'append-only', 'tamper-evident', 'row hash'],
+    short: 'Every governed write appends a row whose hash includes the previous row\'s, so any later edit breaks the chain; "Chain verified" means every hash recomputes.',
+    body: p(
+      'Every governed write — a submission, an approval, an override, a policy change — appends rows to the audit log: who acted (the persona), what changed (before and after), why and when. Each row\'s hash is SHA-256 of the previous row\'s hash and the row\'s own content, so editing any past row breaks every link after it.',
+      '**Chain verified** on the Book means the server recomputed every hash from the first row and every link matched. The database refuses any update or delete of an audit row. Tampering is **detectable**, not impossible: whoever holds the file could rewrite the whole chain, so a pilot exports it to write-once storage.',
+    ),
+    more: "server/procurement/repo.ts hashRow: sha256((prev_hash ?? '') + '|' + canonicalJson(payload)) over entity, entityId, action, actorPersona, actorNote, reason, before, after, context, at (canonical JSON: keys sorted, an absent value as null, no whitespace); verifyChain answers GET /api/procurement/audit/verify (ok, rows, brokenAt, head); BEFORE UPDATE and BEFORE DELETE triggers abort with 'proc_audit_log is append-only' (migration 083). Audit rows survive clearing the demo book.",
+    pages: ['/procurement/requirements', '/procurement/strategy', '/procurement/book'],
+    related: ['persona-doa', 'maker-checker'],
+  },
+  {
+    id: 'modeled-figure',
+    term: 'Modeled, Client figure, Actual',
+    title: 'What the Modeled chip means',
+    aliases: ['modeled', 'modelled', 'modeled figure', 'modeled chip', 'client figure', 'actual', 'actuals', 'derivation', 'derivation drawer', 'override', 'client override', 'confidence tier', 'tier a', 'tier b', 'tier c', 'ask smc', 'scale prior', 'estimated'],
+    short: "Modeled = estimated from public sources, with a derivation you can open; Client figure = the client's own number entered over it; Actual = an observed figure.",
+    body: p(
+      "The group's own volumes are not public, so most requirement figures are estimates. Every figure says which kind it is:",
+      list(
+        `**${FIGURE_STATE_LABEL.modeled}**: built from public anchors; open it for the derivation — formula, inputs, dated sources and a confidence tier (A ${TIER_LABEL.A.toLowerCase()}, B ${TIER_LABEL.B.toLowerCase()}, C ${TIER_LABEL.C.toLowerCase()}; the weakest input sets it).`,
+        `**${FIGURE_STATE_LABEL.client}**: the client's number — a plan volume, or an override by the CFO or the Head of Procurement (audited and reversible).`,
+        `**${FIGURE_STATE_LABEL.actual}**: an observed figure that replaced both.`,
+      ),
+      'A month resolves actual over plan over modeled; a sum carries the **weakest** source in it. Freight, the FOB basis, port charges, the budget FX rate and cost at risk are Modeled too.',
+    ),
+    more: 'FIGURE_STATE_LABEL, figureState, TIER_LABEL (shared/procurement.ts); requirements.ts OVERRIDE_PERSONAS; Provenance.modeled. The scale prior travels in the derivation and never widens a band.',
+    pages: ['/procurement', '/procurement/requirements', '/procurement/outlook', '/procurement/strategy', '/procurement/book'],
+    related: ['national-share', 'landed-cost', 'demo-book'],
+  },
+  {
+    id: 'demo-book',
+    term: 'Demo book',
+    aliases: ['demo book', 'demo', 'demo data', 'fictional', 'demo seed', 'tag demo', 'clear demo'],
+    short: "A fictional book seeded for the demonstration — contracts, hedges, stock and approvals tagged DEMO — never a statement about the client's positions.",
+    body: p(
+      'The **Demo book** chip marks a database seeded with a fictional book: requirements, contracts, hedges, stock counts, suppliers and approvals, every row tagged DEMO. Prices still come from stored history or dated snapshots, never invented.',
+      'Marks, alerts and recommendations written about a book that holds only DEMO rows are tagged DEMO too, and clearing the demo removes them by tag while the audit trail keeps its rows. A live row is never overwritten by a demo one: the seed refuses and names the clash.',
+    ),
+    more: "server/procurement/alerts.ts bookTag ('DEMO' when the book holds DEMO rows and no live ones); npm run proc:seed-demo (refuses gold.db and needs DB_PATH) and clearDemo; the tag rule in docs/procurement/DATA_MODEL.md §2. The Overview and the Book show the chip when the view's demo.seeded is set.",
+    pages: ['/procurement', '/procurement/book'],
+    related: ['modeled-figure', 'audit-chain'],
+  },
 ]
 
 const BY_ID = new Map(GLOSSARY.map((e) => [e.id, e]))
@@ -457,3 +1031,30 @@ export function fillGlossary(text: string, vars: Record<string, string> = {}): s
 
 /** Generic wording for templated entries when no page-specific values exist. */
 export const GENERIC_VARS: Record<string, string> = { n: 'numerator', d: 'denominator', numRoot: 'numerator', denRoot: 'denominator' }
+
+/** The procurement base paths a procurement entry's `pages` may name (the in-layout pages and the committee report). */
+export const PROCUREMENT_PAGES = ['/procurement', '/procurement/requirements', '/procurement/outlook', '/procurement/strategy', '/procurement/book', '/procurement/report'] as const
+export type ProcurementPage = (typeof PROCUREMENT_PAGES)[number]
+
+/** An entry of the Commodity Procurement module: one of its pages is under /procurement. PURE. */
+export function isProcurementEntry(e: Pick<GlossaryEntry, 'pages'>): boolean {
+  return e.pages.some((p) => p === '/procurement' || p.startsWith('/procurement/'))
+}
+
+/**
+ * The procurement page a pathname shows, as its base path ('/procurement/strategy/landed-cost' →
+ * '/procurement/strategy'); null outside the section or on a page PROCUREMENT_PAGES does not name.
+ * A query, a hash and a trailing slash are ignored. PURE.
+ */
+export function procurementPageOf(pathname: string): ProcurementPage | null {
+  const path = String(pathname ?? '').split(/[?#]/)[0].replace(/\/+$/, '')
+  const m = /^\/procurement(\/[^/]+)?(?:\/|$)/.exec(path)
+  if (!m) return null
+  const base = `/procurement${m[1] ?? ''}`
+  return (PROCUREMENT_PAGES as readonly string[]).includes(base) ? (base as ProcurementPage) : null
+}
+
+/** The entries whose `pages` name `page` exactly, in GLOSSARY order (the in-app "Terms on this page"). PURE. */
+export function glossaryForPage(page: string): GlossaryEntry[] {
+  return GLOSSARY.filter((e) => e.pages.includes(page))
+}

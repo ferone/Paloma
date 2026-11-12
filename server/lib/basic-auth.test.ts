@@ -1,7 +1,7 @@
 import express from 'express'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
-import { authorized, basicAuth, parseCredentials } from './basic-auth.js'
+import { authorized, basicAuth, checkRequest, FailureThrottle, parseCredentials, remoteForbidden } from './basic-auth.js'
 
 const b64 = (s: string) => 'Basic ' + Buffer.from(s).toString('base64')
 
@@ -26,6 +26,60 @@ describe('authorized', () => {
     expect(authorized(b64('monica:acinomX'), creds)).toBe(false)
     expect(authorized('Bearer x', creds)).toBe(false)
     expect(authorized(undefined, creds)).toBe(false)
+  })
+})
+
+describe('FailureThrottle / checkRequest', () => {
+  const creds = { user: 'monica', pass: 'acinom' }
+  const opts = { windowMs: 1000, maxPerIp: 3, maxGlobal: 5 }
+
+  it('locks an IP after repeated wrong passwords, then lets it retry after the window', () => {
+    let t = 0
+    const th = new FailureThrottle(opts, () => t)
+    for (let i = 0; i < 3; i++) expect(checkRequest(b64('monica:x'), 'a', creds, th)).toEqual({ ok: false, status: 401 })
+    // Locked: even the right password is refused until the window passes.
+    expect(checkRequest(b64('monica:acinom'), 'a', creds, th)).toMatchObject({ ok: false, status: 429 })
+    expect(checkRequest(b64('monica:acinom'), 'b', creds, th)).toEqual({ ok: true })
+    t = 1001
+    expect(checkRequest(b64('monica:acinom'), 'a', creds, th)).toEqual({ ok: true })
+  })
+
+  it('does not count the browser\'s first request without credentials', () => {
+    const th = new FailureThrottle(opts, () => 0)
+    for (let i = 0; i < 10; i++) checkRequest(undefined, 'a', creds, th)
+    expect(checkRequest(b64('monica:acinom'), 'a', creds, th)).toEqual({ ok: true })
+  })
+
+  it('caps guesses spread over many IPs', () => {
+    const th = new FailureThrottle(opts, () => 0)
+    for (let i = 0; i < 5; i++) checkRequest(b64('monica:x'), `ip${i}`, creds, th)
+    expect(checkRequest(b64('monica:acinom'), 'fresh', creds, th)).toMatchObject({ ok: false, status: 429 })
+  })
+})
+
+describe('remoteForbidden', () => {
+  it('refuses paid, long-running and configuration calls', () => {
+    for (const url of [
+      '/api/marketdata/databento/backfill',
+      '/api/marketdata/databento/estimate',
+      '/api/jobs/marketdata.yahoo/run',
+      '/api/marketdata/schedule/run',
+      '/api/ml/train',
+      '/api/macro/refresh',
+      '/api/quant/recompute',
+      '/api/procurement/forecast/run',
+      '/api/procurement/data/refresh/',
+      '/api/settings/secrets/OPENROUTER_API_KEY',
+      '/api/admin/pin',
+    ]) expect(remoteForbidden('POST', url), url).toBe(true)
+    expect(remoteForbidden('PUT', '/api/settings/general')).toBe(true)
+  })
+  it('allows reads, AI readings and ordinary page calls', () => {
+    expect(remoteForbidden('GET', '/api/jobs/marketdata.yahoo/run')).toBe(false)
+    expect(remoteForbidden('POST', '/api/ai/analyst/read')).toBe(false)
+    expect(remoteForbidden('POST', '/api/ai/chat')).toBe(false)
+    expect(remoteForbidden('POST', '/api/procurement/landed-cost/quote')).toBe(false)
+    expect(remoteForbidden('POST', '/src/main.tsx')).toBe(false)
   })
 })
 

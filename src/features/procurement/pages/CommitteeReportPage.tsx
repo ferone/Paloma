@@ -600,7 +600,11 @@ function SourceText({ s }: { s: SourceRef }) {
   )
 }
 
-/** A derivation printed in full: value and range, state and tier, formula, inputs with their sources, sources, the Ask SMC question. */
+/**
+ * A derivation: value and range, state and tier, formula, sources and the Ask SMC question, printed in full; its inputs
+ * (84 line-months for the group requirement) sit in a collapsed list on screen and print as their count, so the
+ * appendix stays a few pages.
+ */
 function DerivationEntry({ d }: { d: Derivation }) {
   const shown = d.override?.value ?? d.value
   return (
@@ -621,14 +625,24 @@ function DerivationEntry({ d }: { d: Derivation }) {
       </header>
       <code className="num mt-1.5 block whitespace-pre-wrap text-2xs text-muted">{d.formula}</code>
       {d.inputs.length > 0 && (
-        <ul className="mt-1.5 space-y-0.5 text-2xs text-muted">
-          {d.inputs.map((i) => (
-            <li key={i.anchorId}>
-              <span className="text-foreground">{i.label}</span> = <span className="num">{typeof i.value === 'number' ? fmtByUnit(i.value, i.unit) : `${i.value} ${i.unit}`.trim()}</span> · {i.source.name}
-              {i.source.date ? `, ${fmtDate(i.source.date)}` : ''} · tier {i.tier}
-            </li>
-          ))}
-        </ul>
+        <>
+          <details className="no-print mt-1.5 text-2xs text-muted">
+            <summary className="cursor-pointer select-none hover:text-foreground">
+              {d.inputs.length} {d.inputs.length === 1 ? 'input' : 'inputs'}
+            </summary>
+            <ul className="mt-1 space-y-0.5">
+              {d.inputs.map((i) => (
+                <li key={i.anchorId}>
+                  <span className="text-foreground">{i.label}</span> = <span className="num">{typeof i.value === 'number' ? fmtByUnit(i.value, i.unit) : `${i.value} ${i.unit}`.trim()}</span> · {i.source.name}
+                  {i.source.date ? `, ${fmtDate(i.source.date)}` : ''} · tier {i.tier}
+                </li>
+              ))}
+            </ul>
+          </details>
+          <p className="mt-1.5 hidden text-2xs text-muted print:block">
+            {d.inputs.length} {d.inputs.length === 1 ? 'input' : 'inputs'}, each with its source, in the app under this figure.
+          </p>
+        </>
       )}
       {d.sources.length > 0 && <p className="mt-1.5 text-2xs text-muted">Sources: {d.sources.map((s) => `${s.name}${s.date ? ` (${fmtDate(s.date)})` : ''}`).join('; ')}</p>}
       {d.askSmc && <p className="mt-1 text-2xs text-muted">Ask SMC: {d.askSmcQuestion ?? 'the client can replace this estimate with its own figure.'}</p>}

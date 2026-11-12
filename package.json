@@ -43,6 +43,7 @@
     "proc:forecast": "tsx server/procurement/cli.ts forecast",
     "proc:backtest": "tsx server/procurement/cli.ts backtest",
     "proc:score": "tsx server/procurement/cli.ts score",
+    "proc:strategy": "tsx server/procurement/cli.ts strategy",
     "proc:test": "vitest run server/procurement shared/procurement src/features/procurement src/charts src/features/assistant/summaries-procurement.test.ts",
     "proc:seed-demo": "tsx server/procurement/seed-demo.ts",
     "proc:clear-demo": "tsx server/procurement/seed-demo.ts --clear",

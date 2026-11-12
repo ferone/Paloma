@@ -1,7 +1,8 @@
 # Commodity Procurement module — how it works and how to use it
 
-Status: skeleton (Stage 0). Each section is completed by the stage that builds the feature
-(`ComProdTODO.md`); until then it states what will be there.
+Status: Stages 0–9 built (through the Strategy page, 2026-11-12); Stages 10–12 add the AI blocks, the
+glossary and the scheduler, the committee report and the demo rehearsal. Each section is completed by
+the stage that builds the feature (`ComProdTODO.md`); until then it states what will be there.
 
 ## 1. What it is
 
@@ -83,6 +84,16 @@ They run Python (`ml/procurement/run.py`, lite mode; interpreter `PROC_PYTHON`, 
 real histories the futures curve wins at every horizon, and the Price outlook says so: its fan is the
 futures-implied one with bands from its own past errors. Methods, the promotion gate, the leakage rules,
 the first results and how to read the scorecard: `FORECASTING.md`; licences: `LICENSES.md`.
+
+Stage 9 note: `procurement.strategy` exists (daily-safe; Run now runs every line), and `procurement.backtest`
+takes `kind` forecast, strategy or both. From the command line, run the decision backtest first, then the
+strategy: `npm run proc:backtest -- kind=strategy`, then `npm run proc:strategy` (or `npm run proc:strategy --
+backtest=yes`, which runs both in that order); the Data Center's Run now starts the backtest's default
+kind, the price forecasts. Each line gets twelve monthly recommendations sized against the policy ladder,
+clipped by its hard rules, with the evidence for and against and the approver the delegation names; Send
+to committee turns one into a draft contract or option, submits it and records the decision, in one
+transaction. On the first real histories no timing rule beats buying ratably with significance, and every
+card says so. Signals, rules, the seam, the decision backtest and the first results: `STRATEGY.md`.
 
 ## 7. Demo dataset
 

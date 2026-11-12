@@ -74,6 +74,18 @@ describe('remoteForbidden', () => {
     ]) expect(remoteForbidden('POST', url), url).toBe(true)
     expect(remoteForbidden('PUT', '/api/settings/general')).toBe(true)
   })
+  it('cannot be dodged by case, encoding, dot segments or repeated slashes', () => {
+    for (const url of [
+      '/API/ML/TRAIN',
+      '/api/Marketdata/Databento/backfill',
+      '//api//ml//train',
+      '/api/ml/tr%61in',
+      '/api/x/../ml/train',
+      '/api/ml/train?x=1',
+      '/api%2Fml%2Ftrain',
+      '/api/ml/train%',
+    ]) expect(remoteForbidden('post', url), url).toBe(true)
+  })
   it('allows reads, AI readings and ordinary page calls', () => {
     expect(remoteForbidden('GET', '/api/jobs/marketdata.yahoo/run')).toBe(false)
     expect(remoteForbidden('POST', '/api/ai/analyst/read')).toBe(false)

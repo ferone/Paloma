@@ -94,8 +94,18 @@ export function checkRequest(
  * settings or the admin PIN. Reads, the AI analyst and the assistant stay available.
  */
 export function remoteForbidden(method: string, url: string): boolean {
-  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return false
-  const path = url.split('?')[0].replace(/\/+$/, '')
+  const m = method.toUpperCase()
+  if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return false
+  // Match the path the way the router will see it: Express routes are case-insensitive and
+  // tolerate encoded characters, dot segments and repeated slashes, so normalize all of those.
+  let path: string
+  try {
+    // Concatenate, not new URL(url, base): a leading '//' would otherwise parse as a host name.
+    path = decodeURIComponent(new URL('http://gate.local' + (url.startsWith('/') ? url : `/${url}`)).pathname)
+  } catch {
+    return true // undecodable: refuse rather than guess
+  }
+  path = path.replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/\/+$/, '').toLowerCase()
   if (!path.startsWith('/api/')) return false
   return (
     /^\/api\/(settings|admin)(\/|$)/.test(path) ||

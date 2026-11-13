@@ -16,6 +16,10 @@ Every figure below was read on 13 November 2026 (Manila time), in one of three w
   `data/visual/` (`npm run e2e:visual` on a copy of the demo database, 13 November). The Outlook's reliability
   and coverage sentences are of this kind.
 
+The passages revised after the Stage 12 rehearsal were read again on 13 November, on screen and in the stores, on a
+fresh backup copy of the demo database served by the current code. The walk of beat 5, the optional forward and the
+optional Send were played on that copy, never on `data/demo.db`.
+
 Each figure is also marked **demo** (it rests on the fictional demo book of contracts, hedges and stock),
 **modeled** (an estimate with a derivation) or neither (a stored public price or release). A figure this page does
 not quote (the per-line landed costs, for one) is read off the screen.
@@ -27,7 +31,10 @@ the screen and this page disagree, the screen is right: say what it shows.
 The walk itself moves some of them. Every figure here is read before beat 5. Once the CFO approves DEMO-CT-0011,
 its 60,000 t (fixed at 450 ¢/bu) count as cover in April 2027: the price-protected share rises and the open tonnes
 fall on the Overview, the Book and the committee report, and the approvals count changes. The stored cost at risk,
-earnings at risk, cards and scorecard do not move until the next mark or strategy run.
+earnings at risk, cards and scorecard do not move until the next mark or strategy run. Neither do the open alerts,
+which only a mark raises or resolves: after the walk the Overview still counts 57, the April 2027 corn breach among
+them ("Yellow corn 2027-04: price-protected 14.0 % of P50 is below the 50.0 % minimum of the M5-6 band — 30,750 t to
+fix"), while the Book's corn tile, Breach months, drops from 5 to 4.
 
 ## 1. Before the room
 
@@ -46,7 +53,9 @@ earnings at risk, cards and scorecard do not move until the next mark or strateg
 - **Fallback deck.** `npm run e2e:visual` (Stage 11, S11-2) copies the demo database to `data/e2e-visual.db`,
   serves the copy with the scheduler off and both paid keys blank, and writes PNGs of the 13 procurement routes,
   desktop and Pixel 7, to `data/visual/`, with the report as an A4 print too. Run it the day before, after the last
-  change to the demo database, and keep that folder open.
+  change to the demo database or the code, and keep that folder open. The PNGs there now (13 November, about 13:05)
+  predate the Stage 12 changes to the pages (the Regime eyebrow, the report's exposure row and print, Breach months,
+  the approvals that stay in view), so shoot them again before the meeting.
 - **The approval flow spends an approval** (beat 5). Section 4 says how to walk it twice.
 - **Theme.** Any. The committee report shows itself in the light theme and gives your theme back when you leave it.
 
@@ -78,13 +87,16 @@ persona is asserted by the browser (the `X-Persona` header) and never authentica
 
 - [click] Sidebar → Procurement → **Overview**. Persona: Desk (buyer).
 - [say] "One row per strategic input for the next twelve months: the requirement, the price-protected cover, the
-  policy status, budget against landed cost, the PPV, the cost at risk and the next action. Every modeled number
-  opens its derivation."
+  policy status, budget against landed cost, the PPV, the cost at risk and the next action. The requirement figures
+  open their derivation, and so does the budget rate on the USD/PHP tile." The budget-to-landed and cost-at-risk
+  cells open nothing: do not click them.
 - [say] "The chips say what this is: Volumes modeled, and Demo book — fictional, never a statement about your
   positions. The market prices it is marked at are stored history."
 - [say] "The group needs 3,160.0 kt over November 2026 to October 2027, at P50, modeled. The cost at risk is ₱12.1B:
-  the 95th percentile of the twelve-month cost less its expected value, from the mark of 11 November, 10,000
-  correlated paths, seed 20261108. PPV year to date is a dash: no contract has been delivered this fiscal year."
+  the 95th percentile of the twelve-month cost less its expected value, from the group mark of 11 November. PPV year
+  to date is a dash: no contract has been delivered this fiscal year." The mark's 10,000 correlated paths and its
+  seed, 20261108, are not on this page: the committee report's Sources and methodology name them, and Strategy ›
+  Evidence names them for corn's before-and-after (beat 4).
 - [click] Corn's **Requirement 12 m** figure → the derivation drawer.
 - [say] "The sum of the twelve months across the business units, one input per month, with its sources and the
   scale prior: 0.76 to 1.49 Mt a year for corn. The prior is our uncertainty about your scale, not about demand, and
@@ -99,6 +111,10 @@ persona is asserted by the browser (the `X-Persona` header) and never authentica
 - [click] **Open alerts**.
 - [say] "57 open alerts, 44 of them breaches, mostly months below the policy minimum on lines the fictional book
   barely covers. A real book changes the count, not the rules."
+  If Risk opens the breach list: "Barley malt 2026-11: price-protected 95.0 % of P50 exceeds the P10 cap of 95.0 %
+  (8,912 t low case)" is 8,914 t against a P10 of 8,912 t, 2 t over. The stored texts round both shares to one
+  decimal; the next mark rewrites them as "95.02 % of P50 (8,914 t) exceeds the P10 cap of 95.00 % (8,912 t low
+  case) by 2 t".
 - [say] Read the corn **Next action** aloud: "Layer in 1,485 t of Nov-26 corn (M+0) at a fixed price (physical) in 1
   tranche over 7 days; confidence medium; expected saving vs ratable −PHP 82/t (CI −225…+17, n=138); worst case
   −PHP 486/t." Then: "Beat 4 opens it."
@@ -108,8 +124,11 @@ Figures: requirement — view-computed, modeled; CFaR — stored (`proc_marks_gr
 2026-11-11); budget rate — modeled (mean of the 1M–12M mids in `proc_fx_forwards` 2026-11-06, source "FXEmpire
 indicative mids"); 12M forward — stored; spot against budget — (63.04 − 63.6507) ÷ 63.6507; ONI — stored
 (`macro_series` `ENSO_ONI` 2026-09-01, the ASO season), the chip's words from `ensoPhase` in
-`server/procurement/views.ts`; alerts — stored (`proc_alerts`: 57 open, 44 breach, 9 watch, 4 info), demo; next
-action — stored (artifact `procurement:strategy`, 2026-11-12 02:02 UTC), demo.
+`server/procurement/views.ts`; alerts — stored (`proc_alerts`: 57 open, 44 breach, 9 watch, 4 info), demo; the
+malt P10 alert — stored (`p10_cap_breach:malt:2026-11`, payload `priceProtectedT` 8,914, `r10` 8,911.9), its new
+wording from `pctApart` in `server/procurement/alerts.ts`, read after one alerts pass on the Stage 12 copy; which
+Overview figures open a drawer — the buttons of the page (the requirement cells and the budget rate); next action —
+stored (artifact `procurement:strategy`, 2026-11-12 02:02 UTC), demo.
 
 ### Beat 2 — Requirements, corn
 
@@ -144,9 +163,13 @@ scorecard — `proc_requirements` holds no `actual` row.
 - [say] "The fan is the futures-implied price with bands built from the curve's own past errors, because no model
   beats the futures strip at any horizon. To move a decision a model needs an RMSE below the curve's, a
   Diebold–Mariano p below 0.10 and at least 24 scored origins."
-- [say] "This month's forecast was stored once, at the 31 October origin, and can never be changed: one vintage of
-  108 forecasts for corn, nine methods by twelve horizons, and one each for milling wheat and soybean meal. None
-  is scored yet. The first is scored once November has ended and its closes are stored."
+- [say] On the strip under the tabs: "Origin October 2026, data through 30 October, October's last settle. Run #1 is
+  the backtest, May 2018 to September 2026, that every score on this page comes from; the line under each panel
+  names this month's live forecast, 'live vintage 2026-10 (run #5)'. A live vintage is stored once and can never be
+  changed or backdated; this one is scored once November has ended and its closes are stored."
+  If asked how many forecasts it holds: the Data Center's Live forecast vintages row counts 324, that is 108 a line
+  for corn, milling wheat and soybean meal, the leaderboard's nine methods by twelve horizons. No page shows a live
+  score yet, because none exists.
 - [click] The fan's **USD/t** unit: the fan opens in Landed PHP/t.
 - [say] "The median sits under the strip at long horizons because the bands carry the curve's own historical error:
   for October 2027 the median is 184 USD/t against a strip price of 192."
@@ -155,6 +178,11 @@ scorecard — `proc_requirements` holds no `actual` row.
 - [click] The **Reliability** panel below the fan.
 - [say] Read its sentence: "At six months the futures-implied strip's 90 % band is ±$104.6 a tonne over 96 scored
   targets, with an RMSE of $33; one December outcome in eight ended above it and none below."
+- [click] Down to **Regime**. Its eyebrow reads "Market state as of 13 Nov 2026 · after the Oct ’26 forecast origin"
+  (the date is the as-of, so it follows the day). [say] "This is the market as it stands, not as the forecast found
+  it: El Niño, very strong; US stocks-to-use in the middle tercile; WASDE-677 out on 10 November, after the origin.
+  The table under it is the backtest's own record: the ensemble's error by the ENSO phase at each origin, $18.8 a
+  tonne from El Niño origins against $35.1 from La Niña and $27.0 from neutral ones."
 - [click] **Scorecard** → Method leaderboard, then Forecast value added.
 - [say] "Over one to three months every model is worse than the curve: Theta 1.30, the ensemble 1.32, no-change 1.44.
   Above 1 means a larger error than futures."
@@ -169,7 +197,10 @@ scorecard — `proc_requirements` holds no `actual` row.
   every forecast that anyone can score."
 
 Figures: the live vintages — stored (`proc_forecast_live`: 108 rows each for corn, milling wheat and soybean meal,
-one origin, 2026-10-31, written 2026-11-11; `proc_forecast_live_scores` 0 rows); the fan's unit — `defaultFanUnit`
+`proc_forecast_runs` #5, #6 and #7, nine methods by twelve horizons, one origin, 2026-10-31, written 2026-11-11; the
+origin is a Saturday, so its last settle is 30 October; the Data Center counts the 324 rows;
+`proc_forecast_live_scores` 0 rows); the strip's run #1 — the corn backtest (`proc_forecast_runs` #1, 2018-05 →
+2026-09, expanding window); the fan's unit — `defaultFanUnit`
 in `src/features/procurement/pages/outlook-helpers.ts`; October 2027 — stored (corn `futures` at h = 12, point
 191.92, median 184.41 USD/t); the 80 % band — on screen (`realisedCoverage80`: cov80 × n of the method shown at
 each horizon, summed over h = 1–12, from `proc_forecast_scores`); reliability — on screen (`outlookReliability`
@@ -178,7 +209,9 @@ band and the December counts from `proc_forecast_points`); leaderboard — store
 `rrmse_futures`, expanding window (theta 1.301, ensemble 1.318, naive 1.438), its row names from `METHOD_LABEL`
 in `outlook-helpers.ts` and its licences from `FORECAST_METHODS` in `shared/procurement.ts`; lite mode —
 `ml/procurement/requirements.txt` (the full mode's libraries commented out); stairstep — stored
-(`proc_forecast_fva`, corn, h1–3, MAE).
+(`proc_forecast_fva`, corn, h1–3, MAE); regime — on screen (`regimeEyebrow` and `REGIME_ERROR_NOTE` in
+`outlook-helpers.ts`; the view reads ENSO, stocks-to-use and the release calendar at the as-of, the error by phase
+from `errorByRegime`: El Niño 18.84 USD/t over 330 scores, La Niña 35.10 over 339, neutral 27.02 over 477).
 
 ### Beat 4 — Strategy, corn, and the AI window check
 
@@ -188,10 +221,14 @@ in `outlook-helpers.ts` and its licences from `FORECAST_METHODS` in `shared/proc
   storing, so deferred paper or basis rather than stock (−1). Positioning: 0. The seasonal and forecast rows are
   gated, each with its reason. The month's total is +0.25."
 - [say] On **Recommended actions**: "Layer in 1,485 t of November corn at a fixed price, physical, confidence medium;
-  its approver is the Head of Procurement. Eleven of the twelve months layer in, 143,709 t in all."
-- [say] On the **Not validated** chip: "That is the honest result. From June 2015 to November 2026 the policy ladder
-  with the signal tilt saved −82 PHP/t against buying ratably, 95 % interval −225 to +17, permutation p 0.91. No
-  timing rule here beats ratable buying with significance. The ladder's case is discipline and risk, not timing."
+  its approver is the Head of Procurement. Eleven of the twelve months layer in, from 1.5 kt for November to 36.7 kt
+  for January; January and October (28.6 kt) need the CFO. April is inside policy once the 60,000 t awaiting
+  approval count as cover."
+- [say] On the **Not validated** chip: "That is the honest result. The cards come from the policy ladder with the
+  signal tilt, the rule the decision backtest replays month by month, and that backtest finds no significant saving
+  against buying ratably: p 0.91. No timing rule here beats ratable buying with significance; Evidence shows the
+  whole record." The signal tilt is the calendar's weighted score; the card's "No forecast tilt" is one of its
+  signals, the forecast, gated.
 - **Is this window aligned?** on the featured card. Two branches:
   - **With credits.** [click] the button. [say] "The AI analyst judges this one card against the data on the page:
     a verdict, the stance it would take, the evidence with each figure checked against the data, and, required, the
@@ -202,29 +239,55 @@ in `outlook-helpers.ts` and its licences from `FORECAST_METHODS` in `shared/proc
     https://openrouter.ai/settings/credits", and stores one more failed attempt, with nothing billed (two are stored
     for this card, of 12 November 16:55 UTC; a stored failure never shows on load, only right after a press). [say] "The AI layer is advisory and out of credit today. The card and its numbers
     stand without it."
-- [click, optional] As Desk: **Send to committee** on the featured card → Note (optional) → Confirm.
-  [say] Read the status line ("Send to committee: approval #… — submitted, requires …"), then: "One transaction drafted
-  the contract, submitted it to the approval chain and recorded the decision with its three benchmarks
-  pre-registered." No card has been sent on the demo database so far. This one writes for good: a contract
-  (drafted and submitted), an approval, a decision and their audit rows.
+- [click, optional, best left out] As Desk: **Send to committee** on the featured card → Note (optional) → Confirm.
+  [say] Read the status line ("Send to committee: approval #… (Corn 1,485 t US FOB, $226.47/t fixed, Nov-2026) —
+  submitted, requires Head of Procurement. …"), then: "One transaction drafted the contract, submitted it to the
+  approval chain and recorded the decision with its three benchmarks pre-registered." Two things show once the room
+  opens Book › Approvals, so say them or leave the Send out: the new row is sized at the drafted FOB price, ₱21.4M
+  ($336.3K), where the card sized the landed cost, ₱33.4M ($524.5K at 63.65); and the drafted contract ships over the
+  whole delivery month, 01 Nov 2026 → 30 Nov 2026, a window that opened before today (the card's reads 12 Nov 2026
+  → 19 Nov 2026), with no supplier named. No card has been sent on the demo database so far. This one writes for
+  good: a contract (drafted and submitted), an approval, a decision and their audit rows.
 - [click] **Landed cost** → FX rate: Spot, Forward, Budget, Locked.
-  [say] "The build-up from CFR Manila to the mill. The 'FX vs budget' leg is what the peso costs against the budget
-  rate. Hatched legs are modeled: for corn from the US Gulf, the price leg (its FOB basis), freight, insurance and
-  the port, inland and finance charges. Duty, VAT and the FX leg are not."
+  [say] "The build-up from CFR Manila to the mill, for December delivery. The 'FX vs budget' leg is the landed cost at
+  the rate picked less the same legs at the 63.65 budget rate: −₱206 a tonne at spot. Hatched legs are modeled: for
+  corn from the US Gulf, the price leg (its FOB basis), freight, insurance and the port, inland and finance charges.
+  Duty, VAT and the FX leg are not."
+  Treasury's question, prepared: why does Forward land exactly on the budget line, ₱22,309, while Budget, whose FX
+  leg is ₱0, reads ₱22,470? [say] "The budget line is December's budget row, and each budget row was built at its own
+  month's forward: December's at 63.171. 63.65 is the average of the twelve forwards, the rate the leg compares
+  with. So the −0.2 % against budget on the Overview and in the report is spot, 63.040, against December's forward,
+  not against 63.65."
 - [click] **Evidence**.
-  [say] "Five strategies buy the same demand: ratable, budget lock, the time ladder, the model ladder and perfect
-  foresight. For corn, perfect foresight would have saved 1,576 PHP/t: what timing could be worth, and no rule here
-  captures it. With the recommended cover, corn's cost at risk falls from ₱4.2 B to ₱3.6 B over twelve months, and the
-  chance of exceeding budget from 44 % to 43 %."
+  [say] "Five strategies buy the same modeled demand from June 2015 to November 2026: ratable buying, budget lock, the
+  policy ladder on time triggers, the ladder with the signal tilt, and perfect foresight. The ladder with the signal
+  tilt is the rule behind the cards: it lost 82 PHP/t against ratable (95 % interval −225 to +17, permutation p 0.91)
+  and carried more cost at risk, ₱7,101 a tonne against ₱6,806. The plain ladder saved 19 PHP/t (−75 to +120), not
+  significant either, with a cost at risk of ₱6,696, a little under ratable's. The signal tilt has not earned its
+  place; the ladder's case is discipline and risk, not timing. Perfect foresight would have saved 1,576 PHP/t: what
+  timing could be worth, and no rule here captures it. With the recommended cover, corn's cost at risk falls from
+  ₱4.2 B to ₱3.6 B over twelve months, and the chance of exceeding budget from 44 % to 43 %."
 
-Figures, all stored and demo: the calendar — `proc_strategy_runs` #5 `summary.calendar` (value +1, carry −1,
-positioning 0, total 0.25 in every month); the settle and its percentile — the open `value_trigger_buy` alert of
-2026-11-12; the cards — `proc_recommendations` of run #5 (11 layers, 143,709 t; card #1 required tier
-`head_procurement`); the backtest — `proc_strategy_backtests`, corn `ladder_model` (mean −82.39, interval −224.82 to
-+16.61, permutation p 0.906 over 126 shifts) and `perfect_foresight` (+1,576.14); cost at risk — run #5
-`summary.cfar` (₱4,220,187,738 → ₱3,579,697,845; P(over budget) 0.4351 → 0.4304), modeled; the failed checks —
-`proc_window_checks` rows 1 and 2; the modeled legs — the `modeled` flags of the corn budget row of 2026-12
-(`proc_budgets.components`, US Gulf: every leg but `fx`, `duty` and `vat`).
+Figures, stored and demo unless marked: the calendar — `proc_strategy_runs` #5 `summary.calendar` (value +1, carry
+−1, positioning 0, total 0.25 in every month; the strip's run #5 is this strategy run, not the forecast run #5 of
+beat 3); the settle and its percentile — the open `value_trigger_buy` alert of 2026-11-12; the cards —
+`proc_recommendations` of run #5 (11 layers, 143,709 t in all, a total no page prints; card #1 required tier
+`head_procurement`, January and October `cfo`; the folded line "1 month inside policy · … tonnes awaiting approval
+counted as cover in Apr ’27"); the rule behind the cards — `recommend()` in `server/procurement/strategy/recommend.ts`,
+which the decision backtest replays as `ladder_model` (`server/procurement/strategy/backtest/engine.ts`);
+the backtest — `proc_strategy_backtests`, corn `ladder_model` (mean −82.39, interval −224.82 to +16.61, permutation
+p 0.906 over 126 shifts, CFaR95 7,101.3 PHP/t), `ladder_time` (mean +19.30, interval −75.35 to +119.79, CFaR95
+6,695.7), `ratable` (CFaR95 6,805.6) and `perfect_foresight` (+1,576.14); cost at risk — run #5 `summary.cfar`
+(₱4,220,187,738 → ₱3,579,697,845; P(over budget) 0.4351 → 0.4304), modeled; the landed cost — on screen, December
+from the US (landed ₱22,265 at spot 63.040, ₱22,309 at the 1M forward 63.171, ₱22,470 at the budget rate 63.6507,
+₱22,234 at the locked 62.95; FX vs budget −₱206, −₱161, ₱0 and −₱236, each the total at the rate picked less the
+total at 63.6507, `landedView` in `server/procurement/views.ts`); the budget line — `proc_budgets` corn 2026-12
+(`fx_assumption` 63.171, ₱22,308.75; every line's December row is at 63.171, and `budgetsFromStrip` in
+`server/procurement/landedCost.ts` prices each month at its own forward); the Send — played on the Stage 12 copy
+(approval notional ₱21,406,225 = 1,485 t × 226.47 USD/t FOB × 63.6507; the drafted contract `FOB`, ship window
+2026-11-01 → 2026-11-30, `supplier_id` empty); the failed checks — `proc_window_checks` rows 1 and 2; the modeled
+legs — the `modeled` flags of the corn budget row of 2026-12 (`proc_budgets.components`, US Gulf: every leg but
+`fx`, `duty` and `vat`).
 
 ### Beat 5 — Book: coverage, approvals, the audit chain
 
@@ -242,9 +305,9 @@ positioning 0, total 0.25 in every month); the settle and its percentile — the
 |---|---|---|---|
 | 1. Desk submits | Desk (buyer) | The desk submitted #1 when the book was seeded: audit rows #2–#4 of 10 November (create, the contract's submit, the approval's submit). As the maker it may only Withdraw. | Nothing |
 | 2. Head blocked | Head of Procurement | Reject and Escalate, and beside them "Exceeds the Head of Procurement physical limit of ₱320 M (≈ US$5.0 M) — requires CFO". | Nothing; Escalate (optional) adds one audit row |
-| 3. Treasury | Treasury | No action: "Treasury cannot approve a physical purchase". Treasury's ladder is the derivative one: row #2, the soybean-meal futures hedge DEMO-HG-0002 (₱283.1M), was approved and executed by Treasury. | Nothing |
-| 4. CFO approves | CFO | Approve → Reason → Confirm: "Approve recorded for #1 as CFO — …"; the state reads approved. | Two audit rows (the contract, the approval) |
-| 5. Executed | Desk (buyer) | Execute → Reason → Confirm; the state reads executed and the contract opens. | Two audit rows |
+| 3. Treasury | Treasury | No action: "Treasury cannot approve a physical purchase". Treasury's ladder is the derivative one: row #2 is closed, so Open hides it. [click] All: row #2, the soybean-meal futures hedge DEMO-HG-0002 (₱283.1M), reads executed, with Treasury's note "Delta cover for Apr–May SBM". [click] Open again. | Nothing |
+| 4. CFO approves | CFO | Approve → Reason → Confirm: "Approve recorded for #1 as CFO — the row stays in view with its new state until the filter changes; …"; the state reads approved. | Two audit rows (the contract, the approval) |
+| 5. Executed | Desk (buyer) | Execute → Reason → Confirm: "Execute recorded for #1 as Desk (buyer) — …". The row stays in view under Open, reading executed with "no longer open" beneath it and "No further action: executed" in its actions cell, until the filter changes or you leave the tab; the eyebrow reads 2 open · 6 in total, and the contract opens. | Two audit rows |
 | 6. Chain verified | any | **Audit & policy** → Audit trail: "Chain verified · head …" | Nothing: the server recomputes the chain on every read |
 
 - [say] At step 2: "The limit is on the server. The head cannot approve this from the API either."
@@ -269,7 +332,10 @@ Figures, all stored and demo: `proc_approvals` (6 rows; #1 `submitted`, `require
 ₱903,803,886 and US$14,199,441; #2 `executed`, decided by `treasury`, ₱283,086,340); `proc_audit_log` (34 rows on
 13 November; the walk adds 4, or 5 with the escalation, and more for a card sent in beat 4 or the forward);
 DEMO-HG-0004 (`proc_hedges`: `draft`, `notional_usd` 10,000,000, `doc_threshold_met` 1). The sentences are
-`sentenceFor` in `server/procurement/governance.ts`; the transitions are `TRANSITIONS` in `shared/procurement.ts`.
+`sentenceFor` in `server/procurement/governance.ts`; the transitions are `TRANSITIONS` in `shared/procurement.ts`;
+the status lines, the filter and the row kept in view are `ApprovalsTab` in
+`src/features/procurement/pages/book-tabs.tsx`. The walk and the forward were played on the Stage 12 copy: audit rows
+34 → 36 → 38 for #1, the chain verified after each step.
 
 ### Beat 6 — The committee report
 
@@ -279,8 +345,8 @@ DEMO-HG-0004 (`proc_hedges`: `draft`, `notional_usd` 10,000,000, `doc_threshold_
 - [say] On the masthead: "Commodity Procurement · November 2026 · WASDE-677 cycle. Prepared by Desk (buyer), a demo
   persona, not authenticated. BSP 63.040, budget rate 63.65, modeled. The Demo book chip is on the page." The
   preparer is the persona in the top bar when the page opens; after beat 5 that is the desk.
-- [say] On the **Six numbers**. The table holds the values before the walk: after it the price-protected share is
-  higher, so read it off the screen; the others stay.
+- [say] On the **Six numbers**. The table holds the values before the walk: after it the price-protected share reads
+  28.0 %; the others stay.
 
 | Label on screen | Value | Class | What to say |
 |---|---|---|---|
@@ -297,27 +363,42 @@ DEMO-HG-0004 (`proc_hedges`: `draft`, `notional_usd` 10,000,000, `doc_threshold_
   CFO and each reads Not validated. They are read-only here: a card is acted on from the Strategy page or Book ›
   Approvals." The malt card (#52) is unpriced and left out, and the page says so.
 - [say] On **Coverage against policy**: seven ladders of twelve months; ethanol has no requirement in the window.
-- [say] On **Exposure and cost at risk**: "2,334.5 kt open, ₱58.9B at the BSP rate, $933.5M of USD not covered by FX
-  hedges, cost at risk ₱12.1B, earnings at risk of the derivative book ₱130.1M. The chance of exceeding budget is not
-  computed: sugar, molasses and malt have no budget, and the mark refuses a partial one." Those are the values before
-  the walk: after it the open volume is lower; read the exposure off the screen.
+- [say] On **Exposure and cost at risk**: "2,334.5 kt open. ₱58.9B is the USD still to pay over the window, before FX
+  hedges, at the BSP rate: the dollar-priced tonnes not fixed in pesos plus the tonnes still to buy, at each month's
+  reference price. $933.5M of those dollars are not covered by FX hedges. Cost at risk ₱12.1B, earnings at risk of
+  the derivative book ₱130.1M. The chance of exceeding budget is not computed: sugar, molasses and malt have no
+  budget, and the mark refuses a partial one." Those are the values before the walk. After it the open volume reads
+  2,274.5 kt (DEMO-CT-0011's 60 kt now count as cover) and nothing else moves: a purchase priced in dollars is still
+  dollars to pay, so the ₱58.9B stays; the USD not covered moves only with an FX hedge ($923.5M once the optional
+  forward of beat 5, US$10 M, is executed); and the cost at risk and earnings at risk wait for the next mark.
 - [say] On the **Forecast scorecard**: "Corn 1.22, 1.13 and 1.08 at three, six and twelve months; milling wheat
   1.04, 1.04 and 1.00, and feed wheat reads the same run; soybean meal 1.21, 1.14 and 1.16. Sugar needs 96 months of
   contract history and has 95; malt has no listed future."
-- [click] **Download PDF** → the browser's print dialog → Save as PDF. Sources and methodology start on a new page.
+- [click] **Download PDF** → the browser's print dialog → Save as PDF. Each decision card starts its own sheet and
+  prints every evidence row (the screen's "+N more" stays on screen), and Sources and methodology start on a new
+  page: 13 A4 pages without an AI reading. The report asks for A4 itself, so the page count holds whatever paper the
+  dialog starts on (a dialog left on Letter scales the same A4 sheets).
   A fresh stored AI reading of the report prints with its advisory line; without one the paper has no AI section. A
   reading made before the walk is stale after it, so this print has none unless the report is read again.
 
 Figures: the six numbers, the decisions (#39, #27 and #3; notional ₱1,404,979,379, ₱1,152,299,741 and ₱812,705,977,
 the cards' own sizing), the ladders, the exposure and the scorecard — view-computed (the report view on the backup
 copy of 2026-11-12 19:30 UTC); CFaR and earnings at risk — stored (`proc_marks_group` 2026-11-11); the scorecard
-values — stored (`proc_forecast_scores`, `ensemble`, `rrmse_futures`, expanding window).
+values — stored (`proc_forecast_scores`, `ensemble`, `rrmse_futures`, expanding window). The exposure row's
+definition — `openUsdExposure` in `shared/procurement/coverage.ts` ((contracted tonnes − tonnes fixed in pesos + the
+unsecured P50 tonnes) × the month's reference USD/t), summed and multiplied by the BSP rate in
+`server/procurement/report.ts`; the values after the walk (2,274.5 kt, price-protected 28.0 %) and after the forward
+($923.5M) — on screen on the Stage 12 copy; the print — `page.pdf` A4 with the page's own 14 mm margins on that copy
+(the three decisions open pages 3, 4 and 5, the third running onto page 6, with 7, 7 and 8 evidence rows; Sources
+and methodology from page 10).
 
 ### Beat 7 — The AI analyst
 
 - [click] **Price outlook**, Corn in focus, persona Desk (buyer) → the **What the data says** panel at the foot of
   the page; Ctrl+J opens the assistant. The walk does not touch this page, so a reading made before the meeting is
-  still fresh here.
+  still fresh here. The top bar makes room for the assistant: at 1440 px its quotes strip folds away while the panel
+  is open, and at 1280 px the asset picker and icons also drop to a second line of the bar; both come back when it
+  closes.
 - **With credits.** If no reading is shown, [click] "Read this page ≈ $… with …". [say] "A plain-English reading of
   the figures on this page. Every figure it cites is checked against the page and the server's own data, and a
   figure that is not there is flagged. It is cached until the data change: a reload shows it without a new call." A
@@ -354,8 +435,10 @@ Figures, stored: `ai_analyses` (2 rows, both `failed`, OpenRouter HTTP 402), `pr
   The seed builds the FY2027 budgets from the strip itself, for the lines it can price. The December figures (the
   Overview's budget column, the report's landed cost against budget) also need FY2026: build fiscal year 2026 in
   Settings → Procurement policy → Budgets from the strip (admin PIN). Either way only the four futures lines get
-  budgets (corn, milling wheat, feed wheat, soybean meal): malt (no supplier contract to price it), sugar (no SRA
-  millsite point) and molasses (no domestic price series) are skipped with the reason, and ethanol is bought in.
+  budgets (corn, milling wheat, feed wheat, soybean meal): malt ("no open or approved Barley malt contract from AU":
+  malt is budgeted from Australia, while the demo book's two malt contracts come from the EU), sugar (no SRA millsite
+  point) and molasses (no domestic price series) are skipped with the reason, and ethanol is bought in. The Overview's
+  notes and the report's Notes on the figures print the same malt sentence for the landed cost.
   The Settings form writes rows tagged live, which a later clear keeps; the FY2026 rows on the demo database now
   came from a one-off script at the Stage 9 gate, tagged DEMO. Then the mark (Data Center → Jobs →
   `procurement.mark`), and the decision backtest with the strategy:
@@ -388,9 +471,11 @@ From the release calendar (`proc_release_calendar`) and the stores, as of 13 Nov
   in July 2027 are the demo book's fictional plan. Also the FOB basis per origin, freight (a Japan proxy × a distance
   factor + a parcel premium), the port and inland charges, the 63.65 budget rate, the budgets built from the strip,
   the cost at risk and earnings at risk, the option marks, the PPV split, the policy bands (a proposal) and the
-  approval limits (illustrative). Each carries the Modeled chip and opens its derivation. Sourced: the CBOT and ICE
-  settles, the BSP rate, the forward mids (indicative), WASDE, PSD, COT, ENSO, PSA, the GAIN reports and the IMF
-  series through FRED.
+  approval limits (illustrative). Each carries the Modeled chip. A derivation drawer opens from the requirement
+  figures and from the budget rate on the Overview's USD/PHP tile; the cost at risk's 10,000 paths and seed are named
+  in the report's Sources and methodology (and, for corn's before-and-after, on Strategy › Evidence). Sourced: the
+  CBOT and ICE settles, the BSP rate, the forward mids (indicative), WASDE, PSD, COT, ENSO, PSA, the GAIN reports and
+  the IMF series through FRED.
 - **What does "futures wins" mean?** No model's error is significantly smaller than the futures curve's at that
   horizon. The gate needs an RMSE ratio against futures below 1, a Diebold–Mariano/HLN p below 0.10 and at least
   24 scored origins. On the demo database every horizon of corn, milling wheat and soybean meal fails it: corn's
@@ -402,7 +487,7 @@ From the release calendar (`proc_release_calendar`) and the stores, as of 13 Nov
   [−400, +11], p 0.93; feed wheat −19 [−435, +348], p 0.83; soybean meal +48 [−153, +229], p 0.83. Malt, sugar and
   molasses read Untested: none has a decision backtest (malt has no listed future; sugar and molasses are
   SRA-regulated, ICE No. 11 being only a world reference for sugar and molasses having no free price series). The
-  sizes still follow the policy ladder; the confidence is medium or low.
+  cards still come from that rule, the policy ladder with the signal tilt; the confidence is medium or low.
 - **What is the demo book?** A fictional book written by `npm run proc:seed-demo`, every row tagged DEMO: 21
   contracts, 5 hedges, 6 stock counts, 7 suppliers, 6 approvals and 5 recorded decisions. It is never a statement
   about your positions. The market prices it is marked at are stored history, with a dated 6 November snapshot where
@@ -422,8 +507,8 @@ From the release calendar (`proc_release_calendar`) and the stores, as of 13 Nov
   thirteen months, without one: only corn's 2027 budgets existed then; corn's November–December 2026 budgets and
   the other three futures lines' were set after it), and no contract was delivered in FY2026. A blank is a stated reason, never a zero.
 - **Is the forecast record backfilled?** No. The scorecard is a rolling-origin backtest with leakage rules. The live
-  record starts with the vintages stored on 11 November for the 31 October origin; the table refuses any update or
-  delete, and nothing is backdated.
+  record starts with the vintages stored on 11 November for the October origin (the screen's "origin Oct ’26",
+  stored as 2026-10-31, data through 30 October); the table refuses any update or delete, and nothing is backdated.
 - **Can the AI or a model change a recommendation?** A model only through the promotion gate, and none passes. The
   AI never: the window check and the readings are advisory and stored beside the cards.
 - **Who can approve what?** Physical purchases: Head of Procurement to ₱320 M, CFO to ₱1.6 B, then the Risk

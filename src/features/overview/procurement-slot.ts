@@ -168,7 +168,8 @@ export function slotSummary(view: ProcOverview): PageContextValue {
             : 'No volumes loaded: the database holds no procurement requirement rows.',
         `DEMO PERSONA: ${PERSONA_LABEL[view.persona] ?? view.persona}, not authenticated.`,
         `Procurement slot on the fund overview as of ${view.asOf} (${slotNote(view)}); ${view.demo.seeded ? `demo book ${view.demo.db} (DEMO rows, fictional)` : `database ${view.demo.db} not seeded`}.`,
-        ...(groups.length ? groups.map(groupText) : ['No procurement requirements loaded: run DB_PATH=data/demo.db npm run proc:seed-demo or enter plan volumes in Settings → Procurement policy.']),
+        // the seed in the server's words (N12): the AI reads no operator command; the slot's EmptyState prints it for the operator
+        ...(groups.length ? groups.map(groupText) : ['No procurement requirements loaded: seed the demo book (an operator step, demo database only) or enter plan volumes in Settings → Procurement policy.']),
         `Landed vs budget YTD (group PPV, adverse-positive): ${ppv.word ? `${ppv.text} ${ppv.word}` : `withheld — ${ppv.hint}`}.`,
         alerts.open > 0 ? `Open alerts: ${fmtNum(alerts.open, 0)} (${alertBreakdown(alerts)}).` : 'Open alerts: none raised by the last mark.',
       ].join('\n'),

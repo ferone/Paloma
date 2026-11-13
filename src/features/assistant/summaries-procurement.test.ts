@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { ANALYST_LIMITS, summaryDigest } from '@shared/analyst'
 import { DRIVER_POINTS_MAX, driverIdsFor, driverNotes, driverOf } from '@shared/procurement/drivers'
 import { procSeries } from '@shared/procurement/series'
-import type { CoverageCell, Derivation, ProcCommodityId } from '@shared/procurement'
+import { TIER_LABEL, type CoverageCell, type Derivation, type ProcCommodityId } from '@shared/procurement'
 import type { BookView, CommitteeReportView, FanView, LadderView, LeaderboardRow, OutlookView, ProcOverview, RecommendationView, RequirementsView, SkillCell, SkillGrid, StrategyView } from '@shared/procurement-views'
 import type { AssetId } from '@shared/universe'
+import { monthLabel } from '../../charts/procurement-util'
 import { fmtKt, fmtNum, fmtPct, fmtPerTonne } from '../../design/format'
 // The report view's source as text (vite's ?raw), never imported as code: the client copy of its note
 // heads is checked against the server's without pulling server modules into the client's graph.
@@ -16,6 +17,7 @@ import { SUMMARY_MAX_CHARS } from './summaries'
 import {
   COMMITTEE_LABEL,
   COMMITTEE_SUMMARY_MAX_BYTES,
+  DERIVATION_RESERVE_BYTES,
   LAYOUT_RESERVE_BYTES,
   NO_GROUP_MARK,
   PAGE_SUMMARY_MAX_BYTES,
@@ -23,6 +25,8 @@ import {
   bookSummary,
   committeeSixNumbers,
   committeeSummary,
+  derivationLabel,
+  derivationSummary,
   exposureFigures,
   isDemoReport,
   outlookSummary,
@@ -60,12 +64,35 @@ const EMPTY_NOTE = 'No requirements yet: run DB_PATH=data/demo.db npm run proc:s
 /** A live-sized caveat note: 30 sentences, ≈ 3 KB, joined the way the BFF joins them. */
 const LONG_NOTE = Array.from({ length: 30 }, (_, i) => `Caveat ${i + 1}: a live caveat sentence of the kind the BFF writes about a missing budget row or an unpriced leg`).join(' · ')
 
-/** The resolved context AiAnalyst digests: a layout entry whose wrapper is exactly the reserve, then the page entry. */
-function resolvedWith(scope: SummaryScope, page: { label: string; summary: string }): string {
+/**
+ * The resolved context AiAnalyst digests: a layout entry whose wrapper is exactly the reserve, then the page entry, then
+ * — while a derivation drawer is open — the drawer's entry, registered after the page (the registry orders pages by seq).
+ */
+function resolvedWith(scope: SummaryScope, page: { label: string; summary: string }, drawer?: { label: string; summary: string }): string {
   const wrapper = utf8('[Commodity Procurement]\n') + utf8('\n\n') + utf8(`[${page.label}]\n`)
   const layout: RegistryEntry = { id: 'layout', layer: 'layout', seq: 1, label: 'Commodity Procurement', summary: 'x'.repeat(LAYOUT_RESERVE_BYTES[scope] - wrapper) }
   const entry: RegistryEntry = { id: 'page', layer: 'page', seq: 2, label: page.label, summary: page.summary }
-  return resolveContext([layout, entry], { label: '', summary: '' }).summary
+  const open: RegistryEntry[] = drawer ? [{ id: 'drawer', layer: 'page', seq: 3, label: drawer.label, summary: drawer.summary }] : []
+  return resolveContext([layout, entry, ...open], { label: '', summary: '' }).summary
+}
+
+/** A derivation at the drawer's worst case: thirteen inputs each from its own source, a long formula, an override, the scale prior, the horizon band and the Ask SMC question. */
+const bigDerivation: Derivation = {
+  id: 'fx_budget_rate',
+  label: 'Budget USD/PHP (12-month forward-strip average) — a long label as the server could write it for a derived figure',
+  value: 63.6507,
+  unit: '₱/$',
+  low: 63.171,
+  high: 64.111,
+  formula: `Mean of the 1M…12M USD/PHP forward mids of the 2026-11-06 strip (${Array.from({ length: 40 }, (_, i) => (63.171 + i / 100).toFixed(3)).join(', ')}) = 63.6507; a tenor the strip lacks is interpolated`,
+  inputs: Array.from({ length: 13 }, (_, i) => ({ anchorId: `fx_fwd_m${i}`, label: `${i}M forward mid of the indicative strip`, value: 63.17 + i / 10, unit: '₱/$', tier: 'C' as const, source: { name: `FXEmpire indicative mids, tenor ${i} (indicative, not a dealer quote)`, url: null, date: '2026-11-06' } })),
+  sources: [{ name: 'BSP weighted average (USDPHP_BSP)', url: null, date: '2026-11-11' }],
+  confidence: 'B',
+  askSmc: true,
+  askSmcQuestion: 'Which forward points does group treasury book the budget at, and on which day of the month?',
+  override: { value: 63.5, at: '2026-11-10T08:00:00Z', note: 'Treasury books the budget at the October strip average', persona: 'cfo' },
+  scalePrior: { low: 60, high: 66, unit: '₱/$', note: 'the range of the year’s spot' },
+  horizonBand: { h1Pct: 0.05, h12Pct: 0.2, h24Pct: 0.3 },
 }
 
 describe('procurement page summaries (pure)', () => {
@@ -82,14 +109,53 @@ describe('procurement page summaries (pure)', () => {
     expect(s.summary).toContain('- Wheat: requirement 12m P50 1,020.0 kt (P10–P90 904.8 kt – 1,135.0 kt) MODELED; policy in band; PPV YTD −₱94M')
     expect(s.summary).toContain('Lines: Milling wheat P50 620.0 kt MODELED, in band, cover 93% / 93%, landed ₱23,900 /t vs budget ₱23,300 /t (+2.6%, AU, 3 MODELED legs); Feed wheat P50 400.0 kt MODELED, in band, cover 81% / 81%')
     expect(s.summary).toContain('Ethanol (bought-in, Ginebra): Bought-in alcohol: no free price series and no listed reference — ask GSMI for volumes.')
-    expect(s.summary).toContain('- Barley: requirement 12m P50 100.0 kt (P10–P90 88.7 kt – 111.4 kt) MODELED; policy capped at P10; cover 97% / 97%, 1 breach, landed ₱41,500 /t vs budget ₱40,800 /t (+1.7%, EU, 3 MODELED legs); PPV YTD −₱28M; CFaR95 ₱207.2K; next: Crop-year contract fixed 97 %; cap at P10 (95 %) binds near months.')
+    // the next action as a brief (A3): the run's sentence up to its first ';', closed once
+    expect(s.summary).toContain('- Barley: requirement 12m P50 100.0 kt (P10–P90 88.7 kt – 111.4 kt) MODELED; policy capped at P10; cover 97% / 97%, 1 breach, landed ₱41,500 /t vs budget ₱40,800 /t (+1.7%, EU, 3 MODELED legs); PPV YTD −₱28M; CFaR95 ₱207.2K; next: Crop-year contract fixed 97 %.')
+    expect(s.summary).not.toContain('..')
     expect(s.summary).toContain('Totals: requirement 3,160.0 kt; 12-month spend ₱73B; PPV YTD −₱412M (adverse-positive); CFaR95 ₱3.3B; earnings at risk ₱101.7M (derivative book).')
     expect(s.summary).toContain('FX: BSP 63.143 (2026-11-06); budget rate 63.65 MODELED; 12M forward 64.111; BSP weighted average (USDPHP_BSP); budget = 12M forward strip (Modeled).')
-    expect(s.summary).toContain('Regime: ENSO El Niño · very strong (ONI 2.46, RONI 1.97, as of 2026-10-31, NOAA CPC ONI / RONI, ASO 2026); flags: EO 129 — Corn MAV 500 kt at the 5 % in-quota rate, 2026 only; EO 62 cliff — Reduced rice and corn tariff schedule ends 2029-01-01; +2 more flags.')
-    expect(s.summary).toContain('Alerts: 8 open (5 breach, 2 watch, 1 info): Corn Jan-2027: price-protected 51.5 % vs minimum 90 %; Corn Apr-2027: price-protected 14 % vs minimum 50 %')
-    expect(s.summary).toMatch(/; \+4 more alerts\.$/)
+    // the strip's four flags, whole
+    expect(s.summary).toContain('Regime: ENSO El Niño · very strong (ONI 2.46, RONI 1.97, as of 2026-10-31, NOAA CPC ONI / RONI, ASO 2026); flags: EO 129 — Corn MAV 500 kt at the 5 % in-quota rate, 2026 only; EO 62 cliff — Reduced rice and corn tariff schedule ends 2029-01-01; ASF vaccine — Commercial rollout started 2026-09-02: hog restocking ahead; Peso record — USD/PHP 64.17 on 2026-10-27.')
+    // A3: the open alerts above the regime, as the panel lists them — by severity, every one of this set whole
+    const alerts = rows.findIndex((r) => r.startsWith('Alerts: '))
+    expect(rows[alerts]).toBe('Alerts: 8 open (5 breach, 2 watch, 1 info), as the panel lists them (most severe first; 5 of each before its "Show all"):')
+    expect(rows[alerts + 1]).toBe(
+      '- Breach (5): Corn Jan-2027: price-protected 51.5 % vs minimum 90 %; Corn Apr-2027: price-protected 14 % vs minimum 50 % — DEMO-APR-0001 (60 kt) awaits the CFO; Corn Jul-2027: price-protected 10 % vs minimum 25 % (P10 cap 25 % below the 30 % band minimum) (client plan: mill turnaround); Malt Dec-2026: price-protected 99.3 % above the P10 cap 95 %; Open book: probability of exceeding budget 56.8 % vs the 20 % limit (budgetAtRiskMax); corn drives it.',
+    )
+    expect(rows[alerts + 2]).toMatch(/^- Watch \(2\): Malt Nov-2026: the band asks 100 %, the P10 cap \(95 %\) wins — corridor 95–95 %; COT delayed to Mon 16-Nov/)
+    expect(rows[alerts + 3]).toBe('- Info (1): EO 129: corn MAV 500 kt at 5 % in-quota applies to 2026 only — the 2027 allocation is pending.')
+    expect(rows[alerts + 4].startsWith('Regime: ')).toBe(true)
+    expect(rows.at(-1)!.startsWith('Regime: ')).toBe(true)
     noClock(s.summary)
     noHoles(s.summary)
+  })
+
+  it('overview: a long live alert set is listed as the panel shows it — the first five of each severity whole, the rest named by kind and line with their months — and a line off its corridor on both sides says both spans (A3, A13)', () => {
+    const at = (i: number, over: Partial<ProcOverview['alerts'][number]>): ProcOverview['alerts'][number] => ({ ...overview.alerts[0], id: 100 + i, ...over })
+    const months = ['2027-02', '2027-03', '2027-04', '2027-05', '2027-06', '2027-07', '2027-08', '2027-09', '2027-10', '2027-11']
+    const below = months.map((m, i) => at(i, { kind: 'coverage_below_min', severity: 'breach', commodity: 'malt', month: m, text: `Barley malt ${m}: price-protected 0.0 % of P50 is below the 60.0 % minimum of the band — 5,629 t to fix` }))
+    const sbm = ['2027-01', '2027-02', '2027-03'].map((m, i) => at(20 + i, { kind: 'coverage_below_min', severity: 'breach', commodity: 'soymeal', month: m, text: `Soybean meal ${m}: price-protected 0.0 % of P50 is below the minimum — 47,692 t to fix` }))
+    const above = ['2026-11', '2026-12', '2027-01'].map((m, i) => at(30 + i, { kind: 'coverage_above_max', severity: 'watch', commodity: 'malt', month: m, text: `Barley malt ${m}: price-protected 99.3 % is above the 95.0 % maximum` }))
+    const mark = 'Alerts are the live open set the latest procurement.mark raised, not filtered to the as-of'
+    const barley = overview.rows.find((r) => r.asset === 'barley')!
+    const v: ProcOverview = { ...overview, alerts: [...below, ...sbm, ...above], rows: overview.rows.map((r) => (r === barley ? { ...r, policyStatus: 'above_max', lines: r.lines.map((l) => ({ ...l, policyStatus: 'above_max' as const })) } : r)), provenance: { ...overview.provenance, note: mark } }
+    const s = procurementOverviewSummary(v).summary
+    const rows = s.split('\n')
+    expect(rows).toContain('Alerts: 16 open (13 breach, 3 watch), as the panel lists them (most severe first; 5 of each before its "Show all"):')
+    const breach = rows.find((r) => r.startsWith('- Breach (13): '))!
+    // five whole, then the rest by kind and line with their month spans
+    expect(breach.split('; ').filter((x) => x.includes('5,629 t to fix'))).toHaveLength(5)
+    expect(breach).toMatch(/; \+8 more — below the minimum: Malt 5 \(Jul ’27 – Nov ’27\), SBM 3 \(Jan ’27 – Mar ’27\)\.$/)
+    expect(rows.find((r) => r.startsWith('- Watch (3): '))).toContain('Barley malt 2026-11: price-protected 99.3 % is above the 95.0 % maximum')
+    // A13: the malt row says both sides, in the alerts' months
+    expect(s).toContain('- Barley: requirement 12m P50 100.0 kt (P10–P90 88.7 kt – 111.4 kt) MODELED; policy above maximum — above the maximum Nov ’26 – Jan ’27, below the minimum Feb ’27 – Nov ’27 (open alerts); cover 97% / 97%')
+    // a line off its corridor on one side only keeps its one word
+    expect(s).toContain('- Soybean meal: requirement 12m P50 590.0 kt (P10–P90 523.4 kt – 656.6 kt) MODELED; policy in band; ')
+    // A16: the job that raised the alerts in words, never its id
+    expect(lineStarting(s, 'Notes: ')).toBe('Notes: Alerts are the live open set the latest daily mark job raised, not filtered to the as-of')
+    expect(s).not.toContain('procurement.mark')
+    expect(s).not.toContain('[truncated]')
+    expect(utf8(s)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.group)
   })
 
   it('overview: an unseeded database names the seed command and carries no Totals line', () => {
@@ -103,7 +169,9 @@ describe('procurement page summaries (pure)', () => {
     })
     expect(s.summary.split('\n')[0]).toBe('Volumes: client or actual figures only (no modeled requirement on this page).')
     expect(s.summary).toContain('database data/gold.db not seeded')
-    expect(s.summary).toContain('No requirement rows: No requirements yet: run DB_PATH=data/demo.db npm run proc:seed-demo')
+    // N12: the seed remedy in the server's words — an empty database prints no operator command
+    expect(s.summary).toContain('No requirement rows: No requirements yet: seed the demo book (an operator step, demo database only) or enter plan volumes')
+    expect(s.summary).not.toMatch(/npm run|DB_PATH=/)
     expect(s.summary).not.toContain('- Corn')
     expect(s.summary).not.toContain('Totals:')
     expect(s.summary).not.toMatch(/requirement 0\.0 kt|P50 0\.0 kt/)
@@ -129,10 +197,10 @@ describe('procurement page summaries (pure)', () => {
     const span = new Set(requirements.months.slice(0, 12))
     const p50 = (bu: string) => requirements.cells.filter((c) => c.bu === bu && span.has(c.month)).reduce((a, c) => a + c.p50, 0)
     const clientCells = requirements.cells.filter((c) => c.state === 'client')
-    expect(s.label).toBe('Requirements — Corn')
+    expect(s.label).toBe('Requirements — Corn · Plan')
     expect(s.summary.split('\n')[0].startsWith('MODELED requirements (client plan where flipped)')).toBe(true)
     expect(s.summary).toContain('DEMO PERSONA: Desk (buyer), not authenticated.')
-    expect(s.summary).toContain('lines Corn; 12 months 2026-12 → 2027-11 of 12 served.')
+    expect(s.summary).toContain('lines Corn; 12 months 2026-12 → 2027-11 of 12 served; tab Plan.')
     expect(s.summary).toContain(`B-MEG ${fmtKt(p50('bmeg'))} (75%)`)
     expect(s.summary).toContain(`Magnolia ${fmtKt(p50('magnolia'))} (25%)`)
     expect(clientCells.length).toBeGreaterThan(0)
@@ -144,8 +212,10 @@ describe('procurement page summaries (pure)', () => {
     expect(s.summary).toContain('Feed seasonality (monthly index) 12-point index tier C')
     expect(s.summary).toContain('Drivers: PH swine inventory, total 10,120,000 heads (2026-07-01), quarterly')
     expect(s.summary).toContain('PH yellow corn farmgate 17.20 PHP/kg (2026-09-01), monthly')
-    // two of the corn line's six series are served: the Drivers line ends with the view's own sentence for the other four
-    expect(lineStarting(s.summary, 'Drivers: ')).toMatch(/monthly; not shown: Not loaded yet: PH swine inventory, commercial; PH broiler inventory; PH layer inventory; ENSO ONI — run npm run proc:data \(Data Center → Jobs → procurement\.data\.refresh\)\.$/)
+    // two of the corn line's six series are served: the Drivers line ends with the view's own sentence for the other four,
+    // its remedy said as where the fix lives (A16), never the command and the job id
+    expect(lineStarting(s.summary, 'Drivers: ')).toMatch(/monthly; not shown: Not loaded yet: PH swine inventory, commercial; PH broiler inventory; PH layer inventory; ENSO ONI — refresh the procurement data \(Data Center › Jobs\)\.$/)
+    expect(s.summary).not.toMatch(/npm run|procurement\.data\.refresh/)
     expect(s.summary).toContain('Demand scorecard: track record building — 0 quarters scored, no WAPE, bias or MASE yet.')
     expect(s.summary).toContain('Overrides: 1 — Imported share of corn 0.300 share → 0.350 share by CFO on 2026-11-04 (Imports will carry 35 % with the El Niño harvest), FVA not scored.')
     expect(s.summary).toContain('Override: not allowed — Only the CFO or the Head of Procurement may override a modeled figure.')
@@ -153,8 +223,40 @@ describe('procurement page summaries (pure)', () => {
     noHoles(s.summary)
   })
 
+  it('requirements, Plan tab (A5): one line per business-unit row of the matrix with its twelve monthly P50s and the P10–P90 band at the first and last month, the All-units row; the Drivers tab keeps its content without the matrix', () => {
+    const months = requirements.months.slice(0, 12)
+    const kt1 = (v: number) => fmtNum(v / 1000, 1)
+    const plan = requirementsSummary(requirements, 'plan').summary
+    const head = lineStarting(plan, 'Plan matrix on screen ')!
+    expect(head).toBe('Plan matrix on screen (P50 per business unit and month in kt; P10–P90 at the first and last month; 12 months 2026-12 → 2027-11):')
+    for (const bu of ['bmeg', 'magnolia'] as const) {
+      const label = bu === 'bmeg' ? 'B-MEG · Corn' : 'Magnolia · Corn'
+      const row = lineStarting(plan, `- ${label} `)!
+      const cells = months.map((m) => requirements.cells.find((c) => c.bu === bu && c.month === m && c.line === 'corn')!)
+      // every month in the matrix's own order and figure, a client plan cell marked where it sits
+      expect(row).toContain(`: ${cells.map((c, i) => `${['Dec ’26', 'Jan ’27', 'Feb ’27', 'Mar ’27', 'Apr ’27', 'May ’27', 'Jun ’27', 'Jul ’27', 'Aug ’27', 'Sep ’27', 'Oct ’27', 'Nov ’27'][i]} ${kt1(c.p50)}${c.state === 'client' ? ' CLIENT FIGURE' : ''}`).join(', ')}; `)
+      expect(row).toContain(`P10–P90 Dec ’26 ${fmtKt(cells[0].p10)} – ${fmtKt(cells[0].p90)}, Nov ’27 ${fmtKt(cells[11].p10)} – ${fmtKt(cells[11].p90)}.`)
+      expect(row).toContain(`MODELED, 12 months ${fmtKt(cells.reduce((s, c) => s + c.p50, 0))}: `)
+    }
+    expect(lineStarting(plan, '- All units, 12 months 1,080.0 kt: Dec ’26 ')).toBeDefined()
+    expect(plan).toContain('Jul ’27 67.5 CLIENT FIGURE')
+    // the Plan tab's panels come first, the Drivers tab's after them
+    expect(plan.indexOf('Plan matrix on screen')).toBeLessThan(plan.indexOf('Override: '))
+    expect(plan.indexOf('Override: ')).toBeLessThan(plan.indexOf('Drivers: '))
+    const drivers = requirementsSummary(requirements, 'drivers')
+    expect(drivers.label).toBe('Requirements — Corn · Drivers')
+    expect(drivers.summary).toContain('; tab Drivers.')
+    expect(drivers.summary).not.toContain('Plan matrix')
+    for (const prefix of ['Seasonality priors: ', 'Coefficients: ', 'Drivers: ', 'Demand scorecard: ', 'Overrides: ', 'Override: ']) expect(lineStarting(drivers.summary, prefix)).toBeDefined()
+    // the default tab is the Plan tab (the index route)
+    expect(requirementsSummary(requirements).summary).toBe(plan)
+    expect(summaryDigest(plan)).not.toBe(summaryDigest(drivers.summary))
+    noHoles(plan)
+  })
+
   describe('requirements: the driver sentences of a BFF-shaped view', () => {
-    const FIX = 'run npm run proc:data (Data Center → Jobs → procurement.data.refresh)'
+    /** The view's remedy ('run npm run proc:data (Data Center → Jobs → procurement.data.refresh)') as the summary says it (A16). */
+    const FIX = 'refresh the procurement data (Data Center › Jobs)'
     const SCORE = 'Track record building (demand): no demand forecast is stored yet to score against actual offtake'
     const ANNUALISED = 'Yellow corn: Annualised from 9 of 12 months (798,300 t × 12/9; seasonality not corrected): extend the requirement horizon to 2027-07 for an exact share'
     const MILLING = 'Milling wheat: no driver series — flour demand has no free monthly series'
@@ -242,7 +344,9 @@ describe('procurement page summaries (pure)', () => {
       expect(s).toContain('Override: not allowed')
       // no cells: the whole note is printed in the empty line — without the driver sentences, which stay in the Drivers line
       const bare = requirementsSummary(bff({ ...requirements, cells: [], drivers: [], driverNotes: driverNotes(['corn'], []) }, [EMPTY_NOTE, SCORE])).summary
-      expect(bare).toContain(`No requirement cells: ${EMPTY_NOTE} · ${SCORE}.`)
+      // N12: the seed command said in the server's words
+      expect(bare).toContain(`No requirement cells: No requirements yet: seed the demo book (an operator step, demo database only) or enter plan volumes · ${SCORE}.`)
+      expect(bare).not.toMatch(/npm run|DB_PATH=/)
       expect(count(bare, 'Not loaded yet')).toBe(1)
       expect(lineStarting(bare, 'Drivers: ')).toMatch(/^Drivers: none served — Not loaded yet: /)
     })
@@ -286,29 +390,32 @@ describe('procurement page summaries (pure)', () => {
   it('book: each tab adds its own detail; an unknown tab keeps its name and falls back to the positions detail', () => {
     const positions = bookSummary(book, 'positions').summary
     expect(positions).toContain('Contracts by line: Corn 12 × 444.0 kt (₱6.8B); Milling wheat 2 × 73.0 kt (₱1.4B)')
-    expect(positions).toContain('Largest open contracts: DEMO-CT-0004 Corn 62.0 kt US CFR, ZCK27 + $48/t CFR, fixed 100 % at 452.5 ¢/bu, 2027-03, approved; DEMO-CT-0011 Corn 60.0 kt US FOB, ZCK27 + $59.5/t FOB, fixed 100 % at 450 ¢/bu, 2027-04, submitted')
-    expect(positions).not.toContain('DEMO-CT-0002')
-    expect(positions).toContain('Hedges (MTM in P&L sign, gain positive; the physical variance each offsets is in the MTM line): DEMO-HG-0001 Corn futures ZCH27 buy 150 lots at 455.25 ¢/bu, 19.1 kt delta-adjusted, MTM −₱6.5M, open')
-    expect(positions).toContain('Suppliers (top by 12-month share): Gulf Grain Trading (US) 41%, 7 contracts, OTIF 94%; Río Paraná Cereales (AR) 20%, 3 contracts, OTIF 88%')
+    expect(positions).toContain('Largest open contracts, price terms: DEMO-CT-0004 Corn 62.0 kt US CFR, ZCK27 + $48/t CFR, fixed 100 % at 452.5 ¢/bu, 2027-03, approved; DEMO-CT-0011 Corn 60.0 kt US FOB, ZCK27 + $59.5/t FOB, fixed 100 % at 450 ¢/bu, 2027-04, submitted')
     expect(positions).toContain('Stock on hand: Corn 90,000 t at avg ₱20,940 /t')
     expect(positions).not.toContain('Feed-energy pool')
 
     const coverage = bookSummary(book, 'coverage').summary
-    expect(coverage).toContain('Cover detail: Corn volume secured 12m 48%, derivatives 2%, 30 days of cover; Milling wheat volume secured 12m 93%, derivatives 0%, 43 days of cover')
-    expect(coverage).toMatch(/Breach months: Corn 20\d\d-\d\d \d+% vs corridor \d+–\d+% \[below minimum\]/)
-    expect(coverage).toContain('Malt 2026-12 99% vs corridor 95–95% [P10 cap, above maximum]')
+    // without the tab's screen (the page passes it): every line's months off the corridor, the MTM table, the pool
+    expect(coverage).toContain('Lines, months off the corridor: Corn below minimum Jan ’27, Apr ’27, capped at P10 Jul ’27; Milling wheat in corridor;')
+    expect(coverage).toContain('Malt capped at P10 Nov ’26 – Dec ’26')
+    expect(coverage).toContain('MTM table (open book at budget vs the current landed cost): Corn budget ₱8.5B, current ₱8.7B; ')
     expect(coverage).toContain('Feed-energy pool (corn-equivalent: Corn + Feed wheat): 2026-11 93% (121.6 kt of 130.5 kt), 2026-12 90%')
     expect(coverage).toContain('Physical variance split (adverse-positive; price / basis / freight / FX / volume): Corn +₱139.3M / +₱18M / +₱27M / +₱33.7M / +₱6.7M; Milling wheat +₱17.9M / +₱2.3M / +₱3.5M / +₱4.3M / +₱864K')
     expect(coverage).toContain('Basis: Gulf corn basis (IMF FOB − CBOT front): local $215.6 /t vs reference $171.4 /t, spread $44.2 /t (2026-11), MODELED; HRW – SRW wheat spread (KE − ZW front): local 591.30¢ vs reference 546.50¢, spread 44.80¢ (2026-11).')
     expect(coverage).not.toContain('Largest open contracts')
+    expect(coverage).not.toContain('Coverage ladder on screen')
 
     const approvals = bookSummary(book, 'approvals').summary
-    expect(approvals).toContain('Approval rows (actions as Desk (buyer)): #1 Corn 60,000 t US Gulf FOB, ZCK27 + $59.5/t, Apr-2027 — submitted, physical, ₱903.8M ($14.2M), 60.0 kt, requires CFO, maker Desk (buyer); actions: withdraw')
-    expect(approvals).toContain('#2 SBM ZMN27 futures, buy 150 lots (13,608 t), Apr–May 2027 — executed, derivative, ₱286.4M ($4.5M), 13.6 kt, requires Treasury, maker Desk (buyer), decided by Treasury; actions: none (executed: no further transitions)')
-    expect(approvals).toContain('POLICY BREACH')
+    expect(approvals).toContain('Approvals on screen: filter Open, 4 of 7 rows (3 more under Closed), newest first; actions as Desk (buyer).')
+    expect(approvals).toContain('- #1 Corn 60,000 t US Gulf FOB, ZCK27 + $59.5/t, Apr-2027 — submitted, physical, ₱903.8M ($14.2M), 60.0 kt, window 15 Mar 2027 → 10 Apr 2027, requires CFO, maker Desk (buyer); actions: Withdraw.')
+    expect(approvals).not.toContain('#2 SBM')
 
     const governance = bookSummary(book, 'governance').summary
-    expect(governance).toContain('Audit (last 6 of 7): ')
+    // A2: the newest rows, highest id first, whatever order the view serves them in
+    expect(governance).toContain('Audit (newest 7 of 7, newest first): #7 ')
+    expect(lineStarting(governance, 'Audit (')!.indexOf('#7 ')).toBeLessThan(lineStarting(governance, 'Audit (')!.indexOf('#1 '))
+    const many = { ...book, audit: { ...book.audit, rows: Array.from({ length: 34 }, (_, i) => ({ ...book.audit.rows[0], id: 34 - i })) } }
+    expect(lineStarting(bookSummary(many, 'governance').summary, 'Audit (')).toMatch(/^Audit \(newest 8 of 34, newest first\): #34 .*; #27 [^#]*$/)
     expect(governance).toContain('Policy v1 (set 2026-11-01 by system: v1 seeded from DEFAULT_POLICY (proposal; calibrate with the client treasury)); USD equivalents at 63.650 (Budget rate (12M forward strip, Modeled)).')
     expect(governance).toContain('Hedge ceilings: Milling wheat 20% (disclosed, incl. physical forwards), Feed wheat 20% (disclosed, incl. physical forwards), SBM 20% (disclosed, incl. physical forwards), Corn 25% (proposal).')
     expect(governance).toContain('Hard rules: cap at P10 (never overridable); time trigger 10 business days; value trigger buy ≤ 30th / restrict ≥ 80th percentile; programmatic share 60%; origin max 60%; budget-at-risk max 20%.')
@@ -316,6 +423,119 @@ describe('procurement page summaries (pure)', () => {
     const unknown = bookSummary(book, 'ledger')
     expect(unknown.label).toBe('Book — ledger')
     expect(unknown.summary).toContain('Largest open contracts')
+  })
+
+  it('book, Positions (A12): every contract compact — id, line, origin, tonnes, pricing, delivery month, status — and every hedge with its mark in the root’s quote, the mark said as the as-of settle', () => {
+    const s = bookSummary(book, 'positions').summary
+    const register = lineStarting(s, 'Contract register (id, line, origin, tonnes, pricing, delivery month, status; by shipment): ')!
+    for (const c of book.contracts) expect(register).toContain(`${c.id} `)
+    expect(register).toContain('DEMO-CT-0003 Corn AR 50.0 kt basis 85% fixed 2027-02 open')
+    expect(register).toContain('DEMO-CT-0021 Corn BR 52.0 kt fixed 2026-12 shipped')
+    expect(register).not.toContain('more contract')
+    const hedges = lineStarting(s, 'Hedges (')!
+    expect(hedges).toContain(`mark = the settle on or before the book's as-of ${book.asOf}, the spot for an FX leg, the close for a closed leg`)
+    expect(hedges).toContain('DEMO-HG-0001 Corn futures ZCH27 buy 150 lots at 455.25 ¢/bu, 19.1 kt delta-adjusted, mark 441.50¢, MTM −₱6.5M, open')
+    expect(hedges).toContain('DEMO-HG-0002 SBM futures ZMN27 buy 150 lots at 296.5 $/st, 13.6 kt delta-adjusted, mark $300.00, MTM +₱3.3M, open')
+    expect(hedges).toContain('mark 14.43¢ (premium basis)')
+    for (const h of book.hedges) expect(hedges).toContain(`${h.id} `)
+    // an FX leg marks at the spot, in pesos per dollar
+    const fx = bookSummary({ ...book, hedges: book.hedges.map((h) => (h.root === 'USDPHP' ? { ...h, mark: 63.143 } : h)) }, 'positions').summary
+    expect(fx).toContain('notional $10M, mark 63.143 ₱/$')
+    // G5: a served mark date is printed beside the mark, named for what it is — the settle, the spot or the close
+    const dated = bookSummary(
+      {
+        ...book,
+        hedges: book.hedges.map((h) =>
+          h.id === 'DEMO-HG-0002' ? { ...h, mark: 333.9, markDate: '2026-11-11' } : h.root === 'USDPHP' ? { ...h, mark: 63.04, markDate: '2026-11-13' } : h.id === 'DEMO-HG-0001' ? { ...h, status: 'closed' as const, mark: 440, markDate: '2026-10-21' } : h,
+        ),
+      },
+      'positions',
+    ).summary
+    expect(dated).toContain('DEMO-HG-0002 SBM futures ZMN27 buy 150 lots at 296.5 $/st, 13.6 kt delta-adjusted, mark $333.90 (settle 2026-11-11), MTM ')
+    expect(dated).toContain('mark 63.040 ₱/$ (spot 2026-11-13)')
+    expect(dated).toContain('mark 440.00¢ (close 2026-10-21)')
+    expect(lineStarting(dated, 'Hedges (')).toContain(', each dated where the view dates it;')
+    // an older server serves no date: nothing is added
+    expect(hedges).not.toMatch(/\((settle|spot|close) \d{4}-\d{2}-\d{2}\)/)
+    // every supplier, by share
+    const suppliers = lineStarting(s, 'Suppliers (by 12-month share): ')!
+    for (const x of book.suppliers) expect(suppliers).toContain(x.name)
+    expect(suppliers.indexOf('Gulf Grain Trading')).toBeLessThan(suppliers.indexOf('Isabela Corn Cooperative'))
+    // a register longer than its budget keeps whole contracts and counts the rest
+    const big = bookSummary({ ...book, contracts: Array.from({ length: 80 }, (_, i) => ({ ...book.contracts[0], id: `DEMO-CT-${String(i).padStart(4, '0')}` })) }, 'positions').summary
+    expect(lineStarting(big, 'Contract register ')).toMatch(/; \+\d+ more contracts\.$/)
+    expect(big).not.toContain('[truncated]')
+    noHoles(s)
+  })
+
+  it('book, Coverage & MTM (A6, A13): the line of the tab’s switch with its tiles, its ladder month by month against the corridor, the month drilled into with its linked rows; the other lines by their months off the corridor, both sides named', () => {
+    const corn = book.ladders.find((l) => l.commodity === 'corn')!
+    const s = bookSummary(book, 'coverage', { tab: 'coverage', line: 'corn', month: null }).summary
+    expect(lineStarting(s, 'Coverage ladder on screen: Yellow corn — ')).toBe(
+      `Coverage ladder on screen: Yellow corn — price-protected 3m 80%, 12m 49%; volume secured 12m 48%; derivative share 2%; 30 days of cover; breach months 3 (off policy, of ${corn.cells.length} months from Nov ’26; none over the P10 cap, the hard rule).`,
+    )
+    const months = lineStarting(s, 'Ladder by month (price-protected % of P50, corridor, status): ')!
+    expect(months).toContain('Nov ’26 93% (90–95%) in band; ')
+    expect(months).toContain('Jan ’27 52% (90–94%) below minimum; ')
+    // a capped month under its floor says both: the status, then the breach the status does not say
+    expect(months).toContain('Jul ’27 10% (25–25%) capped at P10 · below minimum; ')
+    expect(months.split('; ')).toHaveLength(corn.cells.length)
+    expect(s).toContain('No month drilled into (a month opens the contracts, hedges and stock counts linked to it).')
+    expect(s).toContain('Other lines, months off the corridor: Milling wheat in corridor; ')
+    expect(s).not.toContain('Other lines, months off the corridor: Corn')
+    // a line switch: the asset's other line, its own tiles; the switch is named
+    const feed = bookSummary(book, 'coverage', { tab: 'coverage', line: 'feed_wheat', month: null }).summary
+    expect(lineStarting(feed, 'Coverage ladder on screen: ')).toMatch(/^Coverage ladder on screen: Feed wheat \(the tab's line switch: Milling wheat · Feed wheat\) — /)
+    expect(feed).toContain('Other lines, months off the corridor: Corn below minimum')
+    // a drilled month: its panel's figures and the rows linked to it
+    const cell = corn.cells.find((c) => c.contractIds.length > 0)!
+    const drilled = bookSummary(book, 'coverage', { tab: 'coverage', line: 'corn', month: cell.month }).summary
+    const drill = lineStarting(drilled, 'Month drilled into on screen: ')!
+    expect(drill.startsWith(`Month drilled into on screen: ${monthLabel(cell.month)}`)).toBe(true)
+    for (const id of cell.contractIds) expect(drill).toContain(id)
+    expect(drill).toContain(`P50 ${fmtNum(cell.r50, 0)} t `)
+    expect(drill).toContain(`corridor ${fmtNum(cell.effectiveMinPct, 0)}–${fmtNum(cell.effectiveMaxPct, 0)}%`)
+    // a breach the status does not say (the hedge ceiling, the P10 cap) follows it, as the ladder's hover prints it
+    const ceiling = { ...corn, cells: corn.cells.map((c, i) => (i === 0 ? { ...c, breaches: ['hedge_ceiling' as const] } : c)) }
+    const withCeiling = { ...book, ladders: book.ladders.map((l) => (l.commodity === 'corn' ? ceiling : l)) }
+    expect(bookSummary(withCeiling, 'coverage', { tab: 'coverage', line: 'corn', month: null }).summary).toContain('Nov ’26 93% (90–95%) in band · hedge ceiling; ')
+    expect(lineStarting(bookSummary(withCeiling, 'coverage', { tab: 'coverage', line: 'corn', month: corn.cells[0].month }).summary, 'Month drilled into on screen: ')).toContain(', in band · hedge ceiling, P50 ')
+    // A13: a ladder above its corridor in some months and below its minimum in others says both spans
+    const malt = book.ladders.find((l) => l.commodity === 'malt')!
+    const mixedMalt = { ...malt, cells: [...malt.cells, { ...malt.cells[0], month: '2027-02', status: 'below_min' as const, breaches: ['below_min' as const], pct: { ...malt.cells[0].pct, priceProtected: 0 } }] }
+    const mixed = bookSummary({ ...book, ladders: book.ladders.map((l) => (l.commodity === 'malt' ? mixedMalt : l)) }, 'positions').summary
+    expect(mixed).toMatch(/Malt 97% \/ 97% \(2 capped at P10, 1 below minimum of 3 months; above the maximum [^;]+, below the minimum Feb ’27\)/)
+    expect(bookSummary(book, 'positions').summary).toContain('Malt 97% / 97% (2 capped at P10 of 2 months)')
+    // a line without a ladder says why
+    expect(bookSummary(book, 'coverage', { tab: 'coverage', line: 'ethanol', month: null }).summary).toContain('Coverage ladder on screen: Ethanol (bought-in, Ginebra) — none served (no reference price: volume cover only).')
+    noHoles(s)
+    noHoles(drilled)
+  })
+
+  it('book, Approvals (A7): the filter on screen, each row with its decision note and window, a closed row closed with no action — never the server’s refusal — and a row kept in view after the persona acted', () => {
+    const refused = { ...book, approvals: book.approvals.map((a) => (a.state === 'executed' ? { ...a, blockedReason: 'Approve is not available from executed' } : a)) }
+    const all = bookSummary(refused, 'approvals', { tab: 'approvals', filter: 'all', kept: [] }).summary
+    expect(all).toContain('Approvals on screen: filter All, 7 of 7 rows, newest first; actions as Desk (buyer).')
+    expect(all).toContain('- #2 SBM ZMN27 futures, buy 150 lots (13,608 t), Apr–May 2027 — executed, derivative, ₱286.4M ($4.5M), 13.6 kt, window 01 Apr 2027 → 31 May 2027, requires Treasury, maker Desk (buyer), decided by Treasury; Treasury: "Executed through SMC treasury at 296.50"; closed (executed), no action.')
+    expect(all).toContain('closed (rejected), no action.')
+    expect(all).toContain('closed (withdrawn), no action.')
+    expect(all).not.toMatch(/not available from|no further transitions/)
+    expect(all).toContain('POLICY BREACH')
+    // newest first, as the table sorts
+    const order = all.split('\n').filter((l) => /^- #\d+ /.test(l)).map((l) => Number(/^- #(\d+)/.exec(l)![1]))
+    expect(order).toEqual([...order].sort((a, b) => b - a))
+    const closed = bookSummary(refused, 'approvals', { tab: 'approvals', filter: 'closed', kept: [] }).summary
+    expect(closed).toContain('Approvals on screen: filter Closed, 3 of 7 rows (4 more under Open), newest first;')
+    expect(closed).not.toContain('- #1 ')
+    // the row the persona just executed stays in view under Open, said as kept
+    const kept = bookSummary(refused, 'approvals', { tab: 'approvals', filter: 'open', kept: [2] }).summary
+    expect(kept).toContain('- #2 SBM ZMN27 futures, buy 150 lots (13,608 t), Apr–May 2027 — executed (kept in view after this session’s action), ')
+    expect(kept).toContain('Approvals on screen: filter Open, 5 of 7 rows (2 more under Closed)')
+    // the open actions the server computed, capitalised as the buttons
+    const open = bookSummary(book, 'approvals', { tab: 'approvals', filter: 'open', kept: [] }).summary
+    expect(open).toContain('— draft, ')
+    expect(open).toContain('actions: Submit, Withdraw.')
+    noHoles(all)
   })
 
   it('book: the DOA line keeps every rung of both ladders, zero and unlimited in the policy panel words', () => {
@@ -359,7 +579,7 @@ describe('procurement page summaries (pure)', () => {
     const positions = bookSummary(book, 'positions').summary
     expect(positions).toContain(`${fmtKt(book.hedges[0].tonnes)} delta-adjusted`)
     expect(positions).toContain(`${book.suppliers[0].name} ${fmtPct(book.suppliers[0].volumeShare12m, 0)}, 7 contracts, OTIF ${fmtPct(book.suppliers[0].otif, 0)}`)
-    expect(bookSummary(book, 'approvals').summary).toContain(`($14.2M), ${fmtKt(book.approvals[0].volumeT)}, requires CFO`)
+    expect(bookSummary(book, 'approvals').summary).toContain(`($14.2M), ${fmtKt(book.approvals[0].volumeT)}, window 15 Mar 2027 → 10 Apr 2027, requires CFO`)
     const governance = bookSummary(book, 'governance').summary
     expect(governance).toContain(`programmatic share ${fmtPct(book.policy.policy.hardRules.programmaticShare, 0)}`)
     expect(governance).toContain(`USD equivalents at ${fmtNum(book.policy.fxRate, 3)} `)
@@ -372,7 +592,8 @@ describe('procurement page summaries (pure)', () => {
     )
     const rows = s.summary.split('\n')
     expect(rows[0]).toBe('DEMO book (data/gold.db, not seeded): fictional, never a statement about the client positions.')
-    expect(rows[3]).toBe('No book rows: run DB_PATH=data/demo.db npm run proc:seed-demo (Fictional book, never a statement about the client positions).')
+    expect(rows[3]).toBe('No book rows: seed the demo book (an operator step, demo database only); Fictional book, never a statement about the client positions.')
+    expect(s.summary).not.toMatch(/npm run|DB_PATH=/)
     expect(rows).toHaveLength(4)
     expect(s.summary).not.toContain('Positions:')
   })
@@ -414,7 +635,8 @@ describe('procurement page summaries (pure)', () => {
       override: { allowed: true, blockedReason: null },
       provenance: { source: 'proc_requirements', asOf: null, modeled: true },
     }).summary
-    expect(bareRequirements).toContain('No requirement cells: run DB_PATH=data/demo.db npm run proc:seed-demo.')
+    expect(bareRequirements).toContain('No requirement cells: seed the demo book (an operator step, demo database only).')
+    expect(bareRequirements).not.toMatch(/npm run|DB_PATH=/)
     expect(bareRequirements).toContain('Corn Q1 WAPE n/a, bias n/a, MASE vs seasonal naive n/a, coverage80 n/a, n 0')
     expect(bareRequirements).toContain('no profile (analyst)')
     expect(bareRequirements).toContain('no points')
@@ -439,11 +661,13 @@ describe('procurement page summaries (pure)', () => {
         provenance: { source: 'book', asOf: null, modeled: false },
       },
       'coverage',
+      { tab: 'coverage', line: 'corn', month: '2026-11' },
     ).summary
     expect(bareBook.startsWith('DEMO book (data/demo.db): fictional')).toBe(true)
     expect(bareBook).toContain('1 contract (1 shipped) for 35.0 kt, n/a (1 unpriced)')
     expect(bareBook).toContain('Corn n/a / n/a (0 months in corridor)')
-    expect(bareBook).toContain('Cover detail: Corn volume secured 12m n/a, derivatives n/a, n/a days of cover.')
+    expect(bareBook).toContain('Coverage ladder on screen: Yellow corn — price-protected 3m n/a, 12m n/a; volume secured 12m n/a; derivative share n/a; n/a days of cover; breach months 0 (off policy, of 0 months; none over the P10 cap, the hard rule).')
+    expect(bareBook).toContain('Month drilled into: 2026-11, not on this ladder.')
     expect(bareBook).toContain('audit 0 rows, chain not verified')
     expect(bareBook).toContain('Feed-energy pool: not served.')
     expect(bareBook).toContain('Corn no split')
@@ -457,19 +681,21 @@ describe('procurement page summaries (pure)', () => {
     expect(utf8(LONG_NOTE)).toBeGreaterThan(2500)
     const o = procurementOverviewSummary({ ...overview, provenance: { ...overview.provenance, note: LONG_NOTE } }).summary
     const notes = lineStarting(o, 'Notes: ')!
-    expect(notes).toMatch(/^Notes: Caveat 1: .* · Caveat 2: .* · \+28 more caveats$/)
-    expect(notes.length).toBeLessThan(360)
+    // the Overview's notes carry per-line state the cockpit prints: a wider budget, still whole caveats and a count
+    expect(notes).toMatch(/^Notes: Caveat 1: .* · Caveat 2: .* · Caveat 6: [^·]* · \+24 more caveats$/)
+    expect(notes.length).toBeLessThan(760)
     expect(o).not.toContain('[truncated]')
-    for (const prefix of ['- Corn: ', '- Barley: ', 'Totals: requirement 3,160.0 kt', 'FX: BSP 63.143', 'Regime: ENSO', 'Alerts: 8 open']) expect(o).toContain(prefix)
-    expect(o).toMatch(/; \+4 more alerts\.$/)
+    for (const prefix of ['- Corn: ', '- Barley: ', 'Totals: requirement 3,160.0 kt', 'FX: BSP 63.143', 'Regime: ENSO', 'Alerts: 8 open', '- Breach (5): ', '- Info (1): ']) expect(o).toContain(prefix)
+    expect(o.split('\n').at(-1)).toMatch(/^Regime: ENSO/)
 
     const longBook = { ...book, provenance: { ...book.provenance, note: LONG_NOTE } }
-    const detail: Record<string, string> = { positions: 'Largest open contracts: DEMO-CT-0004', coverage: 'Feed-energy pool (corn-equivalent: Corn + Feed wheat): 2026-11 93%', approvals: 'Approval rows (actions as Desk (buyer)): #1 Corn 60,000 t', governance: 'Hard rules: cap at P10 (never overridable)' }
+    const detail: Record<string, string> = { positions: 'Largest open contracts, price terms: DEMO-CT-0004', coverage: 'Feed-energy pool (corn-equivalent: Corn + Feed wheat): 2026-11 93%', approvals: 'Approvals on screen: filter Open, 4 of 7 rows', governance: 'Hard rules: cap at P10 (never overridable)' }
     const sizes = new Set<number>()
     for (const t of BOOK_TABS) {
       const s = bookSummary(longBook, t.tab).summary
       expect(s).not.toContain('[truncated]')
-      expect(lineStarting(s, 'Notes: ')).toMatch(/ · \+28 more caveats$/)
+      // Coverage & MTM, the longest tab, keeps the narrower caveat budget
+      expect(lineStarting(s, 'Notes: ')).toMatch(t.tab === 'coverage' ? / · \+28 more caveats$/ : / · \+24 more caveats$/)
       expect(s).toContain(detail[t.tab])
       expect(s).toContain('audit 7 rows, chain verified over 7 rows.')
       sizes.add(utf8(s))
@@ -483,24 +709,30 @@ describe('procurement page summaries (pure)', () => {
 
     // One caveat longer than the whole budget is cut, never dropped; a single short caveat is whole.
     const one = procurementOverviewSummary({ ...overview, provenance: { ...overview.provenance, note: 'y'.repeat(900) } }).summary
-    expect(lineStarting(one, 'Notes: ')).toMatch(/^Notes: y{299}…$/)
+    expect(lineStarting(one, 'Notes: ')).toMatch(/^Notes: y{719}…$/)
     expect(lineStarting(procurementOverviewSummary(overview).summary, 'Notes: ')).toBe('Notes: DEMO personas are asserted, never authenticated')
   })
 
-  it('composed with a layout layer that fills its reserve, every summary digests within the analyst cap, so the client and server digests agree', () => {
-    expect(PAGE_SUMMARY_MAX_BYTES.group).toBe(ANALYST_LIMITS.maxSummaryBytes - LAYOUT_RESERVE_BYTES.group)
-    expect(PAGE_SUMMARY_MAX_BYTES.asset).toBe(ANALYST_LIMITS.maxSummaryBytes - LAYOUT_RESERVE_BYTES.asset)
-    // A byte cap bounds characters too: the summaries.ts character clip can never be the binding one.
-    expect(PAGE_SUMMARY_MAX_BYTES.group).toBeLessThanOrEqual(SUMMARY_MAX_CHARS)
+  it('composed with a layout layer that fills its reserve and an open derivation drawer that fills its own, every summary digests within the analyst cap, so the client and server digests agree', () => {
+    // the cap the assistant and the analyst share; each in-layout page leaves the layout's reserve and the drawer's
+    expect(ANALYST_LIMITS.maxSummaryBytes).toBe(8192)
+    expect(PAGE_SUMMARY_MAX_BYTES.group).toBe(ANALYST_LIMITS.maxSummaryBytes - LAYOUT_RESERVE_BYTES.group - DERIVATION_RESERVE_BYTES)
+    expect(PAGE_SUMMARY_MAX_BYTES.asset).toBe(ANALYST_LIMITS.maxSummaryBytes - LAYOUT_RESERVE_BYTES.asset - DERIVATION_RESERVE_BYTES)
+    // the procurement summaries clip by bytes (clipBytes), never by summaries.ts's character clip, which is the fund pages'
+    expect(PAGE_SUMMARY_MAX_BYTES.group).toBeGreaterThan(SUMMARY_MAX_CHARS)
     const pages: [SummaryScope, { label: string; summary: string }][] = [
       ['group', procurementOverviewSummary(overview)],
       ['asset', requirementsSummary(requirements)],
       ...BOOK_TABS.map((t): [SummaryScope, { label: string; summary: string }] => ['group', bookSummary(book, t.tab)]),
       ['group', bookSummary({ ...book, approvals: Array.from({ length: 60 }, (_, i) => ({ ...book.approvals[0], id: i + 1, title: `${book.approvals[0].title} ₱₱₱ ${'−'.repeat(40)}` })) }, 'approvals')],
     ]
+    // the drawer's worst case: thirteen inputs from thirteen sources, a long formula and every optional block
+    const drawer = derivationSummary(bigDerivation)
+    expect(utf8(`[${drawer.label}]\n${drawer.summary}`) + 2).toBeLessThanOrEqual(DERIVATION_RESERVE_BYTES)
     for (const [scope, page] of pages) {
       expect(utf8(page.summary)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES[scope])
       expect(utf8(resolvedWith(scope, page))).toBeLessThanOrEqual(ANALYST_LIMITS.maxSummaryBytes)
+      expect(utf8(resolvedWith(scope, page, drawer))).toBeLessThanOrEqual(ANALYST_LIMITS.maxSummaryBytes)
     }
   })
 
@@ -512,8 +744,16 @@ describe('procurement page summaries (pure)', () => {
     const o = procurementOverviewSummary({ ...overview, alerts, regime: { ...overview.regime, flags }, provenance: { ...overview.provenance, note: LONG_NOTE } }).summary
     expect(o).not.toContain('[truncated]')
     expect(utf8(o)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.group - HEADROOM)
-    expect(o).toMatch(/; \+6 more alerts\.$/)
-    expect(lineStarting(o, 'Regime: ')).toMatch(/; \+5 more flags\.$/)
+    // the panel's first five whole, the rest named by kind and line with their month
+    expect(lineStarting(o, '- Breach (8): ')).toMatch(/; \+3 more — below the minimum: Corn 3 \([A-Z][a-z]{2} ’\d\d\)\.$/)
+    expect(lineStarting(o, 'Regime: ')).toMatch(/; \+1 more flag\.$/)
+    // and a set too long for the room left: its counts, then each group's first alerts while they fit and every alert named
+    const flood = Array.from({ length: 300 }, (_, i) => ({ ...alerts[i % alerts.length], id: 1000 + i, severity: (['breach', 'watch', 'info'] as const)[i % 3] }))
+    const f = procurementOverviewSummary({ ...overview, alerts: flood, regime: { ...overview.regime, flags }, provenance: { ...overview.provenance, note: LONG_NOTE } }).summary
+    expect(f).not.toContain('[truncated]')
+    expect(utf8(f)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.group - HEADROOM)
+    expect(f).toContain('Alerts: 300 open (100 breach, 100 watch, 100 info)')
+    expect(f.split('\n').at(-1)).toMatch(/^Regime: /)
     for (const t of BOOK_TABS) {
       const s = bookSummary({ ...book, provenance: { ...book.provenance, note: LONG_NOTE } }, t.tab).summary
       expect(s).not.toContain('[truncated]')
@@ -580,7 +820,10 @@ describe('price outlook summary (pure)', () => {
     )
     expect(s.summary).not.toMatch(/futures wins|no model beat/i)
     // index 6 is h1 (six observed months first), 11 is h6, 17 is h12: every figure through the page's fmtPerTonne
-    expect(s.summary).toContain(`Fan, ${fan.unit}: last observed 2026-11 ${php(fan.history[5])}; h1 2026-12 P10 ${php(fan.forecast.p10[6])} · P50 ${php(fan.forecast.p50[6])} · P90 ${php(fan.forecast.p90[6])}, futures ${php(fan.futuresStrip![6])};`)
+    // A8: the last observed point said for what it is — the month's target, never a latest price
+    expect(s.summary).toContain(
+      `Fan, ${fan.unit}: last observed month 2026-11 ${php(fan.history[5])} (the month's mean of the covering contract's daily closes, the value the forecast is scored on — not a latest price); h1 2026-12 P10 ${php(fan.forecast.p10[6])} · P50 ${php(fan.forecast.p50[6])} · P90 ${php(fan.forecast.p90[6])}, futures ${php(fan.futuresStrip![6])};`,
+    )
     expect(s.summary).toContain(`h6 2027-05 P10 ${php(fan.forecast.p10[11])} · P50 ${php(fan.forecast.p50[11])} · P90 ${php(fan.forecast.p90[11])}`)
     expect(s.summary).toContain(`h12 2027-11 P10 ${php(fan.forecast.p10[17])} · P50 ${php(fan.forecast.p50[17])} · P90 ${php(fan.forecast.p90[17])}, futures ${php(fan.futuresStrip![17])}. Budget ₱21,400 /t.`)
     expect(s.summary).toContain('The 80% band held 77 of 96 backtest outcomes (80%; a calibrated band holds 80%).')
@@ -590,8 +833,13 @@ describe('price outlook summary (pure)', () => {
     expect(s.summary).not.toMatch(/Regime at the|state the forecast starts from/)
     // an origin before the as-of month is named as what the state comes after, in the panel's eyebrow
     expect(lineStarting(outlookSummary({ ...corn, origin: '2026-10' }, 'landedPhpT', 'outlook').summary, 'Market state as of ')).toMatch(/^Market state as of 06 Nov 2026 · after the Oct ’26 forecast origin: ENSO El Niño · very strong /)
-    // the three best rows scored over enough origins: chronos (n 12) is withheld on the page, so it is not quoted
-    expect(rows.at(-1)).toBe('Top methods (h1–3, by rRMSE vs futures; overlapping origins, read with the intervals): ensemble 0.93 [0.88, 0.98], DM p 0.07, cover80 80%, n 94; lgbm 0.95 [0.90, 1.00], DM p 0.11, cover80 78%, n 94; arimax 0.97 [0.92, 1.02], DM p 0.18, cover80 79%, n 94.')
+    // the three best rows scored over enough origins: chronos (n 12) is withheld on the page, so it is not quoted; the short
+    // columns only on this tab (N14) — the full ones (A9) are the Scorecard tab's, where the leaderboard is on screen
+    expect(rows.at(-1)).toBe(
+      'Top methods (h1–3, by rRMSE vs futures; overlapping origins, read with the intervals): ensemble 0.93 [0.88, 0.98], DM p 0.07, cover80 80%, n 94; lgbm 0.95 [0.90, 1.00], DM p 0.11, cover80 78%, n 94; arimax 0.97 [0.92, 1.02], DM p 0.18, cover80 79%, n 94.',
+    )
+    expect(s.summary).not.toMatch(/CRPS skill|cover90|Winkler90|hit rate/)
+    expect(outlookSummary(corn, 'landedPhpT', 'scorecard').summary).toMatch(/ensemble 0\.93 \[0\.88, 0\.98\], DM p 0\.07, CRPS skill \+0\.10, cover80 80%, cover90 90%, Winkler90 38\.2, hit rate 58% \(PT p 0\.03\), n 94/)
     expect(s.summary).not.toContain('chronos')
     expect(s.summary).not.toContain('Leaderboard (')
     noClock(s.summary)
@@ -649,8 +897,10 @@ describe('price outlook summary (pure)', () => {
     expect(s.split('\n')[0]).toBe('No price fan for Corn: the State line says why.')
     expect(s).toContain('; no run; tab Outlook')
     expect(s).toContain('data through n/a')
-    expect(s).toContain(`State: No price forecast for Corn yet. ${NOT_COMPUTED}.`)
+    // the server's sentence, its remedies said as where the fix lives (A16)
+    expect(s).toContain('State: No price forecast for Corn yet. not computed — run the backtest from Data Center › Jobs or run the forecast backtest (Data Center › Jobs).')
     expect(s).not.toContain('`')
+    expect(s).not.toMatch(/npm run|procurement\.backtest/)
     expect(s).toContain('Track record building: 0 of 24 origins scored at h = 6: no reliability figure yet; a skill figure is quoted only where its own count reaches 24.')
     expect(s).toContain('MAE by ENSO regime: not scored.')
     const sugar = outlookSummary(noRun({ asset: 'sugar', line: 'sugar', emptyReason: 'needs 96 months of contract history; 95 available' }), 'usdT', 'outlook').summary
@@ -659,11 +909,46 @@ describe('price outlook summary (pure)', () => {
     expect(sugar).not.toContain('Book ›')
     expect(sugar).toContain('State: No price forecast for Sugar yet. needs 96 months of contract history; 95 available.')
     const silent = outlookSummary(noRun({ emptyReason: null }), 'usdT', 'outlook').summary
-    expect(silent).toContain('State: No price forecast for Corn yet. No backtest is stored for this line: run it from Data Center → Jobs (procurement.backtest). From the command line: npm run proc:backtest -- line=corn.')
+    // the page's own sentence: the job in words, its command-line twin dropped
+    expect(silent).toContain('State: No price forecast for Corn yet. No backtest is stored for this line: run it from Data Center › Jobs (the forecast backtest job).')
+    expect(silent).not.toContain('command line')
     // a view without a run may carry no origin month: n/a, never an empty slot
     const bare = outlookSummary(noRun({ origin: '' }), 'usdT', 'outlook').summary
     expect(bare).toContain('; origin n/a, data through n/a, as of 2026-11-06; no run;')
     for (const x of [s, sugar, silent, bare]) noHoles(x)
+  })
+
+  it('A8: the latest settle of the contract covering the as-of month, in its quote and USD/t with its date, on every tab and unit; nothing said without it (an older server, null)', () => {
+    const settle = { contract: 'ZCZ26', date: '2026-11-05', price: 448.25, unit: '¢/bu', usdT: 176.47 }
+    const withSettle: OutlookView = { ...corn, latestSettle: settle }
+    for (const t of OUTLOOK_TABS) {
+      for (const unit of ['usdT', 'landedPhpT'] as const) {
+        const s = outlookSummary(withSettle, unit, t.tab).summary
+        // N6: said as not drawn on this page (the Strategy value chip quotes it), so a reading never places it on screen
+        expect(lineStarting(s, 'Latest settle ')).toBe(
+          'Latest settle (not drawn on this page; the Strategy value chip quotes it): ZCZ26 448.25 ¢/bu on 2026-11-05 = $176.5 /t, the contract covering the as-of month 2026-11.',
+        )
+        expect(s).not.toContain('[truncated]')
+      }
+    }
+    // the fan's observed point is the month's target, quoted apart from the settle
+    const fan = outlookSummary(withSettle, 'usdT', 'outlook').summary
+    expect(lineStarting(fan, 'Fan, ')).toContain(`last observed month 2026-11 ${dollars(usd.history[5])} (the month's mean of the covering contract's daily closes, the value the forecast is scored on — not a latest price)`)
+    // an older server (no field) and a server without a settle (null) say nothing
+    const older: Record<string, unknown> = { ...corn }
+    delete older.latestSettle
+    expect(outlookSummary(older as unknown as OutlookView, 'usdT', 'outlook').summary).not.toContain('Latest settle')
+    expect(outlookSummary({ ...corn, latestSettle: null }, 'usdT', 'outlook').summary).not.toContain('Latest settle')
+    expect(outlookSummary({ ...corn, latestSettle: { ...settle, price: Number.NaN } }, 'usdT', 'outlook').summary).not.toContain('Latest settle')
+  })
+
+  it('A16: a p-value two decimals print as 0.00 reads "< 0.01" on the board, in the skill row and in a hit rate’s PT p; never a bare 0.00', () => {
+    const tiny = { ...corn, leaderboard: corn.leaderboard.map((r) => ({ ...r, dmP: r.dmP == null ? null : 0.0004, ptP: 0.003 })), skill: corn.skill.map((g) => ({ ...g, cells: g.cells.map((c) => ({ ...c, dmP: 0.0009 })) })) }
+    const card = outlookSummary(tiny, 'usdT', 'scorecard').summary
+    expect(lineStarting(card, 'Leaderboard (')).toContain('DM p < 0.01')
+    expect(lineStarting(card, 'Leaderboard (')).toContain('(PT p < 0.01)')
+    expect(lineStarting(card, 'Skill of the ensemble')).toContain('(< 0.01, ')
+    expect(card).not.toMatch(/p 0\.00\b|\(0\.00, /)
   })
 
   it('words the pipeline regime ids (el_nino, la_nina, neutral) the way the page does, and passes worded labels through', () => {
@@ -676,13 +961,13 @@ describe('price outlook summary (pure)', () => {
     const noLive = { ...corn, emptyReason: null, fans: { usdT: null, landedPhpT: null } }
     const s = outlookSummary(noLive, 'landedPhpT', 'outlook').summary
     expect(s).toContain(
-      'State: No live fan yet. The backtest is stored (run #12), but no fan is served: no live vintage is stored yet, or the stored one holds none of the methods the fan shows (the run notes say which). The monthly forecast job writes one once a calibrated backtest is stored (without one it answers “not forecast” and names both ways out): Data Center → Jobs → procurement.forecast, or npm run proc:forecast -- line=corn.',
+      'State: No live fan yet. The backtest is stored (run #12), but no fan is served: no live vintage is stored yet, or the stored one holds none of the methods the fan shows (the run notes say which). The monthly forecast job writes one once a calibrated backtest is stored (without one it answers “not forecast” and names both ways out): Data Center › Jobs › the monthly forecast job, or run the monthly forecast (Data Center › Jobs).',
     )
     expect(s).toContain('Top methods (h1–3')
     expect(outlookSummary(noLive, 'usdT', 'scorecard').summary).toContain('Leaderboard (h1–3')
     // robustness: a reason sent in emptyReason beside a stored run is printed under the same title and keeps the run's scorecard; a reason beside a drawn fan is a note
     const reasonNoLive = { ...noLive, emptyReason: 'no live forecast yet — run npm run proc:forecast -- line=corn' }
-    expect(outlookSummary(reasonNoLive, 'usdT', 'outlook').summary).toContain('State: No live fan yet. no live forecast yet — run npm run proc:forecast -- line=corn.')
+    expect(outlookSummary(reasonNoLive, 'usdT', 'outlook').summary).toContain('State: No live fan yet. no live forecast yet — run the monthly forecast (Data Center › Jobs).')
     expect(outlookSummary(reasonNoLive, 'usdT', 'scorecard').summary).toContain('Leaderboard (h1–3')
     expect(outlookSummary({ ...corn, emptyReason: 'the strip is stale' }, 'usdT', 'outlook').summary).toContain('Server note: the strip is stale.')
     const usdOnly = outlookSummary({ ...corn, fans: { usdT: usd, landedPhpT: null } }, 'landedPhpT', 'outlook').summary
@@ -709,7 +994,7 @@ describe('price outlook summary (pure)', () => {
       ...corn,
       dataThrough: null,
       fans: { usdT: { ...usd, history: holes(usd.history), forecast: { ...q, p10: holes(q.p10), p90: holes(q.p90) }, futuresStrip: null, budget: null, realisedCoverage80: null }, landedPhpT: null },
-      leaderboard: [{ ...corn.leaderboard[0], rrmseVsFutures: null, ci: null, dmP: null, coverage80: null }],
+      leaderboard: [{ ...corn.leaderboard[0], rrmseVsFutures: null, ci: null, dmP: null, coverage80: null, crpsSkill: null, coverage90: null, winkler90: null, hitRate: null, ptP: null }],
       fva: [{ bucket: 'h1-3', step: 'naive', metric: 'mae', value: null, deltaVsPrev: null, n: 0 }],
       reliability: { ...corn.reliability, sentence: null, rmse: null, yearsAbove: null },
       regime: { enso: '', stocksToUseTercile: null, flags: [], errorByRegime: [{ regime: 'El Niño', mae: null, n: 0 }] },
@@ -723,7 +1008,7 @@ describe('price outlook summary (pure)', () => {
     }
     const outlook = outlookSummary(bare, 'usdT', 'outlook').summary
     // no history at all: h1 is still the month after the origin month, never the first served month
-    expect(outlook).toContain('last observed n/a; h1 2026-12 P10 n/a · P50 $173.0 /t · P90 n/a; h3 2027-02 ')
+    expect(outlook).toContain('last observed month n/a; h1 2026-12 P10 n/a · P50 $173.0 /t · P90 n/a; h3 2027-02 ')
     // budgets are landed costs: the USD/t fan carries none, said without claiming nothing is stored
     expect(outlook).toContain('No budget line (budgets are landed costs, not contract prices). Realised coverage of the 80% band: not scored yet.')
     expect(outlook).toContain('RMSE n/a; 90% band ±$21.0 /t; years above · below the band n/a · 1.')
@@ -758,10 +1043,13 @@ describe('price outlook summary (pure)', () => {
           expect(s.summary).not.toContain('[truncated]')
           expect(utf8(s.summary)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset - HEADROOM)
           expect(utf8(resolvedWith('asset', s))).toBeLessThanOrEqual(ANALYST_LIMITS.maxSummaryBytes)
-          // whole caveats while they fit, then the count of the rest: at least two kept on every tab and unit
+          // whole caveats while they fit, then the count of the rest (none left where all thirty fit: the Outlook tab's
+          // short top methods, N14, leave the room): at least two kept on every tab and unit
           const notes = lineStarting(s.summary, 'Notes: ')!
-          const kept = notes.split(' · ').length - 1
-          expect(notes).toMatch(new RegExp(` · \\+${30 - kept} more caveats$`))
+          const parts = notes.replace(/^Notes: /, '').split(' · ')
+          const folded = /^\+(\d+) more caveats?$/.exec(parts.at(-1) ?? '')
+          const kept = folded ? parts.length - 1 : parts.length
+          expect(kept + Number(folded?.[1] ?? 0), notes).toBe(30)
           expect(kept).toBeGreaterThanOrEqual(2)
           // the market state's heading as the panel's eyebrow words it for this origin
           const state = lineStarting(s.summary, 'Market state as of ')!
@@ -968,7 +1256,7 @@ describe('price outlook summary on server-shaped views', () => {
       expect(lineStarting(s, 'Notes: ')).toContain(SRV.h1Ensemble)
     }
     // the board in the page's order: the ensemble's lower rRMSE first, ets beside it with the pass
-    expect(lineStarting(outlookSummary(disagree, 'usdT', 'scorecard').summary, 'Leaderboard (')).toMatch(/: ensemble 0\.85 \[0\.80, 0\.90\], DM p 0\.25, cover80 78%, n 28; ets 0\.90 /)
+    expect(lineStarting(outlookSummary(disagree, 'usdT', 'scorecard').summary, 'Leaderboard (')).toMatch(/: ensemble 0\.85 \[0\.80, 0\.90\], DM p 0\.25, [^;]*cover80 78%[^;]*, n 28; ets 0\.90 /)
   })
 
   it('the mirror — a pooled pass while the fan is futures at every horizon — names the pass, ties nothing to the fan, and carries the server’s pooled note', () => {
@@ -1011,8 +1299,9 @@ describe('price outlook summary on server-shaped views', () => {
   })
 
   it('no live vintage and a vintage the fan cannot use read the same page-owned state, and the server note that tells them apart is quoted', () => {
+    // the server's notes as the summary says them: an operator remedy in words (A16)
     for (const [v, said] of [
-      [noLive, SRV.noLive],
+      [noLive, 'no live forecast yet — run the monthly forecast (Data Center › Jobs)'],
       [noFan, SRV.noFan],
     ] as const) {
       const s = outlookSummary(v, 'usdT', 'outlook').summary
@@ -1023,11 +1312,14 @@ describe('price outlook summary on server-shaped views', () => {
     }
     // no stocks-to-use vintage: both readings named, never "no WASDE table" alone
     expect(outlookSummary(noLive, 'usdT', 'outlook').summary).toContain('US stocks-to-use tercile not served (no WASDE table, or under three visible vintages)')
+    // the ENSO state's own remedy in words, never the command
+    expect(outlookSummary(noLive, 'usdT', 'outlook').summary).toContain('ENSO no ENSO series stored — refresh the procurement data (Data Center › Jobs);')
+    expect(outlookSummary(noLive, 'usdT', 'outlook').summary).not.toMatch(/npm run|procurement\.data\.refresh/)
   })
 
   it('no run, malt and sugar: the server sentence as given, malt without origin, gate or track record, and sugar’s landed fan absent by design', () => {
     const none = outlookSummary(notComputed, 'usdT', 'outlook').summary
-    expect(none).toContain(`State: No price forecast for Corn yet. ${SRV.notComputed}.`)
+    expect(none).toContain('State: No price forecast for Corn yet. not computed — run the backtest from Data Center › Jobs or run the forecast backtest (Data Center › Jobs).')
     expect(none).toContain(`Notes: ${SRV.attempt}`)
     const m = outlookSummary(malt, 'landedPhpT', 'outlook').summary
     expect(m).toContain(`State: No price fan for Barley malt. ${SRV.malt}.`)
@@ -1149,12 +1441,16 @@ describe('strategy summary (pure)', () => {
     expect(s.summary).toContain('Carry (Yellow corn): Curve carry +$3.4 /t vs physical carry $4.9 /t')
     expect(s.summary).toContain('Recommendations, Yellow corn (run #14): 2 cards on screen, 0 months inside policy (folded).')
     // the card's figures in the card's own formats (fmtKt, fmtPhpCompactSigned, the coverage at 1 and 0 dp)
+    // A4: the line's nearest action month in full — its window, notional, worst case, agreement and evidence chips beside the card's lines
     const mar = lineStarting(s.summary, '- Mar ’27: ')!
-    expect(mar).toMatch(/^- Mar ’27: Layer in 12\.0 kt \(8\.0 kt – 16\.0 kt\), CFR basis contract, fix futures, medium confidence; validation: Forecast gate passed at h4: the model tilt is applied; forecast: Ensemble h4 vs futures: P50 /)
-    expect(mar).toContain('; cover 71.8% → target 85%; saving vs ratable +₱9.6M [−₱4.8M, +₱24M]; 3 tranches every 10 d, complete by 15 Dec 2026; requires Head of Procurement; actions: Send to committee; against: The curve carries $3.4/t to May')
-    const sep = lineStarting(s.summary, '- Sep ’27: ')!
-    expect(sep).toContain('- Sep ’27: Wait, low confidence; validation: Strategy backtest: saving vs ratable ₱460 /t, CI ₱110 … ₱810, p 0.08; forecast: No forecast tilt: futures wins at h10;')
-    expect(sep).toContain('no action: No tonnes to submit: the recommendation is to wait; clipped: release blackout 15.0 kt → 0.0 kt;')
+    expect(mar).toMatch(/^- Mar ’27: Layer in 12\.0 kt \(8\.0 kt – 16\.0 kt\), CFR basis contract, fix futures, medium confidence; window 11 Nov 2026 → 15 Dec 2026; validation: Forecast gate passed at h4: the model tilt is applied; forecast: Ensemble h4 vs futures: P50 /)
+    expect(mar).toContain(
+      '; cover 71.8% → target 85%; notional ₱237.9M ($3.7M at 63.65); saving vs ratable +₱9.6M [−₱4.8M, +₱24M]; worst case −₱31.2M; agreement 80% (strong agreement); 3 tranches every 10 d, complete by 15 Dec 2026; requires Head of Procurement; actions: Send to committee; against: The curve carries $3.4/t to May',
+    )
+    expect(mar).toContain('; evidence (stance · label: value, as-of): contradicts · Mar → May spread: +$3.4/t (physical carry ≈ $4.9/t) (2026-11-06) MODELED; supports · ZC 4-year inflation-adjusted percentile: 27th (buy below the 30th) (2026-11-06) MODELED; ')
+    // every later month as its one-line row: month, action and size, instrument, confidence, approver
+    expect(s.summary).toContain('Later months (one-line rows on screen): Sep ’27 Wait, low confidence, approver Head of Procurement.')
+    expect(lineStarting(s.summary, '- Sep ’27: ')).toBeUndefined()
     // every gap month in the table's figures: cover/the reachable target the table prints (the band's own where the P10 cap
     // holds it, as the table's 'band 100%' beneath), the reachable gap, the cap where it binds, the status off band
     const gap = lineStarting(s.summary, 'Coverage gap to the reachable target (Yellow corn, as booked; cover/target (band), gap, ')!
@@ -1169,31 +1465,60 @@ describe('strategy summary (pure)', () => {
     noHoles(s.summary)
   })
 
-  it('Landed cost and Evidence: each tab adds its own detail beside the common block — the build-up, origins and substitution; the backtest per line and the cost at risk', () => {
+  it('Landed cost and Evidence: each tab carries what it shows — the build-up leg by leg, the origin table and the substitution; the backtest per line and the cost at risk — and the cards as one line', () => {
     const l = strategySummary(strategy, 'landed-cost')
     expect(l.label).toBe('Strategy — Corn · Landed cost')
-    expect(l.summary).toContain('Landed cost of Yellow corn from United States: ₱21,968 /t (15 legs, 9 MODELED); budget ₱21,400 /t. Priced at Spot USD/PHP 63.143 (BSP weighted average, 06 Nov 2026) · budget rate 63.650.')
-    expect(l.summary).toContain('By origin (landed, duty): United States ₱21,968 /t (MFN 5% · in-quota); Brazil ₱21,927 /t (MFN 5%);')
-    expect(l.summary).toContain('Philippines (domestic) ₱18,300 /t (Domestic: no duty).')
+    expect(l.summary).toContain('Landed cost of Yellow corn from United States: ₱21,968 /t (15 legs, 9 MODELED); budget ₱21,400 /t. Priced at Spot USD/PHP 63.143 (BSP weighted average, 06 Nov 2026) · budget rate 63.650. FX to pesos ₱0 /t — 63.143 PHP/USD · spot · BSP weighted average · 2026-11-06.')
+    // every leg of the waterfall in its order, MODELED where hatched; the duty note and the legs' sources under the chart
+    expect(l.summary).toContain("Build-up (₱/t, the waterfall's legs in order, MODELED where hatched): Contract price (FOB) ₱14,132; Ocean freight ₱5,531 MODELED; Marine insurance 0.3% ₱59 MODELED; FX to pesos ₱0; Duty 5% MFN in-quota ₱986; ")
+    expect(lineStarting(l.summary, 'Build-up ')!.split('; ')).toHaveLength(15)
+    expect(l.summary).toContain('Duty MFN 5% in-quota — EO 62 corn schedule, in-quota 5 % (MAV 500 kt for 2026 under EO 129); Tariff Commission.')
+    expect(l.summary).toContain('Leg sources: CBOT ZC settle 2026-11-06 + modeled Gulf basis · USDA AMS Grain Transportation Report: US Gulf → Japan grain freight · ')
+    // the origin table row by row: the origin the waterfall shows first, then by landed cost, each with FOB, freight, duty, landed and the gap to the cheapest
+    const origins = lineStarting(l.summary, 'Landed cost by origin (the table at the spot rate, cash view DDP mill; the origin shown first, then by landed cost): ')!
+    expect(origins).toMatch(/: United States \(shown\): FOB \$[\d.]+, freight \$[\d.]+ MODELED, duty MFN 5% · in-quota, landed ₱21,968 \/t, \+₱3,668 vs cheapest/)
+    expect(origins).toContain('; Philippines (domestic): FOB n/a, freight n/a, duty Domestic: no duty, landed ₱18,300 /t, cheapest — PSA yellow corn farmgate ')
+    expect(origins).toContain('; Myanmar (unverified): FOB $235.0, freight $38.0 MODELED, duty ATIGA 5%, landed ₱19,377 /t, +₱1,077 vs cheapest — ATIGA corn rate unverified')
+    expect(origins).not.toContain('more origin')
     expect(l.summary).toContain('Substitution (feed wheat ÷ corn landed): 0.832 at 2026-11-06: Feed wheat cheaper per unit of energy; switches poultry 0.933, swine 0.959; with corn at ₱20,640 /t feed wheat wins below ₱19,257 /t (poultry), ₱19,794 /t (swine). Least-cost ration LP not run:')
     expect(l.summary).not.toContain('Coverage gap to the reachable target')
     const e = strategySummary(strategy, 'evidence')
-    expect(e.summary).toContain('Decision backtest of Yellow corn 2018-06 → 2026-10 (8.4 years, saving vs ratable [95% CI]): Ratable (buy evenly) ₱0 /t [₱0, ₱0]; Budget lock (fix at budget) −₱280 /t [−₱610, ₱50];')
-    expect(e.summary).toContain('Policy ladder + signal tilt ₱460 /t [₱110, ₱810]; Perfect foresight (ceiling) ₱1,690 /t [₱1,420, ₱1,960]; permutation p 0.08 over 78 circular shifts; survives regimes.')
+    // A10: every column of the backtest table per strategy (achieved ₱/t first, as the table), and the regime rows behind the chip
+    expect(e.summary).toMatch(
+      /Decision backtest of Yellow corn 2018-06 → 2026-10 \(8\.4 years, saving vs ratable \[95% CI\]\): Ratable \(buy evenly\) achieved ₱[\d,]+ \/t, saving ₱0 \/t \[₱0, ₱0\], P\(beat ratable\) n\/a, worst 12 m ₱0, CFaR95 ₱2,310 \/t, turnover 1\.0×; Budget lock \(fix at budget\) achieved ₱[\d,]+ \/t, saving −₱280 \/t \[−₱610, ₱50\], P\(beat ratable\) 41%, worst 12 m −₱1,140, CFaR95 ₱1,880 \/t, turnover 0\.6×;/,
+    )
+    expect(e.summary).toMatch(
+      /Policy ladder \+ signal tilt achieved ₱[\d,]+ \/t, saving ₱460 \/t \[₱110, ₱810\], P\(beat ratable\) 71%, worst 12 m −₱760, CFaR95 ₱2,120 \/t, turnover 1\.9×; Perfect foresight \(ceiling\) achieved ₱[\d,]+ \/t, saving ₱1,690 \/t \[₱1,420, ₱1,960\], P\(beat ratable\) 100%, worst 12 m ₱0, CFaR95 ₱1,640 \/t, turnover 2\.6×; permutation p 0\.08 over 78 circular shifts; survives regimes; saving ex-regime \(Policy ladder \+ signal tilt\): El Niño 22 months, ₱414 \/t\./,
+    )
     expect(e.summary).toMatch(/Cost at risk, 11 months \(MODELED, 2,000 paths, seed 20261108\): before expected ₱11\.1B, P95 ₱14\.4B, CFaR95 ₱3\.\dB, P\(cost > budget\) 56%; after the proposed actions expected ₱[\d.]+B, .*; budget ₱10\.7B\./)
+    // the cards are the Windows & actions tab's: one line here, each line with its run, its cards and its nearest action month;
+    // the window score and the carry are that tab's too
     for (const s of [l.summary, e.summary]) {
-      expect(s).toContain('Recommendations, Yellow corn (run #14)')
+      expect(s).toContain('Recommendations (on the Windows & actions tab, not on this screen): Yellow corn (run #14) 2 cards, 0 months inside policy, nearest Mar ’27 Layer in 12.0 kt, CFR basis contract, fix futures, medium confidence, approver Head of Procurement.')
+      expect(lineStarting(s, '- Mar ’27: ')).toBeUndefined()
+      expect(s).not.toMatch(/Window score of|Attractiveness by month|Carry \(/)
       noClock(s)
       noHoles(s)
     }
+    // Windows & actions keeps the cards in full beside the calendar
+    const w = strategySummary(strategy, 'windows').summary
+    expect(lineStarting(w, '- Mar ’27: ')).toBeDefined()
+    expect(w).toContain('Recommendations, Yellow corn (run #14): 2 cards on screen')
+    expect(w).not.toContain('not on this screen')
+  })
+
+  it('a calendar row that prints one score for consecutive months reads as a span (a flat row is one item, not twelve)', () => {
+    const flat = { ...strategy, calendar: { ...strategy.calendar, total: strategy.calendar.total.map((_, i) => (i < 9 ? -0.25 : 0.1)) } }
+    expect(strategySummary(flat, 'windows').summary).toContain('Attractiveness by month: Dec ’26 – Aug ’27 −0.25, Sep ’27 – Nov ’27 +0.10.')
   })
 
   it('the demo database’s run: the gated forecast and seasonal signals with their reasons, and each card’s strategy-backtest validation kept apart from its forecast line (decision 2)', () => {
     const s = strategySummary(demo, 'windows').summary
-    expect(s).toContain('gated: Seasonal window — ZC instrument walk-forward (seasonal-window strategy) failed: winRate 64 %, avg $27.95, t = 0.13 — no window counts; Validated model tilt — futures wins at h5: theta rRMSE 1.14, DM p 0.016, 97 origins; Positioning (COT) — COT delayed')
+    expect(s).toContain('gated: Seasonal window — ZC instrument walk-forward (seasonal-window strategy) failed: win rate 64 %, avg $27.95, t = 0.13 — no window counts; Validated model tilt — futures wins at h5: theta rRMSE 1.14, DM p 0.016, 97 origins; Positioning (COT) — COT delayed')
     expect(lineStarting(s, '- Mar ’27: ')).toContain('validation: Strategy backtest: no significant saving vs ratable (p 0.31); forecast: No forecast tilt: futures wins at h5;')
-    expect(lineStarting(s, '- Sep ’27: ')).toContain('validation: Strategy backtest: no significant saving vs ratable (p 0.31); forecast: No forecast tilt: futures wins at h11;')
-    expect(strategySummary(demo, 'evidence').summary).toContain('permutation p 0.31 over 127 circular shifts; not regime-robust.')
+    expect(s).toContain('Later months (one-line rows on screen): Sep ’27 Wait, low confidence, approver Head of Procurement.')
+    // the regime rows that explain 'not regime-robust' (A10)
+    expect(strategySummary(demo, 'evidence').summary).toContain('permutation p 0.31 over 127 circular shifts; not regime-robust; saving ex-regime (Policy ladder + signal tilt): El Niño 22 months, ₱414 /t.')
   })
 
   it('cards in recommend.ts’s shape: the validation the run read (verbatim, whichever kind-forecast chip comes first), the tonnes awaiting approval a month counts, the tranches and a release blackout holding them, each line under its own run', () => {
@@ -1242,14 +1567,34 @@ describe('strategy summary (pure)', () => {
     noClock(s)
   })
 
+  it('A4 and A7: every later month’s brief names month, action, size, instrument, confidence and approver; a card whose approval has ended is closed with no action, never the server’s refusal', () => {
+    const later = { ...layer, id: 801, deliveryMonth: '2027-04', sizeT: 23_600, instrument: 'cfr_basis_fix_futures' as const, confidence: 'low' as const, requiredTier: 'cfo' as const, approvalId: 14, state: 'submitted' as const }
+    const s = strategySummary({ ...strategy, recommendations: [layer, later] }, 'windows').summary
+    expect(lineStarting(s, 'Later months (one-line rows on screen): ')).toBe(
+      `Later months (one-line rows on screen): Apr ’27 Layer in 23.6 kt, CFR basis contract, fix futures, low confidence, approver CFO, approval #14 submitted.`,
+    )
+    // the featured card's approval has been executed: closed, no action — never "Approve is not available from executed"
+    const done = { ...layer, approvalId: 12, state: 'executed' as const, allowedActions: [], blockedReason: 'Approve is not available from executed' }
+    const c = lineStarting(strategySummary({ ...strategy, recommendations: [done] }, 'windows').summary, '- Mar ’27: ')!
+    expect(c).toContain('; executed (approval #12); closed (executed), no action; ')
+    expect(c).not.toContain('not available from')
+    // an open card without an action keeps the server's reason, its remedy in words
+    const blocked = { ...layer, allowedActions: [], blockedReason: 'No reference settle to price a draft: run npm run data:yahoo' }
+    expect(lineStarting(strategySummary({ ...strategy, recommendations: [blocked] }, 'windows').summary, '- Mar ’27: ')).toContain('; no action: No reference settle to price a draft: refresh the market prices (Data Center › Jobs); ')
+  })
+
   it('no run, not judged, no budget and the lines without a decision backtest read as the page says them', () => {
-    const none = strategySummary({ ...strategy, runId: null, recommendations: [], calendar: { months: [], components: [], total: [] }, cfar: null, backtest: null }, 'evidence').summary
-    expect(none).toContain('as of 2026-11-06; no strategy run yet (run procurement.strategy (Data Center → Jobs) or npm run proc:strategy); policy v1')
-    expect(none).toContain('Recommendations: none. No strategy run yet: run procurement.strategy (Data Center → Jobs) or npm run proc:strategy.')
-    expect(none).toContain('Window score: not scored for Yellow corn yet (the strategy job writes it: npm run proc:strategy).')
-    expect(none).toContain('No decision backtest of Yellow corn yet: No strategy backtest is stored for Yellow corn: run npm run proc:backtest -- kind=strategy or npm run proc:strategy -- backtest=yes (the Data Center’s Run now starts the price-forecast backtest, procurement.backtest’s default kind).')
-    expect(none).toContain('Cost at risk: none. No strategy run yet: run procurement.strategy (Data Center → Jobs) or npm run proc:strategy.')
+    const noRun = { ...strategy, runId: null, recommendations: [], calendar: { months: [], components: [], total: [] }, cfar: null, backtest: null }
+    const none = strategySummary(noRun, 'evidence').summary
+    // every remedy said as where the fix lives (A16): no npm command, no job id
+    expect(none).toContain('as of 2026-11-06; no strategy run yet (run the strategy job (Data Center › Jobs)); policy v1')
+    expect(none).toContain('Recommendations: none. No strategy run yet: run the strategy job (Data Center › Jobs).')
+    expect(strategySummary(noRun, 'windows').summary).toContain('Recommendations: none. No strategy run yet: run the strategy job (Data Center › Jobs).')
+    expect(strategySummary(noRun, 'windows').summary).toContain('Window score: not scored for Yellow corn yet (the strategy job writes it: Data Center › Jobs).')
+    expect(none).toContain('No decision backtest of Yellow corn yet: No strategy backtest is stored for Yellow corn: run the decision backtest (Data Center › Jobs: the forecast backtest job’s Decision backtest variant).')
+    expect(none).toContain('Cost at risk: none. No strategy run yet: run the strategy job (Data Center › Jobs).')
     expect(none).not.toContain('`')
+    expect(none).not.toMatch(/npm run|procurement\.(strategy|backtest)/)
     const notJudged = strategySummary({ ...strategy, substitution: { ...strategy.substitution!, current: { ratio: null, verdict: 'indifferent', asOf: null } }, landed: { ...strategy.landed!, budgetPhpT: null } }, 'landed-cost').summary
     expect(notJudged).toContain('Substitution (feed wheat ÷ corn landed): Not judged (no landed price pair at the as-of); switches poultry 0.933, swine 0.959.')
     expect(notJudged).not.toMatch(/Indifferent/)
@@ -1274,7 +1619,7 @@ describe('strategy summary (pure)', () => {
       noClock(s)
     }
     expect(strategySummary(empty, 'windows').summary).toContain('saving vs ratable n/a')
-    expect(strategySummary(empty, 'windows').summary).toContain('Attractiveness by month: Dec ’26 —')
+    expect(strategySummary(empty, 'windows').summary).toContain('Attractiveness by month: Dec ’26 – Nov ’27 —.')
     expect(strategySummary(empty, 'landed-cost').summary).toContain('Landed cost: none for Yellow corn (no reference price).')
   })
 
@@ -1288,9 +1633,18 @@ describe('strategy summary (pure)', () => {
       expect(s.summary).not.toContain('[truncated]')
       expect(utf8(s.summary)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset - 64)
       expect(utf8(resolvedWith('asset', s))).toBeLessThanOrEqual(ANALYST_LIMITS.maxSummaryBytes)
-      expect(s.summary).toMatch(/\n\+\d+ more on screen: (\w{3} ’\d\d Layer in 12\.0 kt; )*\w{3} ’\d\d Layer in 12\.0 kt\./)
       expect(lineStarting(s.summary, 'Notes: ')).toMatch(/ · \+\d+ more caveats$/)
       noHoles(s.summary)
+      if (t.tab === 'windows') {
+        // the nearest month in full, every later month as its one-line row, what they share said once (G1)
+        expect(lineStarting(s.summary, '- Nov ’26: Layer in 12.0 kt (8.0 kt – 16.0 kt), ')).toBeDefined()
+        expect(lineStarting(s.summary, 'Later months ')).toBe(
+          'Later months (one-line rows on screen; all Layer in; CFR basis contract, fix futures, medium confidence, approver Head of Procurement unless noted): Dec ’26 12.0 kt; Jan ’27 12.0 kt; Feb ’27 12.0 kt; Mar ’27 12.0 kt; Apr ’27 12.0 kt; May ’27 12.0 kt; Jun ’27 12.0 kt; Jul ’27 12.0 kt; Aug ’27 12.0 kt; Sep ’27 12.0 kt; Oct ’27 12.0 kt.',
+        )
+      } else {
+        // the other tabs carry the cards as one line, the nearest month as its row
+        expect(s.summary).toContain('Recommendations (on the Windows & actions tab, not on this screen): Yellow corn (run #7) 12 cards, 0 months inside policy, nearest Nov ’26 Layer in 12.0 kt, CFR basis contract, fix futures, medium confidence, approver Head of Procurement.')
+      }
     }
     // a multi-line asset: the room never runs out before the second line is counted and its cards named
     const wheat: StrategyView = { ...big, asset: 'wheat', line: 'milling_wheat', lines: ['milling_wheat', 'feed_wheat'], recommendations: [...cards.map((r) => ({ ...r, line: 'milling_wheat' as const })), ...cards.map((r) => ({ ...r, id: r.id + 100, runId: 8, line: 'feed_wheat' as const }))] }
@@ -1298,7 +1652,82 @@ describe('strategy summary (pure)', () => {
     expect(w).not.toContain('[truncated]')
     expect(w).toContain('Recommendations, Milling wheat (run #7): 12 cards on screen, 0 months inside policy (folded).')
     expect(w).toContain('Recommendations, Feed wheat (run #8): 12 cards on screen, 0 months inside policy (folded).')
-    expect(w).toMatch(/\nOn screen: Nov ’26 Layer in 12\.0 kt; .*Oct ’27 Layer in 12\.0 kt\./)
+    // each line's nearest month in full, every later month listed
+    expect(w.split('\n').filter((l) => l.startsWith('- Nov ’26: '))).toHaveLength(2)
+    const later = w.split('\n').filter((l) => l.startsWith('Later months (one-line rows on screen; all Layer in; '))
+    expect(later).toHaveLength(2)
+    for (const l of later) for (const m of ['Dec ’26', 'Jan ’27', 'Feb ’27', 'Mar ’27', 'Apr ’27', 'May ’27', 'Jun ’27', 'Jul ’27', 'Aug ’27', 'Sep ’27', 'Oct ’27']) expect(l, m).toContain(`${m} 12.0 kt`)
+  })
+
+  it('G1: a two-line asset names every month of both lines — the attributes they share said once, unless noted — and never folds a month counting tonnes awaiting approval, even when the room runs short', () => {
+    const months = ['2026-11', '2026-12', '2027-01', '2027-02', '2027-03', '2027-04', '2027-05', '2027-06', '2027-07', '2027-08', '2027-09', '2027-10']
+    const awaiting25 = { ...awaiting, value: '25,000 t (approval #3)' }
+    const card = (line: 'milling_wheat' | 'feed_wheat', runId: number, m: string, i: number): RecommendationView => ({
+      ...layer,
+      id: 900 + runId * 100 + i,
+      runId,
+      line,
+      deliveryMonth: m,
+      sizeT: 2_000 + 1_000 * i,
+      sizeRangeT: [1_000, 3_000 + 1_000 * i],
+      // the wheat run's mix: the nearest months physical at a fixed price for the Head of Procurement, the rest on basis for the CFO
+      instrument: i < 3 ? ('physical_fixed' as const) : ('cfr_basis_fix_futures' as const),
+      requiredTier: i < 2 ? ('head_procurement' as const) : ('cfo' as const),
+      confidence: 'low' as const,
+      approvalId: null,
+      state: null,
+      evidence: line === 'milling_wheat' && m === '2027-04' ? [...layer.evidence, awaiting25] : layer.evidence,
+    })
+    // feed wheat: four months inside policy (Wait), the rest layered
+    const feed = months.map((m, i) => (i < 2 || i > 9 ? { ...card('feed_wheat', 6, m, i), action: 'wait' as const, sizeT: 0, sizeRangeT: [0, 0] as [number, number], instrument: 'none' as const, allowedActions: [], tranches: { count: 0, cadenceDays: 0, completeBy: '2026-11-12' } } : card('feed_wheat', 6, m, i)))
+    const v: StrategyView = { ...demo, asset: 'wheat', line: 'milling_wheat', lines: ['milling_wheat', 'feed_wheat'], recommendations: [...months.map((m, i) => card('milling_wheat', 7, m, i)), ...feed] }
+    const onScreen = (s: string, line: 'milling_wheat' | 'feed_wheat'): string[] => {
+      const head = `Recommendations, ${line === 'milling_wheat' ? 'Milling wheat' : 'Feed wheat'} (run #`
+      const rows = s.split('\n')
+      const from = rows.findIndex((l) => l.startsWith(head))
+      const to = rows.findIndex((l, k) => k > from && (l.startsWith('Recommendations, ') || l.startsWith('Coverage gap')))
+      return rows.slice(from, to < 0 ? undefined : to)
+    }
+    for (const note of [demo.provenance.note, LONG_NOTE]) {
+      const s = strategySummary({ ...v, provenance: { ...v.provenance, note } }, 'windows').summary
+      expect(s).not.toContain('[truncated]')
+      expect(utf8(s)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset - 64)
+      for (const line of ['milling_wheat', 'feed_wheat'] as const) {
+        const block = onScreen(s, line).join('\n')
+        // every month of the line is named: its featured card, a later-month row or the fold
+        for (const m of months) expect(block, `${line} ${m}`).toContain(monthLabel(m))
+      }
+      // the shared attributes once, the months naming only where they differ
+      const milling = onScreen(s, 'milling_wheat').find((l) => l.startsWith('Later months '))!
+      expect(milling).toMatch(/^Later months \(one-line rows on screen; all Layer in; CFR basis contract, fix futures, low confidence, approver CFO unless noted\): Dec ’26 3\.0 kt \(Fixed-price physical, approver Head of Procurement\); Jan ’27 4\.0 kt \(Fixed-price physical\); Feb ’27 5\.0 kt; /)
+      // the month whose card counts tonnes awaiting approval is always there, with the tonnes and the approval
+      expect(milling).toContain('Apr ’27 7.0 kt, awaiting approval: 25,000 t (approval #3)')
+      expect(onScreen(s, 'feed_wheat').find((l) => l.startsWith('Inside policy: '))).toBe('Inside policy: Nov ’26 Wait; Dec ’26 Wait; Sep ’27 Wait; Oct ’27 Wait.')
+    }
+    // squeezed: a gap table and gate reasons that leave the month lists little room — the queued month stays named in
+    // full, every other month at least in the fold's count with its months
+    const gate = `${'a gate reason the engine words with its figures, its run and the command that refreshes it; '.repeat(4)}`.slice(0, 300)
+    const squeezed: StrategyView = {
+      ...v,
+      provenance: { ...v.provenance, note: LONG_NOTE },
+      calendar: { ...v.calendar, components: v.calendar.components.map((c) => ({ ...c, gated: true, scores: c.scores.map(() => null), gateReason: gate })) },
+      coverageGap: months.map((m, i) => ({ ...v.coverageGap[0], month: m, priceProtectedPct: 10 + i, targetPct: 85, maxPct: 100, p10CapPct: 60, effectiveMinPct: 50, effectiveMaxPct: 60, gapToTargetT: 20_000 + i * 1_000, gapToBandTargetT: 30_000 + i * 1_000, status: 'capped' as const })),
+      recommendations: v.recommendations.map((r) => ({ ...r, text: `${r.text} ${'and a clause the engine adds for the committee reader, with its figures. '.repeat(4)}`, counterArgument: `${r.counterArgument} ${'a longer case against with its figures and dates. '.repeat(4)}` })),
+    }
+    const tight = strategySummary(squeezed, 'windows').summary
+    expect(tight).not.toContain('[truncated]')
+    expect(utf8(tight)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset - 64)
+    const tightMilling = onScreen(tight, 'milling_wheat').find((l) => l.startsWith('Later months '))!
+    expect(tightMilling).toContain('Apr ’27 7.0 kt, awaiting approval: 25,000 t (approval #3)')
+    // every later month either named whole or counted in the fold with its months: the two make the eleven on screen
+    for (const line of ['milling_wheat', 'feed_wheat'] as const) {
+      const rows = onScreen(tight, line)
+      const shown = v.recommendations.filter((r) => r.line === line && r.sizeT > 0).slice(1)
+      const later = rows.find((l) => l.startsWith('Later months '))!
+      const named = shown.filter((r) => new RegExp(`(: |; )${monthLabel(r.deliveryMonth)} `).test(later)).length
+      const folded = Number(/; \+(\d+) more months? \([^)]+\)\.$/.exec(later)?.[1] ?? 0)
+      expect(named + folded, `squeezed ${line}: ${later}`).toBe(shown.length)
+    }
   })
 
   it('worst-case live sets — twelve gap months off target, five windows, long gate reasons and twelve cards on each of two lines — stay within the budget uncut on every tab, a whole card kept for corn', () => {
@@ -1326,17 +1755,17 @@ describe('strategy summary (pure)', () => {
         noHoles(s.summary)
       }
     }
-    // corn on Windows & actions: a card quoted whole, the gap budgeted to whole months and a count, the seasonal line kept
+    // corn on Windows & actions: a card quoted whole, every gap month the table lists, the seasonal line kept
     const w = strategySummary(corn, 'windows').summary
     expect(w.split('\n').filter((l) => l.startsWith('- ')).length).toBeGreaterThanOrEqual(1)
-    expect(lineStarting(w, 'Coverage gap to the reachable target')).toMatch(/; \+\d+ more months\.$/)
+    expect(lineStarting(w, 'Coverage gap to the reachable target')).toMatch(/; Oct ’27 21\.0%\/60% \(band 85%\) gap 31\.0 kt cap 60% below minimum\.$/)
     expect(lineStarting(w, 'Window score of Yellow corn')).toMatch(/; \+\d+ more gated signals\.$/)
     expect(w).toContain('Seasonal windows (')
     // wheat: both lines counted and their cards named, the names shortened to fit
     const ww = strategySummary(wheat, 'windows').summary
     expect(ww).toContain('Recommendations, Milling wheat (run #7): 12 cards on screen')
     expect(ww).toContain('Recommendations, Feed wheat (run #8): 12 cards on screen')
-    expect(ww.split('\n').filter((l) => /^(\+\d+ more on screen|On screen): /.test(l))).toHaveLength(2)
+    expect(ww.split('\n').filter((l) => /^Later months \(one-line rows on screen(; [^)]+)?\): /.test(l))).toHaveLength(2)
     // the longest card shapes recommend.ts writes: every card counting tonnes awaiting approval and basis futures to fix, its
     // tranches held by a release blackout; half the months folded, so the brief names grow too — still uncut on every tab
     const blackout = 'WASDE-678 is due 2026-11-13T17:00:00Z (verified, during or within 24 h of the as-of day): tranches start from 2026-11-14, after the release'
@@ -1557,8 +1986,10 @@ describe('committee report summary (pure)', () => {
     const s = committeeSummary(committeeView()).summary
     expect(s).toContain('Decisions for the committee (3 cards, read-only, validation and savings as the strategy runs stored them):')
     expect(s).toContain(
-      '- Yellow corn, Jan ’27 delivery: Layer in 36.7 kt (29.4 kt – 44.1 kt), Fixed-price physical, medium confidence, Not validated; notional ₱812.7M ($12.8M at 63.65); saving vs ratable −₱3M [−₱8.3M, +₱608.3K], worst case −₱17.9M; window 2026-11-12 → 2026-11-19; requires CFO; against: ',
+      '- Yellow corn, Jan ’27 delivery: Layer in 36.7 kt (29.4 kt – 44.1 kt), Fixed-price physical, medium confidence, Not validated; notional ₱812.7M ($12.8M at 63.65); saving vs ratable −₱3M [−₱8.3M, +₱608.3K], worst case −₱17.9M; window 2026-11-12 → 2026-11-19; agreement 60% (mixed signals); requires CFO; against: ',
     )
+    // the evidence rows the report prints under each card
+    expect(s).toContain('; evidence: supports · ZC 4-year inflation-adjusted percentile: 27th (buy below the 30th)')
     expect(s).toContain('- Milling wheat, Jan ’27 delivery: Layer in 47.2 kt')
     expect(s).toContain('- Soybean meal, Jan ’27 delivery: Layer in 44.7 kt')
     // read-only: no action is named, no allowed action, no blocked reason
@@ -1584,9 +2015,14 @@ describe('committee report summary (pure)', () => {
     // a row whose cells disagree keeps the words per cell
     const mixed = committeeSummary(committeeView({ scorecard: [{ line: 'corn', asset: 'corn', h3: skillAt('corn', 3, 0.93, 0.07, 94), h6: skillAt('corn', 6, 0.97, 0.19, 91), h12: skillAt('corn', 12, 0.9, 0.2, 7) }] })).summary
     expect(lineStarting(mixed, 'Forecast scorecard ')).toContain('Corn: h3 0.93 (p 0.07, n 94, beats futures), h6 0.97 (p 0.19, n 91, not significant), h12 n 7 (under 24, withheld)')
-    expect(s).toContain('Sources and methodology page: 1 derivation, 2 data sources.')
-    // the methodology takes the bytes left after the three whole cards: whole statements, then how many more the page prints
-    expect(lineStarting(s, 'Methodology: ')).toBe(`Methodology: ${committeeView().methodology[0]} +2 more on the page.`)
+    // the derivations the Sources page prints, named with their figure
+    expect(s).toContain('Sources and methodology page: 1 derivation (Group requirement, Nov 2026 – Oct 2027 (P50) = 3,160,000 t), 2 data sources.')
+    // the methodology takes the bytes left after the three whole cards: every statement whole at the demo's size
+    expect(lineStarting(s, 'Methodology: ')).toBe(`Methodology: ${committeeView().methodology.join(' ')}`)
+    // a p-value two decimals would print as 0.00 reads '< 0.01' (A16)
+    const tiny = committeeSummary(committeeView({ scorecard: [{ line: 'corn', asset: 'corn', h3: skillAt('corn', 3, 1.215, 0.0004, 99), h6: null, h12: null }] })).summary
+    expect(lineStarting(tiny, 'Forecast scorecard ')).toContain('h3 1.22 (p < 0.01, n 99')
+    expect(tiny).not.toMatch(/p 0\.00\b/)
     noHoles(s)
   })
 
@@ -1683,8 +2119,11 @@ describe('committee report summary (pure)', () => {
     // every card is still named; the notes and the sets are budgeted to whole items and a count
     for (const name of ['Yellow corn, Jan ’27', 'Milling wheat, Jan ’27', 'Soybean meal, Jan ’27']) expect(s.summary).toContain(`- ${name}`)
     expect(lineStarting(s.summary, 'Notes: ')).toMatch(/\+\d+ more caveats$/)
-    expect(lineStarting(s.summary, 'Forecast scorecard ')).toMatch(/\+\d+ more lines\.$/)
-    expect(lineStarting(s.summary, 'Methodology: ')).toMatch(/(\+\d+ more on the page\.|on the page, not quoted here\.)$/)
+    // every scorecard line quoted whole, or counted
+    const board = lineStarting(s.summary, 'Forecast scorecard ')!
+    if (!/\+\d+ more lines?\.$/.test(board)) for (const [l] of lines) expect(board).toContain(`${l === 'corn' ? 'Corn' : l === 'milling_wheat' ? 'Milling wheat' : l === 'feed_wheat' ? 'Feed wheat' : l === 'soymeal' ? 'SBM' : l === 'malt' ? 'Malt' : l === 'sugar' ? 'Sugar' : l === 'molasses' ? 'Molasses' : 'Ethanol'}`)
+    // whole statements while they fit, then the count; at 8 KB the seven long statements may all fit
+    expect(lineStarting(s.summary, 'Methodology: ')).toMatch(/(\+\d+ more on the page\.|on the page, not quoted here\.|Statement 7: [^+]*)$/)
     // the demo-sized view keeps every card whole
     const demo = committeeSummary(committeeView())
     expect(demo.summary).not.toContain('[truncated]')
@@ -1866,5 +2305,56 @@ describe('committee report readings shared by the page and its summary (pure)', 
     expect(lineStarting(s, 'Six numbers: ')).toContain('PPV YTD n/a (Withheld — Yellow corn has delivered contracts this fiscal year that could not be priced);')
     expect(lineStarting(s, 'Exposure ')).toContain('P(cost > budget) n/a (Not computed — no group mark on or before 2026-11-12).')
     noHoles(s)
+  })
+})
+
+describe('derivation drawer summary (pure, A11)', () => {
+  const req = fixture['/derivations/req_corn_12m'] as unknown as Derivation
+  const fx = fixture['/derivations/fx_budget_rate'] as unknown as Derivation
+
+  it('publishes the derivation the drawer shows: label, value and range, state, tier, formula, compact inputs and each source once, in the drawer’s own formats', () => {
+    const s = derivationSummary(fx)
+    expect(s.label).toBe(derivationLabel(fx))
+    expect(s.label).toBe(`Derivation open — ${fx.label}`)
+    const rows = s.summary.split('\n')
+    // the label is the entry's own ('[Derivation open — …]'); the first line opens with the figure
+    expect(rows[0]).toMatch(/^Derivation drawer open over the page — the figure the user opened \(the label above\): \d/)
+    expect(rows[0]).toContain(`(${TIER_LABEL[fx.confidence]})`)
+    expect(rows[0]).toContain(' MODELED')
+    expect(lineStarting(s.summary, 'Formula: ')).toBe(`Formula: ${fx.formula.replace(/\s+/g, ' ').trim()}`)
+    const inputs = lineStarting(s.summary, 'Inputs (value, tier): ')!
+    for (const i of fx.inputs) expect(inputs).toContain(`${i.label} `)
+    expect(inputs).toContain(` (${fx.inputs[0].tier})`)
+    // a source shared by several inputs is listed once
+    const sources = lineStarting(s.summary, 'Sources: ')!
+    for (const src of [...fx.inputs.map((i) => i.source), ...fx.sources]) expect(sources.split(src.name).length - 1).toBeLessThanOrEqual(1)
+    expect(summaryDigest(derivationSummary(structuredClone(fx)).summary)).toBe(summaryDigest(s.summary))
+    noHoles(s.summary)
+    noClock(s.summary)
+  })
+
+  it('says a client figure over the model, the scale prior, the horizon band and the Ask SMC question when the derivation carries them', () => {
+    const s = derivationSummary(bigDerivation).summary
+    expect(s).toContain('opened (the label above): 63.50 ₱/$ CLIENT FIGURE (range 63.17 ₱/$ – 64.11 ₱/$)')
+    expect(s).toContain('Client figure entered 2026-11-10 by CFO (Treasury books the budget at the October strip average); modeled value 63.65 ₱/$.')
+    expect(s).toContain('Scale prior: 60 ₱/$ – 66 ₱/$ a year (the range of the year’s spot)')
+    expect(s).toContain('Forecast band (defines P10 / P90): ±5% at 1 month → ±20% at 12 → ±30% at 24.')
+    expect(s).toContain('Ask SMC: Which forward points does group treasury book the budget at, and on which day of the month?.')
+    noHoles(s)
+    expect(derivationSummary(req).label).toBe(`Derivation open — ${req.label}`)
+  })
+
+  it('fits its reserve whatever it carries — inputs and sources budgeted to whole items and a count — so layout, page and drawer stay under the cap', () => {
+    const huge: Derivation = { ...bigDerivation, inputs: [...bigDerivation.inputs, ...bigDerivation.inputs, ...bigDerivation.inputs], formula: 'x'.repeat(3000), label: 'L'.repeat(400) }
+    const d = derivationSummary(huge)
+    expect(utf8(`[${d.label}]\n${d.summary}`) + 2).toBeLessThanOrEqual(DERIVATION_RESERVE_BYTES)
+    expect(lineStarting(d.summary, 'Inputs (value, tier): ')).toMatch(/; \+\d+ more inputs\.$/)
+    expect(lineStarting(d.summary, 'Formula: ')!.length).toBeLessThan(500)
+    expect(d.label.length).toBeLessThan(160)
+    // the page budgets leave the reserve: the largest page summary, the layout and the drawer together digest under the cap
+    const page = { label: 'Book — Coverage & MTM', summary: 'p'.repeat(PAGE_SUMMARY_MAX_BYTES.group) }
+    expect(utf8(resolvedWith('group', page, d))).toBeLessThanOrEqual(ANALYST_LIMITS.maxSummaryBytes)
+    const asset = { label: 'Strategy — Corn · Landed cost', summary: 'p'.repeat(PAGE_SUMMARY_MAX_BYTES.asset) }
+    expect(utf8(resolvedWith('asset', asset, d))).toBeLessThanOrEqual(ANALYST_LIMITS.maxSummaryBytes)
   })
 })

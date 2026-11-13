@@ -9,7 +9,7 @@ import type { PageContextValue } from './context'
 
 // Compact text descriptions of what a page shows, sent to the assistant as
 // page context. PURE: built only from the data the page already rendered.
-// Kept well under the 4 KB the server accepts.
+// Kept well under the 8 KB the server accepts (ASSISTANT_LIMITS.maxSummaryBytes).
 
 export const SUMMARY_MAX_CHARS = 3800
 

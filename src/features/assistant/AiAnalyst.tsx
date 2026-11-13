@@ -30,8 +30,11 @@ export interface AiAnalystProps {
   className?: string
 }
 
-/** Sections whose readings are keyed by the asset in focus; group pages (overview, portfolio, procurement book/report) share one reading. */
-const ASSET_ROUTE = /^\/(markets|quant|macro|intelligence|procurement\/(requirements|outlook|strategy))/
+/**
+ * Sections whose readings are keyed by the asset in focus; group pages (overview, portfolio, procurement book/report) share
+ * one reading — except the Book's Coverage & MTM tab, whose summary reads the ladder of the line in focus (A6).
+ */
+const ASSET_ROUTE = /^\/(markets|quant|macro|intelligence|procurement\/(requirements|outlook|strategy|book\/coverage))/
 
 export function AiAnalyst(props: AiAnalystProps) {
   const a = useAssistant()

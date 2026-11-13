@@ -14,6 +14,7 @@ import { PROC_ACTIONS, PROC_COMMODITIES, type ProcAction, type ProcState } from 
 import type { ApprovalRow, BookView, CoverageCell } from '@shared/procurement-views'
 import type { AssetId } from '@shared/universe'
 import { SettingsProvider } from '../../../store/settings-context'
+import { AssistantCtx, createRegistry } from '../../assistant/context'
 import fixture from '../__fixtures__/smc-demo.json'
 import { DerivationProvider } from '../components/derivation-context'
 import type { BookTab } from '../tabs'
@@ -76,6 +77,36 @@ function mount(tab: BookTab) {
     </QueryClientProvider>,
   )
   return Object.assign(result, { qc })
+}
+
+/** The page mounted under an assistant registry: what it publishes to the assistant and the AI analyst is read back from it. */
+function mountPublishing(tab: BookTab) {
+  const registry = createRegistry()
+  const controls = { isOpen: false, open: () => {}, close: () => {}, toggle: () => {}, registry }
+  /** The page entries published now (one expected) and the summary of the last. */
+  const published = () => registry.getSnapshot().filter((e) => e.layer === 'page')
+  // Every page summary the registry emitted, in order, from before the first render (N13: a tab's first context is its
+  // final one — one lookup, one digest).
+  const history: string[] = []
+  registry.subscribe(() => {
+    const s = published().at(-1)?.summary
+    if (s != null && history.at(-1) !== s) history.push(s)
+  })
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  const result = render(
+    <QueryClientProvider client={qc}>
+      <SettingsProvider>
+        <MemoryRouter initialEntries={['/procurement/book']}>
+          <AssistantCtx.Provider value={controls}>
+            <DerivationProvider>
+              <BookPage tab={tab} />
+            </DerivationProvider>
+          </AssistantCtx.Provider>
+        </MemoryRouter>
+      </SettingsProvider>
+    </QueryClientProvider>,
+  )
+  return Object.assign(result, { published, summary: () => published().at(-1)?.summary ?? '', history: () => [...history] })
 }
 
 /** The server's sentence for an action refused from a state with no transition (governance.ts sentenceFor, invalid_transition). */
@@ -316,6 +347,43 @@ describe('Book · Coverage & MTM', () => {
     expect(screen.queryByRole('group', { name: 'Requirement line' })).toBeNull()
   })
 
+  it('publishes what the tab shows to the assistant (A6): the line of its switch, its ladder month by month and the month drilled into, in one page entry', async () => {
+    localStorage.setItem('gid.asset', 'wheat')
+    const m = mountPublishing('coverage')
+    const lines = await screen.findByRole('group', { name: 'Requirement line' })
+    await waitFor(() => expect(m.summary()).toContain('Coverage ladder on screen: Milling wheat (the tab'))
+    expect(m.published()).toHaveLength(1)
+    expect(m.published()[0].label).toBe('Book — Coverage & MTM')
+    expect(m.summary()).toContain('Ladder by month (price-protected % of P50, corridor, status): Nov ’26 ')
+    expect(m.summary()).toContain('No month drilled into')
+    // the line switch moves the summary with it
+    fireEvent.click(within(lines).getByRole('button', { name: 'Feed wheat' }))
+    await waitFor(() => expect(m.summary()).toContain('Coverage ladder on screen: Feed wheat (the tab'))
+    // a drilled month is read as the panel shows it; closing it says so
+    fireEvent.click(screen.getAllByRole('button', { name: /^Nov ’26:/ })[0])
+    await waitFor(() => expect(m.summary()).toContain('Month drilled into on screen: Nov ’26'))
+    fireEvent.click(within(screen.getByRole('region', { name: 'Rows linked to Nov ’26' })).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(m.summary()).toContain('No month drilled into'))
+    expect(m.published()).toHaveLength(1)
+  })
+
+  it('publishes the tab’s final context on its first render (N13): Coverage & MTM with the line of its switch and Approvals with its filter, each set once', async () => {
+    localStorage.setItem('gid.asset', 'wheat')
+    const cov = mountPublishing('coverage')
+    await screen.findByRole('group', { name: 'Requirement line' })
+    await waitFor(() => expect(cov.summary()).toContain('Coverage ladder on screen: Milling wheat (the tab'))
+    expect(cov.history()).toHaveLength(1)
+    expect(cov.history()[0]).toContain('No month drilled into')
+    cleanup()
+    const appr = mountPublishing('approvals')
+    await waitFor(() => expect(appr.summary()).toContain('Approvals on screen: filter Open'))
+    expect(appr.history()).toHaveLength(1)
+    // the opening state never stands in for what the tab reports: a filter change still moves the summary
+    fireEvent.click(within(screen.getByRole('group', { name: 'Approval state' })).getByRole('button', { name: 'All' }))
+    await waitFor(() => expect(appr.summary()).toContain('Approvals on screen: filter All'))
+    expect(appr.history()).toHaveLength(2)
+  })
+
   it('shows served ladders when the registers are empty, and drops the Modeled chip from a ladder of plan and actual months', async () => {
     const corn = book.ladders.find((l) => l.commodity === 'corn')!
     served = async () => ({
@@ -447,6 +515,30 @@ describe('Book · Approvals', () => {
     mount('approvals')
     expect(await screen.findByText('#1')).toBeInTheDocument()
     expect(screen.queryByText('#4')).toBeNull()
+  })
+
+  it('publishes the queue as it stands to the assistant (A7): the filter on screen, a row kept after an action closed with no action, never the server’s refusal', async () => {
+    const approved = book.approvals.find((r) => r.id === 4)!
+    const executed = servedTerminal(approved, 'executed')
+    const m = mountPublishing('approvals')
+    await screen.findByText('#4')
+    await waitFor(() => expect(m.summary()).toContain('Approvals on screen: filter Open, 4 of 7 rows (3 more under Closed), newest first; actions as Desk (buyer).'))
+    expect(m.summary()).toContain('- #4 SBM 11,000 t AR CFR')
+    // execute #4: it stays in view under Open, and the summary says so with its new state
+    post.mockResolvedValueOnce({ data: executed })
+    served = async () => ({ data: { ...book, approvals: book.approvals.map((r) => (r.id === 4 ? executed : r)) } })
+    fireEvent.click(within(screen.getByText('#4').closest('tr') as HTMLElement).getByRole('button', { name: 'Execute' }))
+    const form = screen.getByRole('form', { name: 'Execute approval #4' })
+    fireEvent.change(within(form).getByLabelText('Reason'), { target: { value: 'Vessel nominated' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(m.summary()).toContain('— executed (kept in view after this session’s action), '))
+    expect(m.summary()).toMatch(/- #4 [^\n]*closed \(executed\), no action\./)
+    expect(m.summary()).not.toContain('not available from')
+    // another filter: the summary follows it
+    fireEvent.click(screen.getByRole('button', { name: 'All' }))
+    await waitFor(() => expect(m.summary()).toContain('Approvals on screen: filter All, 7 of 7 rows, newest first;'))
+    expect(m.summary()).not.toContain('kept in view')
+    expect(m.published()).toHaveLength(1)
   })
 
   it('keeps the row of an open form rendered when a refetch serves it executed before the confirmation lands (the acting guard), then keeps it', async () => {

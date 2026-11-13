@@ -8,7 +8,7 @@ import { createContext, useContext, useEffect, useId, useMemo, type DependencyLi
 export interface PageContextValue {
   /** Short name of what is on screen, e.g. "Gold butterfly (c0−2·c1+c2)". */
   label: string
-  /** Compact text of the figures on screen (kept under ~4 KB). */
+  /** Compact text of the figures on screen (the resolved context is capped at ASSISTANT_LIMITS.maxSummaryBytes, 8 KB). */
   summary: string
 }
 

@@ -6,8 +6,11 @@ export const ASSISTANT_LIMITS = {
   maxTurns: 20,
   /** Longest user message accepted, in characters. */
   maxQuestionChars: 4000,
-  /** Longest on-screen summary accepted from the client, in UTF-8 bytes. */
-  maxSummaryBytes: 4096,
+  /**
+   * Longest on-screen summary accepted from the client, in UTF-8 bytes: the resolved page context (the layout layer, the
+   * page's summary and an open derivation drawer's). The analyst shares it (ANALYST_LIMITS.maxSummaryBytes).
+   */
+  maxSummaryBytes: 8192,
 } as const
 
 export interface AssistantTurn {

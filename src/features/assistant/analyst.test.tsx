@@ -47,7 +47,7 @@ function Page({ label, summary }: { label: string; summary: string }) {
   return <h1>{label}</h1>
 }
 
-function mount(usageData: AssistantUsage | null = usage(), withProvider = true, page = { label: 'Scanner · Gold', summary: 'Ranked opportunities: 3 BUY, best z +2.1' }) {
+function mount(usageData: AssistantUsage | null = usage(), withProvider = true, page = { label: 'Scanner · Gold', summary: 'Ranked opportunities: 3 BUY, best z +2.1' }, route = '/quant') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   if (usageData) qc.setQueryData(['assistant', 'usage'], usageData)
   const tree = (
@@ -59,7 +59,7 @@ function mount(usageData: AssistantUsage | null = usage(), withProvider = true, 
   return render(
     <QueryClientProvider client={qc}>
       <SettingsProvider>
-        <MemoryRouter initialEntries={['/quant']}>{withProvider ? <AssistantProvider>{tree}</AssistantProvider> : tree}</MemoryRouter>
+        <MemoryRouter initialEntries={[route]}>{withProvider ? <AssistantProvider>{tree}</AssistantProvider> : tree}</MemoryRouter>
       </SettingsProvider>
     </QueryClientProvider>,
   )
@@ -129,6 +129,24 @@ describe('<AiAnalyst />', () => {
     expect(await screen.findByText('Stale · data changed')).toBeTruthy()
     expect(screen.getByText('Three outright signals, none validated')).toBeTruthy()
     expect(screen.getByRole('button', { name: /Read this page/ })).toBeTruthy()
+  })
+
+  it('keys the Book’s Coverage & MTM reading by the commodity in focus (its summary reads the ladder of that line); the other Book tabs share one reading', async () => {
+    localStorage.setItem('gid.asset', 'soymeal')
+    answerGet({ status: 'stale', analysis: null, estimateUsd: null, model: 'm' })
+    post.mockResolvedValue({ data: { status: 'fresh', analysis: analysis({ route: '/procurement/book/coverage', asset: 'soymeal' }), cached: false, monthSpendUsd: 0.5, capUsd: 10 } satisfies AnalystReadResponse })
+    mount(usage(), true, { label: 'Book — Coverage & MTM', summary: 'Coverage ladder on screen: Soybean meal' }, '/procurement/book/coverage')
+    fireEvent.click(await screen.findByRole('button', { name: /Read this page/ }))
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    expect((post.mock.calls[0][1] as { route: string; asset?: string }).asset).toBe('soymeal')
+    // the free lookup carries the asset too
+    expect(get.mock.calls.some(([u, o]) => String(u).includes('/ai/analyst/read') && JSON.stringify(o ?? {}).includes('soymeal'))).toBe(true)
+    cleanup()
+    post.mockClear()
+    mount(usage(), true, { label: 'Book — Approvals', summary: 'Approvals on screen: filter Open' }, '/procurement/book/approvals')
+    fireEvent.click(await screen.findByRole('button', { name: /Read this page/ }))
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    expect((post.mock.calls[0][1] as { asset?: string }).asset).toBeUndefined()
   })
 
   it('a 402 from the server shows the budget message with a link to Settings', async () => {

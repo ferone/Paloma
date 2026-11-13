@@ -78,8 +78,10 @@ export function generate(req: AnalystReadRequest, s: Scope, model: string, fallb
   const p = (async (): Promise<AiAnalysis> => {
     const glossary = retrieve(`${req.page.summary} ${req.page.label}`, s.route, { budgetTokens: ANALYST_LIMITS.glossaryTokens, maxQuestionMatches: 3 })
     const page = pageBlock({ route: s.route, title: req.page.label, asset: s.asset ?? undefined, summary: req.page.summary })
-    const today = (deps.now?.() ?? new Date()).toISOString().slice(0, 10)
-    const messages = buildAnalystMessages({ blocks: s.blocks, page, glossary: glossary.text, today })
+    // The request's instant reaches the prompt only (the Manila date, the pages' UTC as-of; Stage 12, G4): the cache key
+    // (cacheKey) and the summary digest never read the clock, so a reading stays fresh across the date line.
+    const now = deps.now?.() ?? new Date()
+    const messages = buildAnalystMessages({ blocks: s.blocks, page, glossary: glossary.text, today: now.toISOString().slice(0, 10), now })
     let error = 'OpenRouter request failed'
     const r = await chat(messages, {
       apiKey: env.openrouterKey,

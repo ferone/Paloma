@@ -5,8 +5,9 @@ import type { ChatMessage } from '../openrouter.js'
 import type { ContextBlock } from '../context.js'
 
 // System prompt for the site-wide assistant. Rules first (scope, language,
-// trust boundary, honesty about data), then the glossary excerpt, then the
-// server's trusted data, then the fenced page context.
+// trust boundary, honesty about data), then the date, the glossary excerpt, the
+// server's trusted data and the fenced page context. Given the request's instant,
+// the date is the one in Manila and the prompt says so (Stage 12, A16).
 
 const assetLine = (assets: readonly AssetId[]) =>
   assets
@@ -36,13 +37,37 @@ STYLE. Concise markdown: short paragraphs, bullets for steps, **bold** for the k
 
 ADVICE. The platform is advisory and executes nothing. Only when you give a view on a specific trade (whether or how to put it on now), end with one short line saying it is not investment advice. Do not add the disclaimer to purely educational answers.`
 
+/** The group buys for the Philippines: the chat's "today" is the date in Manila (UTC+8 all year, no daylight saving). */
+export const ASSISTANT_TIME_ZONE = 'Asia/Manila'
+
+const MANILA_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: ASSISTANT_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' })
+
+/** The calendar date in Manila at `now`, as YYYY-MM-DD (16:00 UTC is already the next day there). PURE. */
+export function manilaDate(now: Date): string {
+  const part = (type: Intl.DateTimeFormatPartTypes) => MANILA_DAY.formatToParts(now).find((p) => p.type === type)?.value ?? ''
+  return `${part('year')}-${part('month')}-${part('day')}`
+}
+
+/**
+ * The prompt's "Today is …" sentence: given the request's instant, the Manila date, said as such, and that the pages' "as of"
+ * dates are UTC dates, with the UTC date now — before 08:00 in Manila a page's as-of reads a day behind (Stage 12, G4);
+ * else `today` as given. PURE.
+ */
+export function todaySentence(input: { today: string; now?: Date }): string {
+  if (!input.now) return `Today is ${input.today}.`
+  return `Today is ${manilaDate(input.now)}, the date in Manila (${ASSISTANT_TIME_ZONE}). The pages' "as of" dates are UTC dates; the UTC date now is ${input.now.toISOString().slice(0, 10)}.`
+}
+
 export interface PromptInput {
   /** Conversation so far; the last item is the user's question. */
   turns: AssistantTurn[]
   glossary: string
   blocks: ContextBlock[]
   page: string
+  /** The date the prompt states when `now` is not given (YYYY-MM-DD, as the caller computed it). */
   today: string
+  /** The request's instant: when given, the prompt states the Manila date and says so (Stage 12, A16). */
+  now?: Date
   web: boolean
 }
 
@@ -52,7 +77,7 @@ export function buildSystemPrompt(input: Omit<PromptInput, 'turns'>): string {
     : '(no server data blocks for this page)'
   return [
     ASSISTANT_RULES,
-    `Today is ${input.today}.${input.web ? ' Web search is enabled for this message: you may use current web results for news and context, cite them inline as markdown links, and still never override the platform figures.' : ' Web search is off: rely on the data below.'}`,
+    `${todaySentence(input)}${input.web ? ' Web search is enabled for this message: you may use current web results for news and context, cite them inline as markdown links, and still never override the platform figures.' : ' Web search is off: rely on the data below.'}`,
     `## PLATFORM GLOSSARY (authoritative rules of this app)\n${input.glossary}`,
     `## SERVER DATA (trusted, from the platform's database)\n${data}`,
     `## PAGE CONTEXT\n${input.page}`,

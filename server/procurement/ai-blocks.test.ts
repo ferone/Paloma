@@ -1,18 +1,25 @@
 // The procurement block provider (Stage 10, S10-1; data/scratch/stage10/facts.md decisions 1–8) on
 // in-memory databases: the block names per route (each base path, a tab path, an unknown path), the
 // module switch, the group pages ignoring the asset, an asset without a line (its asset blocks; a
-// group block on its page still built), the 1,300-character cap, the allowed URLs (cited and
+// group block on its page still built), the 2,400-character cap, the allowed URLs (cited and
 // printed; a URL leaving with the line it backs), MODELED and DEMO wording, 'Track record building'
 // below 24 scored origins, an empty database naming each fix, serverBlocks reaching the provider,
 // release cuts that never read a vintage — or a late row of one — before its publication, the data
 // dates that do not move with the clock, each view read at most once per call, every line of a
 // multi-line asset in its own rows (the seeded wheat and sugar, and a hand-built three-line view with
 // long cards and chips), the overview's next actions and regime kept, and no fetch, child process
-// or write. The seeded database is the procurement demo seed (server/procurement/seed-demo.ts, the
-// e2e's) plus one strategy run, with WASDE, PSD and GAIN rows inserted by hand.
+// or write. Stage 12 (data/scratch/stage12/facts-ai.md): the operator remedies said where they live
+// (A16), the GAIN head's report dates, the policy's alerts one per row (A3), the newest audit rows
+// (A2), every card in brief and the nearest action card in full with its evidence (A4), the landed
+// cost under every FX mode the tab offers, a lock included (A1), and the fan's history named for what
+// it is beside the newest settle of the covering contract (A8). The seeded database is the procurement
+// demo seed (server/procurement/seed-demo.ts, the e2e's) plus one strategy run, with WASDE, PSD and
+// GAIN rows inserted by hand.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_PERSONA, DEFAULT_POLICY, PROC_COMMODITIES, commoditiesForAsset, monthRange, type ProcCommodityId } from '../../shared/procurement.js'
+import { DEFAULT_PERSONA, DEFAULT_POLICY, PROC_COMMODITIES, addMonths, commoditiesForAsset, monthOf, monthRange, type ProcCommodityId } from '../../shared/procurement.js'
 import type { FanView, OutlookView, StrategyView } from '../../shared/procurement-views.js'
+import { MACRO_REFRESH_ACTION, dataRefreshAction, releaseAction } from '../../shared/procurement/dataApi.js'
+import { DRIVER_FIX } from '../../shared/procurement/drivers.js'
 import type { ReleaseRow } from '../../shared/procurement/releases.js'
 import { UNIVERSE, type AssetId } from '../../shared/universe.js'
 import { serverBlocks } from '../ai/assistant/context.js'
@@ -25,6 +32,7 @@ import {
   PROC_BLOCK_MAX_CHARS,
   PROC_BLOCK_NAMES,
   PROC_ROUTE_BLOCKS,
+  bookExposureBlock,
   cotPositioningBlock,
   fitBlockText,
   forecastScorecardBlock,
@@ -32,20 +40,25 @@ import {
   gainExcerptsBlock,
   isProcAllowedUrl,
   noLineBlock,
+  plainRemedy,
   policyStatusBlock,
   pricesCurveBlock,
   procPageOf,
   procurementBlocks,
   readWasdeBalance,
   recommendationsBlock,
+  seasonalityBlock,
   withFix,
   type ProcPage,
 } from './ai-blocks.js'
+import { coverageFor } from './coverage.js'
 import { upsertDocument, upsertReleases } from './data/repo.js'
 import { GAIN_DOWNLOAD_URL } from './data/gain.js'
 import { seedDemo } from './seed-demo.js'
+import { FX_FIX } from './fx.js'
+import { EMPTY_REQUIREMENTS_NOTE } from './requirements.js'
 import { getRecommendation } from './strategy/repo.js'
-import { runStrategy } from './strategy/service.js'
+import { STRATEGY_BACKTEST_FIX, STRATEGY_RUN_FIX, runStrategy } from './strategy/service.js'
 import * as views from './views.js'
 
 // Every child-process entry point is wrapped: the provider must reach none of them.
@@ -105,8 +118,10 @@ const ALL_CALLS: [string, AssetId][] = [
     ['/procurement/strategy/evidence', a],
   ]),
 ]
-/** How a reason names its fix: a command, a job, a Data Center path, an API write, the user action, or that none fills it. */
-const NAMES_FIX = /npm run|Data Center|procurement\.[a-z.]+|macro\.refresh|no job fills|No command fills|proc:seed-demo|enter (?:the supplier contract|plan volumes|contracts)|commodity switch/
+/** How a reason names its fix: a job, a Data Center path, the Settings form, an administrator, the demo seed, the user action, or that none fills it. */
+const NAMES_FIX = /Data Center|procurement\.[a-z.]+|macro\.refresh|no job fills|No command fills|seed the demo book|Settings ›|an administrator|enter (?:the supplier contract|plan volumes|contracts)|commodity switch/
+/** An operator command or an API write a block must never print (Stage 12, A16): it says where the fix lives instead. */
+const OPERATOR_COMMAND = /npm run|DB_PATH=|\b(?:PUT|POST) \/api\//
 const namesOf = (page: ProcPage): string[] => PROC_ROUTE_BLOCKS[page].map((k) => PROC_BLOCK_NAMES[k])
 const blockOf = (blocks: readonly ContextBlock[], name: string): ContextBlock => {
   const b = blocks.find((x) => x.name === name)
@@ -258,6 +273,32 @@ describe('routes, names and the text contract (pure)', () => {
     expect(withFix('needs 96 months of contract history; 95 available.', 'npm run proc:backtest -- line=sugar')).toBe('needs 96 months of contract history; 95 available — npm run proc:backtest -- line=sugar')
     expect(noLineBlock('Prices & curve', 'gold')).toEqual({ name: 'Prices & curve', present: false, asOf: null, text: 'PRICES & CURVE: not available (Gold has no procurement requirement line; the commodity switch picks one).', urls: [] })
   })
+
+  it('plainRemedy says each operator remedy where it lives: the Data Center job by its listed name, the budget form, an administrator, the demo seed as an operator step (Stage 12, A16)', () => {
+    const cases: [string, string][] = [
+      [STRATEGY_RUN_FIX, 'run procurement.strategy (Data Center › Jobs)'],
+      [FX_FIX, 'run marketdata.yahoo (Yahoo PHP=X) or procurement.data.refresh (BSP) (Data Center › Jobs)'],
+      [MACRO_REFRESH_ACTION, 'run macro.refresh (Data Center › Jobs)'],
+      [dataRefreshAction('gain'), 'run procurement.data.refresh (Data Center › Jobs)'],
+      [DRIVER_FIX, 'run procurement.data.refresh (Data Center › Jobs)'],
+      [releaseAction('wasde'), 'run procurement.data.refresh (Data Center › Jobs), which reads the last two WASDE months (the full history is an operator backfill)'],
+      [releaseAction('nass'), 'run procurement.data.refresh (Data Center › Jobs) — needs USDA_NASS_API_KEY (Settings → API keys)'],
+      [EMPTY_REQUIREMENTS_NOTE, 'No requirements yet: seed the demo book (an operator step, demo database only) or enter plan volumes'],
+      [`${views.OUTLOOK_NO_LIVE_NOTE} -- line=sugar`, 'no live forecast yet — run procurement.forecast (Data Center › Jobs)'],
+      [STRATEGY_BACKTEST_FIX, 'run procurement.backtest, its Decision backtest variant (Data Center › Jobs)'],
+      ['no budget row for 2026-12 set on or before 2026-11-13 — POST /api/procurement/budgets/from-strip', 'no budget row for 2026-12 set on or before 2026-11-13 — build the budget in Settings › Procurement policy › Budgets from the strip'],
+      ['no landed-cost parameters for corn:US or corn:* — PUT /api/procurement/landed-params', 'no landed-cost parameters for corn:US or corn:* — an administrator sets the landed-cost parameters'],
+      ['the seasonal windows come from quant.recompute (Data Center → Jobs)', 'the seasonal windows come from quant.recompute (Data Center › Jobs)'],
+      ['the contract history is stored by npm run data:yahoo', 'the contract history is stored by marketdata.yahoo (Data Center › Jobs)'],
+    ]
+    for (const [served, words] of cases) {
+      expect(plainRemedy(served), served).toBe(words)
+      expect(plainRemedy(words), `idempotent: ${words}`).toBe(words)
+    }
+    // a sentence without a command comes back unchanged, its arrows between months included
+    const plain = 'Soybean meal 2027-01 → 2027-11: price-protected 0.0 % of P50 is below the 90.0 % minimum — 42,922 t to fix'
+    expect(plainRemedy(plain)).toBe(plain)
+  })
 })
 
 /** An Outlook view with a futures fan at origin 2026-10 (history 2026-05 → 2026-10, twelve forecast months). */
@@ -332,6 +373,7 @@ function stressView(base: StrategyView): StrategyView {
       evidence: [
         { kind: 'value' as const, label: 'SB 4-year inflation-adjusted percentile', value: long('35th percentile'), asOf: '2026-11-05', stance: 'neutral' as const, modeled: false, source: 'test' },
         { kind: 'carry' as const, label: 'Carry (curve vs physical carry)', value: long('spread'), asOf: '2026-11-05', stance: 'contradicts' as const, modeled: true, source: 'test' },
+        { kind: 'cot' as const, label: 'Managed-money net position (SUGAR)', value: long('crowded long'), asOf: '2026-11-03', stance: 'contradicts' as const, modeled: false, source: 'test' },
       ],
     })),
   )
@@ -374,14 +416,44 @@ describe('the outlook builders (pure, a view in, a block out)', () => {
     expect(pricesCurveBlock({ asset: 'barley', outlook: malt }).text).toMatch(/^PRICES & CURVE: not available \(Malt has no fan: .*no job fills it\)\.$/)
     const sugar = outlook({ asset: 'sugar', line: 'sugar', runId: null, fans: { usdT: null, landedPhpT: null }, emptyReason: 'needs 96 months of contract history; 95 available' })
     expect(forecastScorecardBlock(sugar).text).toBe(
-      'FORECAST SCORECARD: not available (needs 96 months of contract history; 95 available — the contract history is stored by npm run data:yahoo; then npm run proc:backtest -- line=sugar and npm run proc:forecast -- line=sugar (Data Center → Jobs → procurement.backtest, procurement.forecast)).',
+      'FORECAST SCORECARD: not available (needs 96 months of contract history; 95 available — the contract history is stored by marketdata.yahoo; then run procurement.backtest, then procurement.forecast (Data Center › Jobs)).',
     )
+  })
+
+  it('Prices & curve names the fan’s history for what it is (a month’s mean close of the covering contract) and carries the newest settle of the contract covering the as-of month, dated', () => {
+    const settle = { contract: 'ZCZ26', date: '2026-11-11', price: 432.25, unit: '¢/bu', usdT: 432.25 * UNIVERSE.corn.tonneFactor! }
+    const b = pricesCurveBlock({ asset: 'corn', outlook: outlook({ latestSettle: settle }) })
+    expect(b.text).toContain('the last observed month 2026-10 $187.0 /t (the mean close of ZCZ26, the contract covering 2026-10, over that month: a monthly mean, not a settle)')
+    expect(b.text).toContain('Price now: latest settle ZCZ26 432.25 ¢/bu = $170.2 /t on 2026-11-11 (the contract covering 2026-11)')
+    // the head is dated by the newest figure it states: the settle, not the run's data
+    expect(b.asOf).toBe('2026-11-11')
+    // an older server sends no field: nothing said about a settle, the block dated by the run
+    const old = pricesCurveBlock({ asset: 'corn', outlook: outlook() })
+    expect(old.text).not.toContain('latest settle')
+    expect(old.asOf).toBe('2026-10-30')
+    // no fan (sugar below 96 months) but a stored settle: the price still reaches the AI, the fan's absence said with its remedy
+    const sugar = outlook({ asset: 'sugar', line: 'sugar', runId: null, fans: { usdT: null, landedPhpT: null }, emptyReason: 'needs 96 months of contract history; 95 available', latestSettle: { contract: 'SBH27', date: '2026-11-11', price: 14.83, unit: '¢/lb', usdT: 14.83 * UNIVERSE.sugar.tonneFactor! } })
+    const s = pricesCurveBlock({ asset: 'sugar', outlook: sugar })
+    expect(s).toMatchObject({ present: true, asOf: '2026-11-11' })
+    expect(s.text).toContain('Price now of Sugar (domestic, SRA-regulated) (read by Molasses (Ginebra), Ethanol (bought-in, Ginebra)): latest settle SBH27 14.83 ¢/lb = $326.9 /t on 2026-11-11 (the contract covering 2026-11).')
+    expect(s.text).toContain('World reference only: ICE No. 11 is a world reference only')
+    expect(s.text).toContain('Not shown: needs 96 months of contract history; 95 available — the contract history is stored by marketdata.yahoo; then run procurement.backtest, then procurement.forecast (Data Center › Jobs).')
+    // malt: no future, no settle, still not available
+    expect(pricesCurveBlock({ asset: 'barley', outlook: outlook({ asset: 'barley', line: 'malt', runId: null, fans: { usdT: null, landedPhpT: null }, emptyReason: views.OUTLOOK_MALT_REASON, latestSettle: null }) }).present).toBe(false)
+  })
+
+  it('Forecast scorecard prints a DM p-value as the page and the page summary do (N9): two decimals, < 0.01 where two decimals read 0.00', () => {
+    const row = { ...outlook().leaderboard[0], method: 'ensemble' as const, rrmseVsFutures: 0.93, ci: [0.88, 0.98] as [number, number], dmP: 0.004, n: 30 }
+    const b = forecastScorecardBlock(outlook({ leaderboard: [row, { ...row, method: 'ets' as const, dmP: 0.0712 }], scoredOrigins: 30, trackRecordBuilding: false }))
+    expect(b.text).toContain('ensemble 0.93 [0.88, 0.98], DM p < 0.01, cover80 80%, n 30')
+    expect(b.text).toContain('ets 0.93 [0.88, 0.98], DM p 0.07, cover80 80%, n 30')
+    expect(b.text).not.toMatch(/< 0\.001|DM p 0\.\d{3}/)
   })
 
   it('Prices & curve: the fan at h1, h3, h6 and h12 beside the futures-implied strip, the last observed month, and the landed fan MODELED when built', () => {
     const b = pricesCurveBlock({ asset: 'corn', outlook: outlook() })
     expect(b).toMatchObject({ present: true, asOf: '2026-10-30', urls: [] })
-    expect(b.text).toContain('last observed 2026-10 $187.0 /t')
+    expect(b.text).toContain('the last observed month 2026-10 $187.0 /t')
     expect(b.text).toContain('h1 2026-11 $168.0 /t · $176.0 /t · $184.0 /t, futures $177.0 /t')
     expect(b.text).toContain('h12 2027-10 $157.0 /t · $187.0 /t · $195.0 /t, futures $188.0 /t')
     expect(b.text).toContain('Landed PHP/t fan: landed PHP/t fan not built: no budget USD/PHP rate.')
@@ -397,7 +469,9 @@ describe('the other builders (pure)', () => {
     const fwd = { mid: 64.111, indicative: true, asOf: '2026-11-06', source: 'strip' }
     const none = freightFxBlock({ spot: null, budget, forward12m: fwd, proxies: [], missing: ['FRT_GULF_JAPAN'] })
     expect(none.present).toBe(false)
-    expect(none.text).toMatch(/^FREIGHT & FX: not available \(no USD\/PHP spot and no freight proxy stored — run npm run data:yahoo .*npm run proc:data/)
+    expect(none.text).toBe(
+      'FREIGHT & FX: not available (no USD/PHP spot and no freight proxy stored — run marketdata.yahoo (Yahoo PHP=X) or procurement.data.refresh (BSP) (Data Center › Jobs); procurement.data.refresh (Data Center › Jobs) stores the AgTransport freight proxies).',
+    )
     const spot = { currency: 'USD' as const, toPhp: 63.04, usdPhp: 63.04, kind: 'spot' as const, asOf: '2026-11-11', source: 'BSP weighted average (USDPHP_BSP)' }
     const b = freightFxBlock({ spot, budget, forward12m: fwd, proxies: [{ id: 'FRT_GULF_JAPAN', label: 'Ocean freight, US Gulf → Japan', unit: 'USD/t', source: 'agtransport', value: 76, date: '2026-10-01' }], missing: [] })
     expect(b).toMatchObject({ present: true, asOf: '2026-11-11', urls: ['https://www.bsp.gov.ph/', 'https://agtransport.usda.gov/'] })
@@ -409,11 +483,61 @@ describe('the other builders (pure)', () => {
     const policy = { version: 1, setAt: '2026-11-10T00:00:00Z', setBy: 'system', note: null, policy: DEFAULT_POLICY }
     const b = policyStatusBlock({ policy, lines: [{ line: 'corn', status: 'no_requirement', cover3m: null, cover12m: null, breachMonths: 0 }], alerts: [], requirementsAsOf: null })
     expect(b.present).toBe(false)
-    expect(b.text).toMatch(/proc:seed-demo.*procurement\.mark/)
-    const held = policyStatusBlock({ policy, lines: [{ line: 'corn', status: 'below_min', cover3m: 80, cover12m: 45, breachMonths: 5 }], alerts: [{ severity: 'breach', text: 'Yellow corn 2027-01: price-protected 51.5 % of P50 is below the 90.0 % minimum', asOf: '2026-11-11' }], requirementsAsOf: '2026-11-10' })
+    expect(b.text).toMatch(/seed the demo book.*procurement\.mark \(Data Center › Jobs\) raises the alerts/)
+    expect(b.text).not.toMatch(OPERATOR_COMMAND)
+    const held = policyStatusBlock({
+      policy,
+      lines: [{ line: 'corn', status: 'below_min', cover3m: 80, cover12m: 45, breachMonths: 5, ladderMonths: 25, breachMonths12: 4 }],
+      alerts: [{ severity: 'breach', text: 'Yellow corn 2027-01: price-protected 51.5 % of P50 is below the 90.0 % minimum', asOf: '2026-11-11', line: 'corn', month: '2027-01' }],
+      requirementsAsOf: '2026-11-10',
+    })
     expect(held).toMatchObject({ present: true, asOf: '2026-11-11' })
-    expect(held.text).toContain('Corn: below minimum, cover 80% / 45%, 5 breaching months on the ladder.')
-    expect(held.text).toContain('Open alerts (procurement.mark): 1 (1 breach, 0 watch, 0 info).')
+    // G2: each count says the span it counts over — the whole ladder, then the next 12 months the status reads
+    expect(held.text).toContain('Corn: below minimum, cover 80% / 45%, 5 breaching months on the 25-month ladder (4 in the next 12).')
+    expect(held.text).toContain('Open alerts (procurement.mark): 1 (1 breach, 0 watch, 0 info); the newest of each severity follow, one per row.')
+    // the alert itself, a row with its severity and the day it was raised
+    expect(bodyOf(held)).toContain('Yellow corn 2027-01: price-protected 51.5 % of P50 is below the 90.0 % minimum [breach, raised 2026-11-11].')
+    // N10: the hard rules in one short row, the policy's own values, kept (never a detail the overflow rule drops)
+    const h = DEFAULT_POLICY.hardRules
+    expect(h.capAtP10).toBe(true)
+    expect(bodyOf(held)).toContain(`Hard rules: P10 cap (never overridable); value buy ≤ ${h.valuePctBuy}th / restrict ≥ ${h.valuePctRestrict}th percentile; time trigger ${h.timeTriggerBizDays} business days; origin ≤ ${Math.round(h.originMaxShare * 100)}%.`)
+    expect(held.text).not.toContain('more lines on the page')
+    expect(held.text).not.toContain('Not listed above')
+    // a view that does not carry the spans says 'on the ladder' and nothing more (never a guessed horizon); none at all says so
+    const spanless = policyStatusBlock({ policy, lines: [{ line: 'corn', status: 'below_min', cover3m: 80, cover12m: 45, breachMonths: 5 }, { line: 'soymeal', status: 'in_band', cover3m: 92, cover12m: 60, breachMonths: 0, ladderMonths: 25, breachMonths12: 0 }], alerts: [], requirementsAsOf: '2026-11-10' })
+    expect(spanless.text).toContain('Corn: below minimum, cover 80% / 45%, 5 breaching months on the ladder; SBM: in band, cover 92% / 60%, no breaching month.')
+    expect(spanless.text).not.toMatch(/in the next 12\)|-month ladder/)
+  })
+
+  it('Policy status lists the newest alerts of each severity one per row, whole, the rest counted by severity and line with their months; the hard rules yield first', () => {
+    const policy = { version: 1, setAt: '2026-11-10T00:00:00Z', setBy: 'system', note: null, policy: DEFAULT_POLICY }
+    const lines = [
+      { line: 'corn' as const, status: 'below_min' as const, cover3m: 80, cover12m: 45, breachMonths: 5 },
+      { line: 'soymeal' as const, status: 'below_min' as const, cover3m: 63, cover12m: 20, breachMonths: 11 },
+    ]
+    const breach = (line: ProcCommodityId, month: string, asOf: string) => ({ severity: 'breach' as const, text: `${labelOf(line)} ${month}: price-protected 0.0 % of P50 is below the 30.0 % minimum of the M7-9 band — 15,045 t to fix`, asOf, line, month })
+    // In the store's order (newest raised first); a later-raised breach sits behind older ones to prove the sort by day.
+    const alerts = [
+      { severity: 'watch' as const, text: 'Yellow corn: ZCZ26 settle 176.47 USD/t on 2026-11-11 sits at the 27th percentile — at or below the 30th: cover may go to the band maximum', asOf: '2026-11-12', line: 'corn' as const, month: null },
+      ...monthRange('2027-01', 7).map((m) => breach('soymeal', m, '2026-11-10')),
+      breach('corn', '2027-04', '2026-11-11'),
+      { severity: 'info' as const, text: 'Yellow corn 2027-07: the P10 cap (25.0 %) sits below the M7-9 band minimum (30.0 %); not a breach by itself', asOf: '2026-11-10', line: 'corn' as const, month: '2027-07' },
+    ]
+    const b = policyStatusBlock({ policy, lines, alerts, requirementsAsOf: '2026-11-10' })
+    const rows = bodyOf(b).filter((r) => /\[(breach|watch|info), raised \d{4}-\d{2}-\d{2}\]\.$/.test(r))
+    // five breaches, the corn one raised a day later first, then the watch and the info: every row whole
+    expect(rows.map((r) => r.slice(0, 20))).toEqual(['Yellow corn 2027-04:', ...monthRange('2027-01', 4).map((m) => `Soybean meal ${m}`), 'Yellow corn: ZCZ26 s', 'Yellow corn 2027-07:'])
+    for (const r of rows) expect(alerts.some((a) => r.startsWith(a.text)), r).toBe(true)
+    expect(b.text).toContain('Not listed above: 3 more open alerts — 3 breach — SBM 3 (2027-05 → 2027-07).')
+    expect(b.text.length).toBeLessThanOrEqual(PROC_BLOCK_MAX_CHARS)
+    // Many long alerts: rows stay whole (never cut), the rest is counted, the hard rules (a detail) yield first.
+    const long = monthRange('2026-11', 13).map((m) => ({ ...breach('soymeal', m, '2026-11-10'), text: `${breach('soymeal', m, '2026-11-10').text}; ${'the corridor holds the policy minimum of the band over every month ahead '.repeat(3)}` }))
+    const full = policyStatusBlock({ policy, lines, alerts: long, requirementsAsOf: '2026-11-10' })
+    expect(full.text.length).toBeLessThanOrEqual(PROC_BLOCK_MAX_CHARS)
+    const fullRows = bodyOf(full).filter((r) => r.endsWith('[breach, raised 2026-11-10].'))
+    expect(fullRows.length).toBeGreaterThan(0)
+    for (const r of fullRows) expect(long.some((a) => r === `${a.text.replace(/\s+/g, ' ').trim().replace(/[\s.;:,]+$/, '')} [breach, raised 2026-11-10].`), r).toBe(true)
+    expect(full.text).toMatch(new RegExp(`Not listed above: ${13 - fullRows.length} more open alerts — ${13 - fullRows.length} breach — SBM ${13 - fullRows.length} \\(`))
   })
 
   it('COT positioning frames cotBlock: the decision-5 head line, its Source line naming a URL outside the allowed list dropped, and a not-available text naming macro.refresh (or that no market exists)', () => {
@@ -429,7 +553,7 @@ describe('the other builders (pure)', () => {
     expect(b.text.split('\n')).toEqual(['COT POSITIONING — Corn (Yellow corn), data through 2026-11-03', 'CFTC DISAGGREGATED FUTURES-ONLY COT — CBOT Corn, positions as of 2026-11-03.', 'Managed money net +0.5% of OI.'])
     for (const u of printedUrls(b.text)) expect(isProcAllowedUrl(u), u).toBe(true)
     expect(cotPositioningBlock('corn', { ...cot, present: false, asOf: null, text: 'CFTC COT (CORN): not available (not fetched yet).', urls: [] }).text).toBe(
-      'COT POSITIONING: not available (CFTC COT (CORN) not fetched yet — npm run macro:refresh (Data Center → Jobs → macro.refresh)).',
+      'COT POSITIONING: not available (CFTC COT (CORN) not fetched yet — run macro.refresh (Data Center › Jobs)).',
     )
     expect(cotPositioningBlock('barley').text).toBe('COT POSITIONING: not available (Barley has no CFTC market; no job fills it).')
   })
@@ -444,10 +568,11 @@ describe('the other builders (pure)', () => {
     expect(b.text).toContain('not necessarily official U.S. government policy')
     expect(b.text).toContain('GAIN RP2026-0030, Philippines: Grain and Feed Update, 2026-09-23: "Post forecasts corn imports at 3.1 million metric tons')
     expect(b.asOf).toBe('2026-09-23')
+    // The head gives each report's own date: 'data through' alone would date an older report by the newest (Stage 12, A16).
+    expect(b.text.split('\n')[0]).toBe('GAIN EXCERPTS — Corn (Yellow corn), reports of 2026-09-23, 2026-09-17 and 2026-04-29, data through 2026-09-23')
+    expect(gainExcerptsBlock({ asset: 'corn', excerpts: excerpts.slice(2), stored: 3 }).text.split('\n')[0]).toBe('GAIN EXCERPTS — Corn (Yellow corn), report of 2026-04-29, data through 2026-04-29')
     expect(gainExcerptsBlock({ asset: 'barley', excerpts: [], stored: 3 }).text).toMatch(/hold none on Barley .*no job fills it\)\.$/)
-    expect(gainExcerptsBlock({ asset: 'corn', excerpts: [], stored: 0 }).text).toBe(
-      'GAIN EXCERPTS: not available (No GAIN report is stored yet — npm run proc:data -- source=gain (Data Center → Jobs → procurement.data.refresh)).',
-    )
+    expect(gainExcerptsBlock({ asset: 'corn', excerpts: [], stored: 0 }).text).toBe('GAIN EXCERPTS: not available (No GAIN report is stored yet — run procurement.data.refresh (Data Center › Jobs)).')
   })
 
   it('a URL rides with its line: an excerpt dropped by the overflow rule takes its document URL with it', () => {
@@ -512,6 +637,7 @@ describe('the provider on an empty database', () => {
         expect(b.urls).toEqual([])
         expect(b.text.startsWith(`${b.name.toUpperCase()}: not available (`), b.text).toBe(true)
         expect(b.text, `${route} ${asset} ${b.name}`).toMatch(NAMES_FIX)
+        expect(b.text, `${route} ${asset} ${b.name}`).not.toMatch(OPERATOR_COMMAND)
         expect(b.text.length).toBeLessThanOrEqual(PROC_BLOCK_MAX_CHARS)
       }
     }
@@ -554,7 +680,8 @@ describe('the provider on the seeded demo database', () => {
     vi.setSystemTime(new Date(CLOCK))
   })
 
-  it('each base path, a tab path and an unknown path answer their page’s names, every text within 1,300 characters, every URL allowed', () => {
+  it('each base path, a tab path and an unknown path answer their page’s names, every text within 2,400 characters, every URL allowed', () => {
+    expect(PROC_BLOCK_MAX_CHARS).toBe(2400)
     for (const [route, page] of [
       ['/procurement', 'overview'],
       ['/procurement/report', 'overview'],
@@ -639,6 +766,213 @@ describe('the provider on the seeded demo database', () => {
     expect(blockOf(blocks, 'Landed cost').text.split('\n')[0]).toContain('Milling wheat, the line in focus; Feed wheat not on this panel')
   })
 
+  it('Landed cost names its default view and carries, under every FX mode the tab offers, the figure the page shows for that choice (the lock included once a counted USD contract carries one)', () => {
+    const phpFig = (x: number): string => `₱${Math.round(x).toLocaleString('en-US')} /t`
+    const check = (asset: AssetId): void => {
+      const b = blockOf(procurementBlocks(ROUTES.strategy, asset), 'Landed cost')
+      const base = views.strategyView(asset, null, 'spot', { persona: DEFAULT_PERSONA }).landed
+      if (!base) return
+      expect(b.text.split('\n')[0], asset).toContain(`default view: ${base.origin} at spot, delivery `)
+      const modes = bodyOf(b).find((r) => r.startsWith('Under each FX rate the tab offers'))
+      expect(modes, `${asset}: ${b.text}`).toBeDefined()
+      for (const mode of ['budget', 'forward', 'spot', 'locked'] as const) {
+        const page = views.strategyView(asset, null, mode, { persona: DEFAULT_PERSONA }).landed!
+        // the page's figure for that choice, and the rate it was served at (a forward standing in for an absent lock, said);
+        // N7: the mode named as the rate it is ('at the budget rate 63.651: …'), never read as a second budget
+        const served = page.fxMode !== mode ? ` (${page.fxMode} stands in)` : ''
+        expect(modes, `${asset} ${mode}`).toContain(`at the ${mode} rate${served} ${page.fx.usdPhp.toFixed(3)}: ${phpFig(page.totalPhpT)}`)
+      }
+      expect(modes, asset).not.toMatch(/(?:: |; )budget \d/)
+      expect(bodyOf(b).some((r) => r.startsWith(`By origin at the spot rate (landed PHP/t, duty): `)), asset).toBe(true)
+    }
+    for (const asset of ['corn', 'wheat', 'soymeal'] as const) check(asset)
+    // A lock: a USD contract the ladder counts in the delivery month carries fxRateLocked; the block reads it as the page does.
+    const s = views.strategyView('corn', null, 'spot', { persona: DEFAULT_PERSONA })
+    const month = addMonths(monthOf(s.asOf), 1)
+    const cell =coverageFor({ commodity: 'corn', asOf: s.asOf }).ladders.find((l) => l.commodity === 'corn')?.cells.find((c) => c.month === month)
+    const usd = getDb().prepare(`SELECT id FROM proc_contracts WHERE commodity = 'corn' AND currency = 'USD' AND id IN (${(cell?.contractIds ?? []).map(() => '?').join(', ') || "''"})`).all(...(cell?.contractIds ?? [])) as { id: string }[]
+    expect(usd.length, 'a USD corn contract counted in the delivery month').toBeGreaterThan(0)
+    const before = getDb().prepare('SELECT fx_rate_locked AS r FROM proc_contracts WHERE id = ?').get(usd[0].id) as { r: number | null }
+    try {
+      getDb().prepare('UPDATE proc_contracts SET fx_rate_locked = 62.95 WHERE id = ?').run(usd[0].id)
+      const page = views.strategyView('corn', null, 'locked', { persona: DEFAULT_PERSONA }).landed!
+      expect(page.fxMode).toBe('locked')
+      const modes = bodyOf(blockOf(procurementBlocks(ROUTES.strategy, 'corn'), 'Landed cost')).find((r) => r.startsWith('Under each FX rate the tab offers'))!
+      expect(modes).toContain(`at the locked rate ${page.fx.usdPhp.toFixed(3)}: ${phpFig(page.totalPhpT)}`)
+      expect(modes).toContain(`the tonnage-weighted locked rate of ${usd[0].id}`)
+    } finally {
+      getDb().prepare('UPDATE proc_contracts SET fx_rate_locked = ? WHERE id = ?').run(before.r, usd[0].id)
+    }
+  })
+
+  it('Policy status says the span of each breach count (G2): the whole ladder the summary counts over and the next 12 months the status reads, alike from the overview and the book', () => {
+    const b = blockOf(procurementBlocks(ROUTES.overview, 'corn'), 'Policy status')
+    const book = views.bookView({ persona: DEFAULT_PERSONA })
+    let pinned = 0
+    for (const l of book.ladders) {
+      const n = l.summary.breaches
+      if (n === 0) continue
+      const next12 = l.cells.slice(0, 12).filter((c) => c.breaches.length > 0).length
+      expect(b.text, l.commodity).toContain(`${PROC_COMMODITIES[l.commodity].short}: `)
+      expect(b.text, l.commodity).toContain(`${n} breaching month${n === 1 ? '' : 's'} on the ${l.cells.length}-month ladder (${next12} in the next 12)`)
+      pinned++
+    }
+    expect(pinned).toBeGreaterThan(0)
+    expect(b.text).not.toContain('over the next 12 months (a breach beats a binding P10 cap beats in band; cover')
+    // one block from both adapters: the overview's line fields and the book's cells count the same spans
+    expect(b).toEqual(blockOf(procurementBlocks(ROUTES.book, 'corn'), 'Policy status'))
+  })
+
+  it('Recommendations fits a multi-line asset by whole items, each line in its own budget (G1, N8): a card on the approval queue is never folded, the rest counted with their months, no row cut inside a clause', () => {
+    const base = views.strategyView('wheat', null, 'spot', { persona: DEFAULT_PERSONA })
+    const template = base.recommendations.find((r) => r.sizeT > 0) ?? base.recommendations[0]
+    const awaiting = { kind: 'coverage' as const, label: 'Awaiting approval', value: '25,000 t (approval #3)', asOf: '2026-11-12', stance: 'neutral' as const, modeled: false, source: 'test' }
+    const chip = (label: string, stance: 'supports' | 'neutral' | 'absent') => ({ kind: 'cot' as const, label, value: `${'a dated reading with its figures, 1,234.5 USD/t over 3 months and its source; '.repeat(2)}the end`, asOf: '2026-11-05', stance, modeled: false, source: 'test' })
+    const months = monthRange('2026-11', 12)
+    const cards = (line: ProcCommodityId, runId: number) =>
+      months.map((m, k) => ({
+        ...template,
+        id: 70_000 + runId * 100 + k,
+        runId,
+        line,
+        deliveryMonth: m,
+        action: 'layer' as const,
+        sizeT: 10_000 + 1_000 * k,
+        clips: [],
+        approvalId: null,
+        state: null,
+        evidence: [chip('Absent signal', 'absent'), chip('Positioning', 'neutral'), chip('Cover', 'supports'), ...(line === 'milling_wheat' && m === '2027-04' ? [awaiting] : [])],
+      }))
+    const v: StrategyView = {
+      ...base,
+      lines: ['milling_wheat', 'feed_wheat'],
+      recommendations: [...cards('milling_wheat', 7), ...cards('feed_wheat', 6)],
+      provenance: { ...base.provenance, source: 'proc_strategy_runs #7 (milling_wheat 2026-11-12), #6 (feed_wheat 2026-11-12) · proc_recommendations' },
+    }
+    const b = recommendationsBlock(v)
+    expect(b.present).toBe(true)
+    expect(b.text.length).toBeLessThanOrEqual(PROC_BLOCK_MAX_CHARS)
+    const body = bodyOf(b)
+    for (const line of v.lines) {
+      const lbl = labelOf(line)
+      const briefs = body.find((r) => r.startsWith(`${lbl} cards by month`))!
+      expect(briefs, lbl).toBeDefined()
+      // every month either listed whole or counted in '+N more cards (months)': the count and the listed months make twelve
+      const listed = months.filter((m) => new RegExp(`(: |; )${m} `).test(briefs))
+      const folded = /; \+(\d+) more cards? \(([^)]+)\)\.$/.exec(briefs)
+      expect(listed.length + Number(folded?.[1] ?? 0), briefs).toBe(12)
+      // whole items only: no brief, clause or chip cut (the engine's own '…' ranges aside)
+      for (const r of body.filter((x) => x.startsWith(lbl) && !x.includes('strongest case against'))) expect(r, r).not.toMatch(/…\.$/)
+      // each line has its own rows
+      for (const head of [`${lbl} (run #`, `${lbl}, featured card `, `${lbl}, evidence of `, `${lbl}, strongest case against `]) expect(body.some((r) => r.startsWith(head)), head).toBe(true)
+    }
+    // the month whose card counts tonnes awaiting approval is always there, with the tonnes and the approval
+    expect(body.find((r) => r.startsWith('Milling wheat cards by month'))).toMatch(/(: |; )2027-04 15,000 t \(counts 25,000 t awaiting approval #3\)(;|\.$)/)
+    // the evidence row keeps whole chips, the ones that took a stance before a signal that took none
+    const evidence = body.find((r) => r.startsWith('Milling wheat, evidence of '))!
+    if (evidence.includes('Absent signal')) expect(evidence.indexOf('Absent signal')).toBeGreaterThan(Math.max(evidence.indexOf('Positioning'), evidence.indexOf('Cover')))
+  })
+
+  it('Book exposure lists the newest six audit rows, highest id first, whatever order the view serves them in', () => {
+    const b = views.bookView({ persona: DEFAULT_PERSONA })
+    expect(b.audit.rows.length).toBeGreaterThan(6)
+    const line = (x: ContextBlock): string => bodyOf(x).find((r) => r.startsWith('Audit, the newest '))!
+    const served = bookExposureBlock(b)
+    const reversed = bookExposureBlock({ ...b, audit: { ...b.audit, rows: [...b.audit.rows].reverse() } })
+    expect(line(reversed)).toBe(line(served))
+    const ids = [...line(served).matchAll(/#(\d+) \d{4}-\d{2}-\d{2} /g)].map((m) => Number(m[1]))
+    const top = b.audit.rows.map((r) => r.id).sort((x, y) => y - x).slice(0, 6)
+    expect(ids).toEqual(top)
+    expect(line(served)).toContain(`the newest 6 of ${b.audit.verify?.rows ?? b.audit.rows.length} rows (highest id first)`)
+  })
+
+  it('Recommendations: every card in brief (month, action, tonnes, instrument, confidence, approver) and each line’s nearest action card in full with its evidence chips', () => {
+    for (const asset of ['corn', 'soymeal'] as const) {
+      const s = views.strategyView(asset, null, 'spot', { persona: DEFAULT_PERSONA })
+      const body = bodyOf(blockOf(procurementBlocks(ROUTES.strategy, asset), 'Recommendations'))
+      for (const line of s.lines) {
+        const cards = s.recommendations.filter((r) => r.line === line)
+        if (cards.length === 0) continue
+        const briefs = body.find((r) => r.startsWith(`${labelOf(line)} cards by month`))
+        expect(briefs, `${asset} ${line}`).toBeDefined()
+        for (const r of cards) expect(briefs, `${line} ${r.deliveryMonth}`).toContain(r.deliveryMonth)
+        expect(briefs).toMatch(/ confidence/)
+        expect(briefs).toMatch(/ approves/)
+        const top = cards.find((r) => r.sizeT > 0 || r.approvalId != null)
+        if (!top) continue
+        const full = body.find((r) => r.startsWith(`${labelOf(line)}, featured card ${top.deliveryMonth}: `))!
+        expect(full).toMatch(/cover [\d.]+% → target [\d.]+% \(corridor /)
+        expect(full).toMatch(/notional (₱[\d.]+[KMB]?|not priced)/)
+        expect(full).toMatch(/agreement \d+% of the live signal weight/)
+        const evidence = body.find((r) => r.startsWith(`${labelOf(line)}, evidence of ${top.deliveryMonth}: `))!
+        expect(evidence).toMatch(/\[(supports|contradicts|neutral|absent), (\d{4}-\d{2}-\d{2}|undated)\]/)
+      }
+    }
+  })
+
+  it('the Strategy page’s eight blocks share one prompt (A15): no national-share check there, no carry read beside its carry chip, three windows when the walk-forward failed', () => {
+    // The national-share sanity check stays on the Requirements page.
+    expect(blockOf(procurementBlocks(ROUTES.requirements, 'corn'), 'Requirements & coverage').text).toContain('National share (sanity check)')
+    expect(blockOf(procurementBlocks(ROUTES.strategy, 'corn'), 'Requirements & coverage').text).not.toContain('National share')
+    const base = views.strategyView('corn', null, 'spot', { persona: DEFAULT_PERSONA })
+    const carry: NonNullable<StrategyView['carry']> = { spreadUsdT: 5.12, physicalCarryUsdT: 12.43, verdict: 'buy_deferred_paper', trending: false, modeled: true, asOf: '2026-11-11' }
+    const chip = { kind: 'carry' as const, label: 'ZCZ26 → ZCH27 spread vs physical carry', value: '+5.12 USD/t over 3 months vs physical carry 12.43 USD/t', asOf: '2026-11-11', stance: 'contradicts' as const, modeled: true, source: 'test' }
+    const value = { kind: 'value' as const, label: 'ZC 4-year inflation-adjusted percentile', value: '27th percentile: 176.47 USD/t (ZCZ26 settle, 2026-11-11)', asOf: '2026-11-11', stance: 'supports' as const, modeled: false, source: 'test' }
+    const withChip = { ...base, carry, recommendations: base.recommendations.map((r) => ({ ...r, evidence: [value, chip] })) }
+    const withoutChip = { ...withChip, recommendations: withChip.recommendations.map((r) => ({ ...r, evidence: [value] })) }
+    const both = pricesCurveBlock({ asset: 'corn', strategy: withChip })
+    expect(both.text).toContain('Yellow corn — ZCZ26 → ZCH27 spread vs physical carry: +5.12 USD/t over 3 months vs physical carry 12.43 USD/t (MODELED) [contradicts, 2026-11-11].')
+    expect(both.text).not.toContain('Carry read of')
+    const alone = pricesCurveBlock({ asset: 'corn', strategy: withoutChip })
+    expect(alone.present).toBe(true)
+    expect(alone.text).toContain('Carry read of Yellow corn (MODELED): curve carry +$5.1 /t vs physical carry $12.4 /t over the spread')
+    // Windows whose instrument walk-forward failed feed no signal: three listed, the rest counted; passed ones list five.
+    const windows = monthRange('2026-11', 6).map((m, k) => ({ entryMonth: m, exitMonth: m, meanPct: -1 - k, winRate: 0.7, years: 15, oos: 'failed' as const }))
+    const seasonal = { envelope: [], current: null, monthTicks: [], windows, unit: '% (ZC.out)', provenance: { source: 'test', asOf: '2026-11-11' } }
+    const failed = seasonalityBlock({ ...base, seasonal })
+    expect(failed.text).toMatch(/seasonal windows \(% \(ZC\.out\); the mean price move over the window, its own sign\): 2026-11 → 2026-11 −1\.0 %, won 70% of 15 years; 2026-12 → 2026-12 −2\.0 %, won 70% of 15 years; 2027-01 → 2027-01 −3\.0 %, won 70% of 15 years; \+3 more; instrument walk-forward failed/)
+    const passed = seasonalityBlock({ ...base, seasonal: { ...seasonal, windows: windows.map((w) => ({ ...w, oos: 'passed' as const })) } })
+    expect(passed.text).toContain('2027-03 → 2027-03 −5.0 %, won 70% of 15 years; +1 more; instrument walk-forward passed')
+  })
+
+  it('a line that repeats another line’s reading word for word names that line instead (A15): the value chip off one settle, the same gated signals and seasonal windows', () => {
+    const base = views.strategyView('wheat', null, 'spot', { persona: DEFAULT_PERSONA })
+    const value = (label: string) => ({ kind: 'value' as const, label, value: '35th percentile: 218.44 USD/t (ZWZ26 settle, 2026-11-11)', asOf: '2026-11-11', stance: 'neutral' as const, modeled: false, source: 'test' })
+    const lines = commoditiesForAsset('wheat')
+    const v: StrategyView = {
+      ...base,
+      carry: null,
+      recommendations: lines.map((line, i) => ({ ...base.recommendations[0], id: 9000 + i, line, evidence: [value(line === 'feed_wheat' ? 'ZW 4-year inflation-adjusted percentile (proxy)' : 'ZW 4-year inflation-adjusted percentile')] })),
+    }
+    const prices = bodyOf(pricesCurveBlock({ asset: 'wheat', strategy: v }))
+    expect(prices).toContain('Milling wheat — ZW 4-year inflation-adjusted percentile: 35th percentile: 218.44 USD/t (ZWZ26 settle, 2026-11-11) [neutral, 2026-11-11].')
+    expect(prices).toContain('Feed wheat — ZW 4-year inflation-adjusted percentile (proxy): the same reading as Milling wheat [neutral, 2026-11-11].')
+    // Seasonality: both lines read the ZW instrument, so the second line's gated signals and windows name the first.
+    const calendar = {
+      months: ['2026-11'],
+      components: [
+        { key: 'value' as const, label: 'Value', weight: 1, scores: [0], gated: false, gateReason: null },
+        { key: 'seasonal' as const, label: 'Seasonal window', weight: 1, scores: [null], gated: true, gateReason: 'ZW instrument walk-forward failed: OOS edge insufficient' },
+      ],
+      total: [0],
+    }
+    const windows = [{ entryMonth: '2026-11', exitMonth: '2026-11', meanPct: -2.2, winRate: 0.75, years: 16, oos: 'failed' as const }]
+    const runs = lines.map((line, i) => ({ line, runId: 20 + i, asOf: '2026-11-12', summary: { calendar, windows } }))
+    const seasonal = { envelope: [], current: null, monthTicks: [], windows, unit: '% (ZW.out)', provenance: { source: 'test', asOf: '2026-11-11' } }
+    const body = bodyOf(seasonalityBlock({ ...v, line: 'milling_wheat', seasonal }, runs))
+    expect(body).toContain('Milling wheat gated: Seasonal window — ZW instrument walk-forward failed: OOS edge insufficient.')
+    expect(body).toContain('Feed wheat gated: as Milling wheat (the same instrument).')
+    expect(body).toContain('Milling wheat seasonal windows (% (ZW.out); the mean price move over the window, its own sign): 2026-11 → 2026-11 −2.2 %, won 75% of 16 years; instrument walk-forward failed (a window feeds the signal only when it passed).')
+    expect(body).toContain('Feed wheat seasonal windows: as Milling wheat (the same instrument).')
+    // A different reading keeps its own words.
+    const other = bodyOf(seasonalityBlock({ ...v, line: 'milling_wheat', seasonal }, [runs[0], { ...runs[1], summary: { calendar: { ...calendar, components: [calendar.components[0], { ...calendar.components[1], gateReason: 'KE walk-forward failed' }] }, windows } }]))
+    expect(other).toContain('Feed wheat gated: Seasonal window — KE walk-forward failed.')
+  })
+
+  it('no block prints an operator command or an API write: each remedy says where it lives (Stage 12, A16)', () => {
+    for (const [route, asset] of ALL_CALLS) for (const b of procurementBlocks(route, asset)) expect(b.text, `${route} ${asset} ${b.name}`).not.toMatch(OPERATOR_COMMAND)
+  })
+
   it('the overview keeps the cockpit’s decision content: every next action and the regime, with the URLs of the lines it keeps only', () => {
     const o = views.overviewView({ persona: DEFAULT_PERSONA })
     const b = blockOf(procurementBlocks(ROUTES.overview, 'corn'), 'Procurement overview')
@@ -671,6 +1005,9 @@ describe('the provider on the seeded demo database', () => {
       expect(bodyOf(rec).some((r) => r.startsWith(`${label} (run #`)), `head ${line}`).toBe(true)
       expect(bodyOf(rec).some((r) => r.startsWith(`${label}, featured card 2026-11: `)), `featured ${line}`).toBe(true)
       expect(bodyOf(rec).some((r) => r.startsWith(`${label}, strongest case against 2026-11: `)), `against ${line}`).toBe(true)
+      // Stage 12 (A4): every line keeps its briefs and its nearest card's evidence as rows, cut on a clause when room is short.
+      expect(bodyOf(rec).some((r) => r.startsWith(`${label} cards by month`)), `briefs ${line}`).toBe(true)
+      expect(bodyOf(rec).some((r) => r.startsWith(`${label}, evidence of 2026-11: `)), `evidence ${line}`).toBe(true)
       // A chip row keeps its stance and date whatever its value loses.
       expect(bodyOf(prices).some((r) => r.startsWith(`${label} — `) && r.endsWith('[neutral, 2026-11-05].')), `value ${line}`).toBe(true)
       expect(bodyOf(prices).some((r) => r.startsWith(`${label} — `) && r.endsWith('(MODELED) [contradicts, 2026-11-05].')), `carry ${line}`).toBe(true)

@@ -65,6 +65,18 @@
 //   Socrata endpoint is dropped, and the stored GAIN documents carry the newgainapi download URL,
 //   which starts with none, so a GAIN excerpt cites the GAIN landing page and the block's own notice
 //   asks for that (gain.ts GAIN_NOTICE still asks for the download URL).
+// - Operator remedies (Stage 12, A16). A block says where a fix lives, never the command an operator
+//   types: an npm command reads as the Data Center job it is, by the name the Jobs page lists ('run
+//   procurement.data.refresh (Data Center › Jobs)'), a budget write as the Settings form, a parameter,
+//   tariff or route write as an administrator's, the demo seed as an operator step (plainRemedy, PURE,
+//   over every line and every not-available reason, the views' own sentences included).
+// - What the screen can switch to (Stage 12). Landed cost names its default view (the budget origin at
+//   spot) and carries the landed ₱/t at that origin under every FX mode the page offers (the locked rate
+//   where a USD contract counted in the month locks one) and per origin at spot; Prices & curve says
+//   the fan's history is a month's mean close and carries the newest settle of the contract covering
+//   the as-of month (OutlookView.latestSettle); Policy status lists the top open alerts one per row;
+//   Book exposure the newest audit rows; Recommendations every card's brief and each line's nearest
+//   action card in full with its evidence.
 import { normalizeRoute } from '../../shared/analyst.js'
 import {
   BUSINESS_UNITS,
@@ -84,6 +96,8 @@ import {
   type CoverageStatus,
   type FigureState,
   type FxQuote,
+  type Persona,
+  type ProcAuditEntry,
   type ProcCommodityId,
   type ProcPolicyVersion,
 } from '../../shared/procurement.js'
@@ -91,6 +105,7 @@ import type {
   CfarSide,
   CfarView,
   EvidenceChip,
+  FxMode,
   OutlookView,
   ProcOverview,
   ProcOverviewRow,
@@ -102,10 +117,11 @@ import type {
 } from '../../shared/procurement-views.js'
 import { MACRO_REFRESH_ACTION, PSD_REVISION_ATTRIBUTES, dataRefreshAction, releaseAction } from '../../shared/procurement/dataApi.js'
 import { DRIVER_JOB } from '../../shared/procurement/drivers.js'
-import { FORECAST_LINE_BY_ASSET, HORIZON_BUCKET_IDS, OUTLOOK_HEADLINE_BUCKET, type HorizonBucket } from '../../shared/procurement/forecast.js'
+import { FORECAST_LINE_BY_ASSET, HORIZON_BUCKET_IDS, OUTLOOK_HEADLINE_BUCKET, priceRunLine, type HorizonBucket } from '../../shared/procurement/forecast.js'
+import { landedCost } from '../../shared/procurement/landedCost.js'
 import { releaseInstant } from '../../shared/procurement/releases.js'
 import { procSeries } from '../../shared/procurement/series.js'
-import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL, type BuyWindow, type Recommendation } from '../../shared/procurement/strategy.js'
+import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL, reachableCoverage, type BuyWindow, type Recommendation } from '../../shared/procurement/strategy.js'
 import { UNIVERSE, type AssetId } from '../../shared/universe.js'
 import { registerBlockProvider } from '../ai/analyst/providers.js'
 import { cotBlock, type ContextBlock } from '../ai/context.js'
@@ -117,9 +133,10 @@ import { PSD_CODES, psdBalance, psdSeriesKey, revisionHistory, type PsdBalanceYe
 import { readReleases, releaseVintages } from './data/repo.js'
 import { STOCKS_TO_USE, WASDE_REPORT, WASDE_SELECTION, WASDE_SOURCE, latestWasdeVintage, wasdeSeriesKey } from './data/wasde.js'
 import { WASDE_COMMODITY_BY_ASSET } from './forecast/strip.js'
+import { tradingCoverMonth } from './forecast/targets.js'
 import { FX_FIX, budgetRate, fxForward, fxRate, type FxForward } from './fx.js'
-import { BUDGET_ORIGINS } from './landedCost.js'
-import { freightProxy } from './prices.js'
+import { BUDGET_ORIGINS, complete, resolveLandedInput } from './landedCost.js'
+import { contractSymbol, freightProxy, rootOf } from './prices.js'
 import * as repo from './repo.js'
 import { EMPTY_REQUIREMENTS_NOTE } from './requirements.js'
 import { STRATEGY_MONTHS } from './strategy/coverage.js'
@@ -131,8 +148,11 @@ import { OUTLOOK_LITE_NOTE, SUMMARY_MONTHS, bookView, lineStatus, outlookView, o
 // Contract: names, routes, limits, URLs
 // ---------------------------------------------------------------------------
 
-/** The longest block text (characters, the overflow marker included). */
-export const PROC_BLOCK_MAX_CHARS = 1300
+/**
+ * The longest block text (characters, the overflow marker included). Stage 12 (A15) raised it from 1,300
+ * so the trusted blocks carry what the page shows; the eight Strategy blocks stay near 11 KB together.
+ */
+export const PROC_BLOCK_MAX_CHARS = 2400
 
 /**
  * The public landing pages the blocks may cite (decision 6), as the code names them:
@@ -274,8 +294,8 @@ const phpT = (x: number | null | undefined): string => (fin(x) ? `${x < 0 ? MINU
 /** fmtPerTonne USD: $347.5 /t (one decimal). */
 const usdT = (x: number | null | undefined): string => (fin(x) ? `${x < 0 ? MINUS : ''}$${fixed(Math.abs(x), 1)} /t` : NA)
 const usdTSigned = (x: number | null | undefined): string => (fin(x) ? `${x > 0 ? '+' : ''}${usdT(x)}` : NA)
-/** A p-value: '< 0.001' below it, else three decimals. */
-const pval = (p: number | null | undefined): string => (!fin(p) ? NA : p < 0.001 ? '< 0.001' : fixed(p, 3))
+/** A p-value as the page prints it (two decimals), '< 0.01' where two decimals would read 0.00: one threshold with the page summary's (Stage 12). */
+const pval = (p: number | null | undefined): string => (!fin(p) ? NA : p < 0.01 ? '< 0.01' : fixed(p, 2))
 
 const label = (line: ProcCommodityId): string => PROC_COMMODITIES[line].label
 const assetLabel = (asset: AssetId): string => UNIVERSE[asset]?.label ?? asset
@@ -441,17 +461,78 @@ function arrange(head: string, lines: readonly Line[], max: number): BlockLine[]
   return [...main.map(fit), ...details]
 }
 
+// ---------------------------------------------------------------------------
+// Operator remedies in words (Stage 12, A16)
+// ---------------------------------------------------------------------------
+
+/** Where every job runs from in the app. */
+const JOBS = '(Data Center › Jobs)'
+/** The npm commands a sentence can carry and the job each one is, by the name the Data Center's Jobs page lists. */
+const COMMAND_JOB: Readonly<Record<string, string>> = {
+  'proc:data': 'procurement.data.refresh',
+  'data:yahoo': 'marketdata.yahoo',
+  'macro:refresh': 'macro.refresh',
+  'proc:forecast': 'procurement.forecast',
+  'proc:backtest': 'procurement.backtest',
+  'proc:score': 'procurement.score',
+  'proc:strategy': 'procurement.strategy',
+  'quant:recompute': 'quant.recompute',
+}
+/** A command's arguments (' -- line=corn', ' -- source=wasde backfill=yes'). */
+const ARGS = String.raw`(?: -- [\w=,.-]+(?: \w+=[\w,.-]+)*)?`
+const JOB_NAME = String.raw`([a-z]+(?:\.[a-z-]+)+)`
+const BUDGET_FORM = 'build the budget in Settings › Procurement policy › Budgets from the strip'
+type PlainRule = readonly [RegExp, string | ((match: string, ...groups: (string | undefined)[]) => string)]
+
+/** The rules, specific phrasings first (a job and its command-line twin, two commands in one remedy), then any command, then the API writes and the Data Center path. */
+const PLAIN_RULES: readonly PlainRule[] = [
+  // A job and its command-line twin ('run procurement.strategy (Data Center → Jobs) or npm run proc:strategy'): the job, once.
+  [new RegExp(String.raw`\brun ${JOB_NAME} \(Data Center → Jobs\) or npm run [\w:-]+${ARGS}`, 'g'), (_m, job) => `run ${job} ${JOBS}`],
+  // The decision backtest: the backtest job's Decision backtest variant on the Jobs page.
+  [/\b(?:run )?npm run proc:backtest -- kind=strategy or npm run proc:strategy -- backtest=yes(?: \([^)]*\))?/g, `run procurement.backtest, its Decision backtest variant ${JOBS}`],
+  // The WASDE history: the data job reads the latest releases; the full history is an operator backfill.
+  [/\b(?:run )?npm run proc:data -- source=wasde backfill=yes \(Data Center → Jobs → procurement\.data\.refresh refreshes the last two months\)/g, `run procurement.data.refresh ${JOBS}, which reads the last two WASDE months (the full history is an operator backfill)`],
+  // The FX remedy names two commands.
+  [/\b(?:run )?npm run data:yahoo \(Yahoo PHP=X\) or npm run proc:data \(BSP\)/g, `run marketdata.yahoo (Yahoo PHP=X) or procurement.data.refresh (BSP) ${JOBS}`],
+  // A command followed by its job's Data Center path ('npm run proc:data -- source=gain (Data Center → Jobs → procurement.data.refresh)'): a remedy, so 'run' the job.
+  [new RegExp(String.raw`\b(?:run )?npm run [\w:-]+${ARGS} \(Data Center → Jobs → ${JOB_NAME}\)`, 'g'), (_m, job) => `run ${job} ${JOBS}`],
+  // The demo seed: an operator step on the demo database, no Data Center job.
+  [/\b(?:run )?(?:DB_PATH=\S+ )?npm run proc:seed-demo\b/g, 'seed the demo book (an operator step, demo database only)'],
+  // Any other command of a job.
+  [new RegExp(String.raw`\b(run )?npm run (${Object.keys(COMMAND_JOB).join('|')})${ARGS}`, 'g'), (_m, run, cmd) => `${run ?? ''}${COMMAND_JOB[cmd ?? ''] ?? cmd} ${JOBS}`],
+  // API writes: where the fix lives in the app.
+  [/\b(?:run )?POST \/api\/procurement\/budgets\/from-strip(?: or PUT \/api\/procurement\/budgets)?/g, BUDGET_FORM],
+  [/\b(?:run )?PUT \/api\/procurement\/budgets\b/g, BUDGET_FORM],
+  [/\b(?:run )?PUT \/api\/procurement\/landed-params\b/g, 'an administrator sets the landed-cost parameters'],
+  [/\b(?:run )?PUT \/api\/procurement\/tariffs\b/g, 'an administrator enters the tariff'],
+  [/\b(?:run )?PUT \/api\/procurement\/freight-routes\b/g, 'an administrator enters the freight route'],
+  // The Data Center path with the remedies' one arrow.
+  [new RegExp(String.raw`\bData Center → Jobs → ${JOB_NAME}`, 'g'), (_m, job) => `Data Center › Jobs › ${job}`],
+  [/\bData Center → Jobs\b/g, 'Data Center › Jobs'],
+]
+
+/**
+ * A sentence with its operator remedies said where they live in the app (header, Stage 12 A16): an npm command as the
+ * Data Center job it is ('run procurement.data.refresh (Data Center › Jobs)'), a budget write as the Settings form, a
+ * landed-parameter, tariff or route write as an administrator's, the demo seed as an operator step. PURE; idempotent; a
+ * sentence without a command comes back unchanged.
+ */
+export function plainRemedy(s: string): string {
+  return PLAIN_RULES.reduce((text, [re, words]) => (typeof words === 'string' ? text.replace(re, words) : text.replace(re, words)), s)
+}
+
 /** A present block: the decision-5 first line, the lines arranged and fitted, the URLs of the block and of the lines kept (allowed ones only). */
 function presentBlock(name: string, scope: string, asOf: string | null, lines: readonly Line[], urls: readonly (string | null | undefined)[] = []): ContextBlock {
   const head = `${name.toUpperCase()} — ${scope}, data through ${asOf ?? NA}`
-  const body = arrange(head, lines, PROC_BLOCK_MAX_CHARS)
+  const plain = lines.map(lineOf).map((l): BlockLine => ({ ...l, text: plainRemedy(l.text), ...(l.tail != null ? { tail: plainRemedy(l.tail) } : {}) }))
+  const body = arrange(head, plain, PROC_BLOCK_MAX_CHARS)
   const { text, kept } = fitLines([head, ...body.map(fullText)], PROC_BLOCK_MAX_CHARS)
   const cited = [...urls, ...body.slice(0, Math.max(0, kept - 1)).flatMap((l) => l.urls ?? [])]
   return { name, present: true, asOf, text, urls: [...new Set(cited.filter(isProcAllowedUrl))] }
 }
 
-/** What counts as naming the fix in a reason (a command, a job, a Data Center path, an API write, the user action, or that none fills it). */
-const NAMES_A_FIX = /npm run|Data Center|procurement\.[a-z.]+|macro\.refresh|\bPUT \/api|\bPOST \/api|proc:seed-demo|no job fills|No command fills|commodity switch|enter (?:the supplier contract|plan volumes|contracts)/i
+/** What counts as naming the fix in a reason (a command, a job, a Data Center path, an API write or its form, an administrator, the user action, or that none fills it). */
+const NAMES_A_FIX = /npm run|Data Center|procurement\.[a-z.]+|macro\.refresh|\bPUT \/api|\bPOST \/api|proc:seed-demo|seed the demo book|Settings ›|an administrator|no job fills|No command fills|commodity switch|enter (?:the supplier contract|plan volumes|contracts)/i
 
 /** `reason`, with `fix` appended when it names none. PURE. */
 export function withFix(reason: string, fix: string): string {
@@ -459,9 +540,9 @@ export function withFix(reason: string, fix: string): string {
   return NAMES_A_FIX.test(r) ? r : `${r} — ${fix}`
 }
 
-/** A present:false block (decision 5): '<NAME>: not available (<reason>).' within the cap. */
+/** A present:false block (decision 5): '<NAME>: not available (<reason>).' within the cap, its remedy said where it lives (plainRemedy). */
 export function unavailableBlock(name: string, reason: string): ContextBlock {
-  const r = stripEnd(oneLine(reason))
+  const r = stripEnd(oneLine(plainRemedy(reason)))
   const room = PROC_BLOCK_MAX_CHARS - `${name.toUpperCase()}: not available ().`.length
   return { name, present: false, asOf: null, text: `${name.toUpperCase()}: not available (${cutWords(r, room)}).`, urls: [] }
 }
@@ -586,15 +667,29 @@ export interface PolicyLineStatus {
   status: CoverageStatus
   cover3m: number | null
   cover12m: number | null
-  /** Months of the ladder with a breach (the ladder's own summary count). */
+  /** Months of the ladder with a breach (the ladder's own summary count, over every month it serves). */
   breachMonths: number
+  /** Months the ladder serves (the span breachMonths counts over); null or absent when the view does not say. */
+  ladderMonths?: number | null
+  /** Breaching months among the ladder's first 12 (the span the status reads); null or absent when the view does not say. */
+  breachMonths12?: number | null
+}
+
+/** An open alert as the block reads it (both adapters carry the same fields, in the store's order: newest raised first). */
+export interface PolicyAlert {
+  severity: AlertSeverity
+  text: string
+  /** The day it was raised. */
+  asOf: string
+  line: ProcCommodityId | null
+  month: string | null
 }
 
 export interface PolicyStatusInput {
   policy: Pick<ProcPolicyVersion, 'version' | 'setAt' | 'setBy' | 'note' | 'policy'>
   lines: PolicyLineStatus[]
   /** The open alerts the latest procurement.mark raised. */
-  alerts: { severity: AlertSeverity; text: string; asOf: string }[]
+  alerts: PolicyAlert[]
   /** The newest stored requirement row (the data the ladders hold against the bands). */
   requirementsAsOf: string | null
 }
@@ -609,9 +704,17 @@ export function policyStatusFromOverview(o: ProcOverview, policy: PolicyStatusIn
     policy,
     lines: o.rows
       .flatMap((r) => r.lines)
-      .map((l) => ({ line: l.line, status: l.policyStatus, cover3m: l.coverage?.next3mPriceProtectedPct ?? null, cover12m: l.coverage?.next12mPriceProtectedPct ?? null, breachMonths: l.coverage?.breaches ?? 0 }))
+      .map((l) => ({
+        line: l.line,
+        status: l.policyStatus,
+        cover3m: l.coverage?.next3mPriceProtectedPct ?? null,
+        cover12m: l.coverage?.next12mPriceProtectedPct ?? null,
+        breachMonths: l.coverage?.breaches ?? 0,
+        ladderMonths: l.ladderMonths ?? null,
+        breachMonths12: l.next12mBreaches ?? null,
+      }))
       .sort(byLineOrder),
-    alerts: o.alerts.map((a) => ({ severity: a.severity, text: a.text, asOf: a.asOf })),
+    alerts: o.alerts.map((a) => ({ severity: a.severity, text: a.text, asOf: a.asOf, line: a.commodity, month: a.month })),
     requirementsAsOf,
   }
 }
@@ -620,31 +723,105 @@ export function policyStatusFromOverview(o: ProcOverview, policy: PolicyStatusIn
 export function policyStatusFromBook(b: BookViewResponse, alerts: readonly Alert[], requirementsAsOf: string | null): PolicyStatusInput {
   return {
     policy: b.policy,
-    lines: b.ladders.map((l) => ({ line: l.commodity, status: lineStatus(l.cells.slice(0, SUMMARY_MONTHS)), cover3m: l.summary.next3mPriceProtectedPct, cover12m: l.summary.next12mPriceProtectedPct, breachMonths: l.summary.breaches })).sort(byLineOrder),
-    alerts: alerts.map((a) => ({ severity: a.severity, text: a.message, asOf: a.raisedAt.slice(0, 10) })),
+    lines: b.ladders
+      .map((l) => ({
+        line: l.commodity,
+        status: lineStatus(l.cells.slice(0, SUMMARY_MONTHS)),
+        cover3m: l.summary.next3mPriceProtectedPct,
+        cover12m: l.summary.next12mPriceProtectedPct,
+        breachMonths: l.summary.breaches,
+        // the overview's expressions (views.ts overviewView), so both adapters count the same spans
+        ladderMonths: l.cells.length,
+        breachMonths12: l.cells.slice(0, SUMMARY_MONTHS).filter((c) => c.breaches.length > 0).length,
+      }))
+      .sort(byLineOrder),
+    alerts: alerts.map((a) => ({ severity: a.severity, text: a.message, asOf: a.raisedAt.slice(0, 10), line: a.commodity, month: a.month })),
     requirementsAsOf,
   }
 }
 
 const SEVERITY_ORDER: readonly AlertSeverity[] = ['breach', 'watch', 'info']
+/** Alerts listed one per row, at most per severity: the Overview's Open alerts panel shows five of each before 'Show all'. */
+export const POLICY_ALERTS_PER_SEVERITY = 5
 
-/** Policy status: the policy's hard rules, each line's status against its band and the open alerts. */
+/** Consecutive months as spans ('2027-01 → 2027-11, 2027-04'), ascending. PURE. */
+function monthSpans(months: readonly string[]): string {
+  const spans: string[][] = []
+  for (const m of [...new Set(months)].sort()) {
+    const last = spans[spans.length - 1]
+    if (last && addMonths(last[last.length - 1], 1) === m) last.push(m)
+    else spans.push([m])
+  }
+  return spans.map((s) => (s.length === 1 ? s[0] : `${s[0]} → ${s[s.length - 1]}`)).join(', ')
+}
+
+/** Alerts counted by line in the cockpit's order, each line's months spanned ('SBM 11 (2027-01 → 2027-11)'); an alert without a line counts as the group's. */
+function alertsByLine(alerts: readonly PolicyAlert[]): string {
+  const lines = [...new Set(alerts.map((a) => a.line))].sort((a, b) => (a == null ? 1 : b == null ? -1 : LINE_ORDER.indexOf(a) - LINE_ORDER.indexOf(b)))
+  return lines
+    .map((line) => {
+      const own = alerts.filter((a) => a.line === line)
+      const months = own.flatMap((a) => (a.month ? [a.month] : []))
+      return `${line ? short(line) : 'group'} ${own.length}${months.length ? ` (${monthSpans(months)})` : ''}`
+    })
+    .join(', ')
+}
+
+/** The day an alert was raised, newest first (a stable sort: a tie keeps the store's order, newest raised first). */
+const byRaisedDesc = (a: PolicyAlert, b: PolicyAlert): number => (a.asOf < b.asOf ? 1 : a.asOf > b.asOf ? -1 : 0)
+const alertTail = (a: PolicyAlert): string => ` [${a.severity}, raised ${a.asOf}].`
+
+/**
+ * A line's breaching months with the span each count reads (Stage 12): the whole ladder the summary counts over, then the
+ * next 12 months the status reads ('11 breaching months on the 25-month ladder (10 in the next 12)'); a view that does not
+ * carry the spans says 'on the ladder' and nothing more, never a guessed horizon. None in any span: 'no breaching month'.
+ */
+function breachText(l: PolicyLineStatus): string {
+  if (l.breachMonths === 0) return 'no breaching month'
+  const span = l.ladderMonths != null ? ` on the ${fixed(l.ladderMonths, 0)}-month ladder` : ' on the ladder'
+  const next = l.breachMonths > 0 && l.breachMonths12 != null ? ` (${fixed(l.breachMonths12, 0)} in the next 12)` : ''
+  return `${plural(l.breachMonths, 'breaching month')}${span}${next}`
+}
+
+/**
+ * Policy status (Stage 12, A3): each line's status against its band with its breaching months over the spans they count,
+ * the policy's hard rules in one short row, then the open alerts — the newest of each severity one per row (breach first,
+ * at most POLICY_ALERTS_PER_SEVERITY each, as many as fit whole) and the rest counted by severity and line with their months.
+ */
 export function policyStatusBlock(i: PolicyStatusInput): ContextBlock {
   const name = PROC_BLOCK_NAMES.policy
   if (!i.lines.some((l) => l.status !== 'no_requirement')) return unavailableBlock(name, `no requirement rows to hold against the policy bands — ${EMPTY_REQUIREMENTS_NOTE}; ${MARK_JOB} (Data Center → Jobs) raises the alerts`)
   const h = i.policy.policy.hardRules
+  const asOf = latestDate([i.policy.setAt, i.requirementsAsOf, ...i.alerts.map((a) => a.asOf)])
+  const scope = 'group (every line)'
   const counts = SEVERITY_ORDER.map((s) => `${i.alerts.filter((a) => a.severity === s).length} ${s}`).join(', ')
-  const bySeverity = (s: AlertSeverity): string[] => i.alerts.filter((a) => a.severity === s).map((a) => stripEnd(a.text))
-  const body = [
-    `Policy v${i.policy.version} (set ${i.policy.setAt.slice(0, 10)} by ${i.policy.setBy}); a line's status over the next 12 months: a breach beats a binding P10 cap beats in band; cover = price-protected % of P50, next 3 / 12 months. Hard rules: cover never above the P10 (low-case) requirement${h.capAtP10 ? ' (never overridable)' : ''}; value trigger buy at or below the ${h.valuePctBuy}th, hold the minimum at or above the ${h.valuePctRestrict}th percentile; time trigger ${h.timeTriggerBizDays} business days; origin share at most ${share(h.originMaxShare)}.`,
-    ...i.lines.map((l) => (l.status === 'no_requirement' ? `${short(l.line)}: no requirement.` : `${short(l.line)}: ${statusWord(l.status)}, cover ${pct(l.cover3m)} / ${pct(l.cover12m)}, ${plural(l.breachMonths, 'breaching month')} on the ladder.`)),
-    `Open alerts (${MARK_JOB}): ${i.alerts.length}${i.alerts.length ? ` (${counts})` : ''}.`,
-    ...SEVERITY_ORDER.flatMap((s) => {
-      const texts = bySeverity(s)
-      return texts.length ? [`${s[0].toUpperCase()}${s.slice(1)}: ${within(texts, 420, '; ', 'alert')}.`] : []
-    }),
+  const lineItem = (l: PolicyLineStatus): string =>
+    l.status === 'no_requirement' ? `${short(l.line)}: no requirement` : `${short(l.line)}: ${statusWord(l.status)}, cover ${pct(l.cover3m)} / ${pct(l.cover12m)}, ${breachText(l)}`
+  const fixed = [
+    `Policy v${i.policy.version} (set ${i.policy.setAt.slice(0, 10)} by ${i.policy.setBy}); each line's status over the next 12 months (a breach beats a binding P10 cap beats in band), its cover (price-protected % of P50, next 3 / 12 months) and its breaching months: ${i.lines.map(lineItem).join('; ')}.`,
+    // N10: the hard rules in one short row, kept on every page (the policy's own values).
+    `Hard rules: P10 cap${h.capAtP10 ? ' (never overridable)' : ' off'}; value buy ≤ ${h.valuePctBuy}th / restrict ≥ ${h.valuePctRestrict}th percentile; time trigger ${h.timeTriggerBizDays} business days; origin ≤ ${share(h.originMaxShare)}.`,
+    `Open alerts (${MARK_JOB}): ${i.alerts.length}${i.alerts.length ? ` (${counts}); the newest of each severity follow, one per row` : ''}.`,
   ]
-  return presentBlock(name, 'group (every line)', latestDate([i.policy.setAt, i.requirementsAsOf, ...i.alerts.map((a) => a.asOf)]), body)
+  const ranked = SEVERITY_ORDER.flatMap((s) => i.alerts.filter((a) => a.severity === s).sort(byRaisedDesc).slice(0, POLICY_ALERTS_PER_SEVERITY))
+  const rowOf = (a: PolicyAlert): BlockLine => ({ text: stripEnd(oneLine(a.text)), tail: alertTail(a), keep: 'row' })
+  const restOf = (shown: number): string => {
+    const listed = new Set(ranked.slice(0, shown))
+    const rest = i.alerts.filter((a) => !listed.has(a))
+    if (rest.length === 0) return ''
+    const parts = SEVERITY_ORDER.flatMap((s) => {
+      const of = rest.filter((a) => a.severity === s)
+      return of.length ? [`${of.length} ${s} — ${alertsByLine(of)}`] : []
+    })
+    return `Not listed above: ${rest.length} more open alerts — ${parts.join('; ')}.`
+  }
+  // As many ranked alerts as fit whole beside the fixed lines (the hard-rules row among them) and the count of the rest.
+  const head = `${name.toUpperCase()} — ${scope}, data through ${asOf ?? NA}`
+  const used = (n: number): number => [head, ...fixed, ...ranked.slice(0, n).map((a) => fullText(rowOf(a))), restOf(n)].reduce((s, l) => s + l.length + 1, 0)
+  let shown = ranked.length
+  while (shown > 0 && used(shown) > PROC_BLOCK_MAX_CHARS - MARKER_ROOM) shown--
+  const body: Line[] = [...fixed, ...ranked.slice(0, shown).map(rowOf), restOf(shown)]
+  return presentBlock(name, scope, asOf, body)
 }
 
 // ---------------------------------------------------------------------------
@@ -683,7 +860,7 @@ export function readFreightFx(asOf: string): FreightFxInput {
 export function freightFxBlock(i: FreightFxInput): ContextBlock {
   const name = PROC_BLOCK_NAMES.freightFx
   if (!i.spot && i.proxies.length === 0) {
-    return unavailableBlock(name, `no USD/PHP spot and no freight proxy stored — ${FX_FIX}; npm run proc:data stores the AgTransport freight proxies (Data Center → Jobs → ${DATA_JOB})`)
+    return unavailableBlock(name, `no USD/PHP spot and no freight proxy stored — ${FX_FIX}; ${DATA_JOB} ${JOBS} stores the AgTransport freight proxies`)
   }
   const fx = i.spot
     ? `USD/PHP spot ${fixed(i.spot.usdPhp, 3)} on ${i.spot.asOf ?? NA} (${i.spot.source})`
@@ -696,8 +873,8 @@ export function freightFxBlock(i: FreightFxInput): ContextBlock {
     { text: `${fx}; ${budget}; ${fwd}.`, urls: [spotUrl] },
     {
       text: i.proxies.length
-        ? `Freight proxies, latest stored: ${i.proxies.map((p) => `${p.label} ${num(p.value, 2)}${unitOf(p.unit)} (${p.date})`).join('; ')}${i.missing.length ? `; not stored: ${i.missing.join(', ')} — npm run proc:data (${DATA_JOB})` : ''}.`
-        : `Freight proxies: none stored (${i.missing.join(', ')}) — npm run proc:data (${DATA_JOB}).`,
+        ? `Freight proxies, latest stored: ${i.proxies.map((p) => `${p.label} ${num(p.value, 2)}${unitOf(p.unit)} (${p.date})`).join('; ')}${i.missing.length ? `; not stored: ${i.missing.join(', ')} — run ${DATA_JOB} ${JOBS}` : ''}.`
+        : `Freight proxies: none stored (${i.missing.join(', ')}) — run ${DATA_JOB} ${JOBS}.`,
       urls: [i.proxies.some((p) => p.source === 'agtransport') ? URL_AGTRANSPORT : null],
     },
     'Ocean freight to Manila is MODELED per route (proc_freight_routes: a proxy × the distance factor + the parcel premium, with a bunker adjustment, else a fixed estimate) wherever the landed cost adds it (FOB-priced imports); the Strategy page shows the leg of its line.',
@@ -712,6 +889,11 @@ export function freightFxBlock(i: FreightFxInput): ContextBlock {
 
 const OPEN_HEDGE = new Set(['approved', 'open'])
 const VIA_WORD: Record<string, string> = { SMC: 'via SMC (group treasury)', bank: 'via bank', broker: 'via broker' }
+/** Audit rows the block lists, newest first (Stage 12, A2). */
+export const BOOK_AUDIT_ROWS = 6
+const actorWord = (a: string): string => PERSONA_LABEL[a as Persona] ?? a
+/** One audit row as the Audit trail shows it: id, day, action, subject, actor, and the reason cut short. */
+const auditItem = (r: ProcAuditEntry): string => `#${r.id} ${r.at.slice(0, 10)} ${r.action} ${r.entity} ${r.entityId} by ${actorWord(r.actorPersona)}${r.reason ? ` — ${cutWords(stripEnd(oneLine(r.reason)), 80)}` : ''}`
 
 /** Book exposure from bookView: positions, stock, the open book's MTM vs budget, approvals and the audit chain. */
 export function bookExposureBlock(b: BookViewResponse): ContextBlock {
@@ -731,7 +913,10 @@ export function bookExposureBlock(b: BookViewResponse): ContextBlock {
   const verify = b.audit.verify
   const chain = !verify ? 'chain not verified' : verify.ok ? `chain verified over ${plural(verify.rows, 'row')}` : `chain BROKEN at row ${verify.brokenAt ?? NA}`
   const top = [...b.suppliers].sort((x, y) => (y.volumeShare12m ?? -1) - (x.volumeShare12m ?? -1)).slice(0, 3)
-  const body = [
+  // The newest rows by id, whatever order the view serves them in (the store's is newest first, a fixture's may not be).
+  const newest = [...b.audit.rows].sort((x, y) => y.id - x.id).slice(0, BOOK_AUDIT_ROWS)
+  const auditTotal = verify?.rows ?? b.audit.rows.length
+  const body: Line[] = [
     `${demo ? `DEMO book (fictional): ${b.demo.db}, never a statement about the client positions` : `Live book (${b.demo.db})`}; hedge marks and the MTM are MODELED (stored or snapshot settles, option deltas, the landed legs as stored).`,
     `Contracts: ${b.contracts.length} (${countBy(b.contracts, (c) => c.status)}) for ${kt(total(b.contracts, (c) => c.volumeT))}, valued ${php(total(b.contracts, (c) => c.valuePhp))}${unpriced ? ` (${unpriced} unpriced)` : ''}; by line: ${byLine.join(', ')}.`,
     b.hedges.length
@@ -742,6 +927,7 @@ export function bookExposureBlock(b: BookViewResponse): ContextBlock {
       ? `MTM vs budget of the open book, MODELED, adverse-positive (a hedge gain reads negative): ${b.mtm.map((m) => `${PROC_COMMODITIES[m.line].short} net ${phpSigned(m.netPhp)} (physical ${phpSigned(m.physicalVariancePhp)}, hedges realised ${phpSigned(m.hedgeRealisedPhp)}, open hedge MTM ${phpSigned(m.hedgeMtmPhp)})`).join('; ')}.`
       : 'MTM vs budget: no line can be priced (budget, landed cost or spot missing).',
     `Approvals: ${b.approvals.length}${b.approvals.length ? ` (${countBy(b.approvals, (a) => a.state)})` : ''}; audit ${plural(b.audit.rows.length, 'row')}, ${chain}.`,
+    { text: newest.length ? `Audit, the newest ${newest.length} of ${fixed(auditTotal, 0)} rows (highest id first): ${newest.map(auditItem).join('; ')}.` : 'Audit: no rows.', keep: 'row' },
     top.length ? `Suppliers: ${b.suppliers.length}; top by 12-month volume share: ${top.map((s) => `${s.name} ${share(s.volumeShare12m)} (${plural(s.contracts, 'contract')})`).join('; ')}.` : '',
   ]
   return presentBlock(name, 'group (every line)', latestDate([...b.audit.rows.map((r) => r.at), ...b.inventory.map((x) => x.asOf)]), body)
@@ -757,6 +943,8 @@ export interface RequirementsCoverageInput {
   view: RequirementsView
   /** coverageFor({ asset, asOf }) at the same as-of: the ladders as booked. */
   ladders: readonly CoverageLadder[]
+  /** The national-share sanity check (the Requirements page's; the Strategy page omits it: A15, one prompt for eight blocks). Default true. */
+  nationalShare?: boolean
 }
 
 const BU_SHORT = new Map(BUSINESS_UNITS.map((b) => [b.id, b.short]))
@@ -814,7 +1002,7 @@ export function requirementsCoverageBlock(i: RequirementsCoverageInput): Context
     const next = l.first.slice(0, 3).map((c) => `${c.month} ${pct(c.pct.priceProtected)} (corridor ${pct(c.effectiveMinPct)}–${pct(c.effectiveMaxPct)}, target ${pct(c.band == null ? null : c.effectiveMaxPct == null ? c.band.targetPct : Math.min(c.band.targetPct, c.effectiveMaxPct))})`)
     return [{ text: `${label(line)} by month: ${flagged.length ? `${flagged.join('; ')}; ` : ''}${next.join(', ')}.`, keep: 'detail' as const }]
   })
-  const share = v.nationalShare.map((r) => `${label(r.line)} SMC central ${kt(r.smcCentralT)}${r.derivationId ? ' MODELED' : ''} of ${kt(r.nationalT)} national (${r.nationalLabel}) = ${pct(r.sharePct, 1)}`)
+  const share = i.nationalShare === false ? [] : v.nationalShare.map((r) => `${label(r.line)} SMC central ${kt(r.smcCentralT)}${r.derivationId ? ' MODELED' : ''} of ${kt(r.nationalT)} national (${r.nationalLabel}) = ${pct(r.sharePct, 1)}`)
   const body: Line[] = [
     `${cells.some((c) => c.state === 'modeled') ? 'MODELED requirements (a client plan row reads CLIENT FIGURE)' : 'Client plan or actual requirements'} for the 12 months ${span[0]} → ${span[span.length - 1]}; cover = price-protected % of P50 on the ladder as booked (approved contracts and hedges, stock on hand; tonnes awaiting approval not counted), policy v${i.ladders[0]?.policyVersion ?? NA}; hard rule: price-protected cover never exceeds the P10 (low-case) requirement.`,
     ...rows,
@@ -935,7 +1123,10 @@ export function gainExcerptsBlock(i: GainExcerptsInput): ContextBlock {
     GAIN_BLOCK_NOTICE,
     ...i.excerpts.map((e) => ({ text: `GAIN ${e.key}, ${titleOf(e)}, ${e.publishedAt ?? 'undated'}: "${oneLine(e.excerpt)}"${e.figures.length ? ` Figures: ${e.figures.join('; ')}.` : ''}`, urls: [e.url] })),
   ]
-  return presentBlock(name, assetScope(i.asset), latestDate(i.excerpts.map((e) => e.publishedAt)), body, [URL_GAIN])
+  // The head names each report's own cover date (Stage 12, A16): 'data through' alone would date an older report by a newer one.
+  const dates = [...new Set(i.excerpts.map((e) => e.publishedAt ?? 'undated'))]
+  const reports = `${i.excerpts.length === 1 ? 'report' : 'reports'} of ${dates.length > 1 ? `${dates.slice(0, -1).join(', ')} and ${dates[dates.length - 1]}` : dates[0]}`
+  return presentBlock(name, `${assetScope(i.asset)}, ${reports}`, latestDate(i.excerpts.map((e) => e.publishedAt)), body, [URL_GAIN])
 }
 
 // ---------------------------------------------------------------------------
@@ -953,6 +1144,30 @@ export interface PricesCurveInput {
 const FAN_HORIZONS = [1, 3, 6, 12] as const
 const CARRY_VERDICT: Record<string, string> = { buy_deferred_paper: 'buy deferred paper', build_stock: 'build stock', neutral: 'neutral' }
 
+/**
+ * The fan's last history point in words (Stage 12, A8): a history value is the month's MEAN close of the contract covering
+ * that month (forecast/targets.ts buildTargetSeries, tradingCoverMonth), never a settle — the October value of a contract
+ * that expired mid-October can sit far from today's price. PURE.
+ */
+function lastMonthMean(o: OutlookView, obs: { month: string; value: number } | null): string {
+  if (!obs) return 'no month observed'
+  const root = rootOf(priceRunLine(o.line))
+  let contract: string | null = null
+  try {
+    contract = root ? contractSymbol(root, tradingCoverMonth(root, obs.month)) : null
+  } catch {
+    contract = null
+  }
+  return `the last observed month ${obs.month} ${usdT(obs.value)} (the mean close of ${contract ? `${contract}, the contract covering ${obs.month},` : `the contract covering ${obs.month}`} over that month: a monthly mean, not a settle)`
+}
+
+/** The newest settle of the contract covering the as-of month (OutlookView.latestSettle), its native quote beside USD/t; null when the view carries none. */
+function latestSettleText(o: OutlookView): string | null {
+  const s = o.latestSettle
+  if (!s) return null
+  return `latest settle ${s.contract} ${num(s.price, 4)} ${s.unit} = ${usdT(s.usdT)} on ${s.date} (the contract covering ${monthOf(o.asOf)})`
+}
+
 function fanLines(o: OutlookView): string[] {
   const fan = o.fans.usdT
   if (!fan) return []
@@ -963,6 +1178,7 @@ function fanLines(o: OutlookView): string[] {
     if (fin(v)) lastObs = { month: d, value: v }
   })
   const obs = lastObs as { month: string; value: number } | null
+  const settle = latestSettleText(o)
   const hs = FAN_HORIZONS.flatMap((h) => {
     const month = addMonths(o.origin, h)
     const k = at(month)
@@ -979,7 +1195,8 @@ function fanLines(o: OutlookView): string[] {
     : `Landed PHP/t fan: ${stripEnd(notesOf(o.provenance.note).find((n) => n.startsWith('landed PHP/t fan not built')) ?? 'not built')}.`
   const cov = fan.realisedCoverage80
   return [
-    `Fan of ${fan.unit}, out of sample, live origin ${o.origin}: last observed ${obs ? `${obs.month} ${usdT(obs.value)}` : NA}; P10 · P50 · P90 ${hs.join('; ')} (futures = the futures-implied value at the live origin).`,
+    `Fan of ${fan.unit}, out of sample, live origin ${o.origin}: ${lastMonthMean(o, obs)}; P10 · P50 · P90 ${hs.join('; ')} (futures = the futures-implied value at the live origin).`,
+    settle ? `Price now: ${settle}; the fan's history and forecasts are monthly means of the covering contract, so compare a month with a month.` : '',
     landedLine,
     cov ? `Realised 80% band coverage: ${cov.hit} of ${cov.n} (${share(cov.hit / cov.n, 0)}).` : '',
   ]
@@ -998,6 +1215,8 @@ function strategyPriceLines(s: StrategyView): { lines: Line[]; dated: boolean; d
   const lines: Line[] = []
   const dates: (string | null)[] = []
   const missing: string[] = []
+  // A reading another line already printed word for word (feed wheat's value off the same ZW settle) names that line instead.
+  const said = new Map<string, ProcCommodityId>()
   for (const line of s.lines) {
     const card = s.recommendations.find((r) => r.line === line)
     if (!card) {
@@ -1007,7 +1226,13 @@ function strategyPriceLines(s: StrategyView): { lines: Line[]; dated: boolean; d
     const chips = card.evidence.filter((e) => e.kind === 'value' || e.kind === 'carry')
     const dated = chips.filter((e) => e.asOf != null)
     for (const e of dated) dates.push(e.asOf)
-    if (dated.length) for (const e of chips) lines.push({ text: `${label(line)} — ${e.label}: ${stripEnd(e.value)}`, tail: `${chipTail(e)}.`, keep: 'row' })
+    if (dated.length)
+      for (const e of chips) {
+        const value = stripEnd(e.value)
+        const first = said.get(value)
+        if (first == null) said.set(value, line)
+        lines.push({ text: `${label(line)} — ${e.label}: ${first != null ? `the same reading as ${label(first)}` : value}`, tail: `${chipTail(e)}.`, keep: 'row' })
+      }
     else if (chips.length) {
       const what = chips.map((e) => `${e.label} — ${stripEnd(e.value)}`).join('; ')
       missing.push(`${label(line)}: ${what}`)
@@ -1015,7 +1240,9 @@ function strategyPriceLines(s: StrategyView): { lines: Line[]; dated: boolean; d
     } else lines.push({ text: `${label(line)}: its cards carry no value or carry evidence.`, keep: 'row' })
   }
   const c = s.carry
-  if (c) {
+  // The carry read repeats the line in focus's carry chip when that chip is printed above (A15: one prompt, eight blocks).
+  const carryChipShown = s.recommendations.some((r) => r.line === s.line && r.evidence.some((e) => e.kind === 'carry' && e.asOf != null))
+  if (c && !carryChipShown) {
     dates.push(c.asOf)
     lines.push({
       text: `Carry read of ${label(s.line)}${c.modeled ? ' (MODELED)' : ''}: curve carry ${c.spreadUsdT == null ? 'not read' : `${usdTSigned(c.spreadUsdT)}`} vs physical carry ${c.physicalCarryUsdT == null ? 'not priced' : usdT(c.physicalCarryUsdT)} over the spread's months → ${CARRY_VERDICT[c.verdict] ?? c.verdict}${c.trending ? ' (the curve is trending: carry gives no signal)' : ''} (as of ${c.asOf ?? NA}).`,
@@ -1026,7 +1253,7 @@ function strategyPriceLines(s: StrategyView): { lines: Line[]; dated: boolean; d
 }
 
 /** What stores the settles the value and carry signals read, then the run that reads them. */
-const SETTLES_THEN_STRATEGY = `npm run data:yahoo stores the settles (contract_bars); then ${STRATEGY_RUN_FIX}`
+const SETTLES_THEN_STRATEGY = `marketdata.yahoo ${JOBS} stores the settles (contract_bars); then ${STRATEGY_RUN_FIX}`
 
 /** Prices & curve: the outlook's fan and futures-implied strip, or the strategy's value and carry evidence per line. */
 export function pricesCurveBlock(i: PricesCurveInput): ContextBlock {
@@ -1040,14 +1267,22 @@ export function pricesCurveBlock(i: PricesCurveInput): ContextBlock {
   if (o) {
     const spec = PROC_COMMODITIES[o.line]
     const readers = lines.filter((l) => l !== o.line)
+    const worldOnly = spec.priceBasis === 'regulated' && spec.hedgeNote ? `World reference only: ${spec.hedgeNote}.` : ''
     if (o.fans.usdT) {
       body.push(`Run line ${label(o.line)}${readers.length ? ` (${readers.map(label).join(', ')} read the same run)` : ''}; the fan shows at each horizon the model that passed the promotion gate, else the futures-implied benchmark with its own bands.`)
-      if (spec.priceBasis === 'regulated' && spec.hedgeNote) body.push(`World reference only: ${spec.hedgeNote}.`)
+      if (worldOnly) body.push(worldOnly)
       body.push(...fanLines(o))
-      dates.push(o.dataThrough)
+      dates.push(o.dataThrough, o.latestSettle?.date ?? null)
     } else {
       const noLive = notesOf(o.provenance.note).find((n) => n.startsWith('no live forecast yet'))
-      reasons.push(o.emptyReason != null ? withFix(o.emptyReason, outlookFix(o)) : withFix(noLive ?? `no price fan for ${label(o.line)}`, `npm run proc:forecast -- line=${o.line} (Data Center → Jobs → procurement.forecast)`))
+      reasons.push(o.emptyReason != null ? withFix(o.emptyReason, outlookFix(o)) : withFix(noLive ?? `no price fan for ${label(o.line)}`, `run procurement.forecast ${JOBS}`))
+      // No fan, but the price itself is stored: the newest settle of the covering contract still reaches the AI.
+      const settle = latestSettleText(o)
+      if (settle) {
+        body.push(`Price now of ${label(o.line)}${readers.length ? ` (read by ${readers.map(label).join(', ')})` : ''}: ${settle}.`)
+        if (worldOnly) body.push(worldOnly)
+        dates.push(o.latestSettle?.date ?? null)
+      }
     }
   }
   if (s) {
@@ -1066,10 +1301,10 @@ export function pricesCurveBlock(i: PricesCurveInput): ContextBlock {
 // Forecast scorecard (outlook)
 // ---------------------------------------------------------------------------
 
-/** What fills an outlook without a scored backtest: nothing for a line without a listed future, else the contract history, the backtest and the live forecast. */
+/** What fills an outlook without a scored backtest: nothing for a line without a listed future, else the contract history, the backtest and the live forecast (each job runs every price line). */
 function outlookFix(o: OutlookView): string {
   if (o.emptyReason != null && /no listed future/i.test(o.emptyReason)) return 'no job fills it'
-  return `the contract history is stored by npm run data:yahoo; then npm run proc:backtest -- line=${o.line} and npm run proc:forecast -- line=${o.line} (Data Center → Jobs → procurement.backtest, procurement.forecast)`
+  return `the contract history is stored by marketdata.yahoo; then run procurement.backtest, then procurement.forecast ${JOBS}`
 }
 
 /** Forecast scorecard: the promotion gate per bucket, the track record, the leaderboard, the ensemble's skill, the reliability and the regime read. */
@@ -1237,28 +1472,230 @@ function strategyRuns(s: StrategyView): Map<string, { runId: number; asOf: strin
 }
 
 const isBinding = (c: { before: number; after: number }): boolean => Math.abs(c.after - c.before) > 1e-6
-/** The card the page features for a line: the first with tonnes, a binding clip or an approval (never a persona's actions). */
+/** The card the page features for a line, its nearest action card: the first with tonnes, a binding clip or an approval (never a persona's actions). */
 const featured = (cards: readonly RecommendationView[]): RecommendationView | null => cards.find((r) => r.sizeT > 0 || r.clips.some(isBinding) || r.approvalId != null) ?? null
 const actionWord = (r: RecommendationView): string => RECOMMENDATION_ACTION_LABEL[r.action] ?? r.action
-/** The cards in brief, consecutive months with the same action and no tonnes run together ('2026-11 → 2027-10 Wait'). */
-function cardBriefs(cards: readonly RecommendationView[]): string[] {
-  const out: string[] = []
+const instrumentWord = (r: RecommendationView): string => STRATEGY_INSTRUMENT_LABEL[r.instrument] ?? r.instrument
+const tierWord = (r: RecommendationView): string => PERSONA_LABEL[r.requiredTier] ?? r.requiredTier
+/** The value most cards share (the first seen on a tie); null for no card. */
+function commonOf(cards: readonly RecommendationView[], key: (r: RecommendationView) => string): string | null {
+  const n = new Map<string, number>()
+  for (const r of cards) n.set(key(r), (n.get(key(r)) ?? 0) + 1)
+  let best: string | null = null
+  for (const [k, v] of n) if (best == null || v > (n.get(best) ?? 0)) best = k
+  return best
+}
+/** Room the Recommendations block leaves under the cap (N8): its rows are fit by whole items to their budgets, so the overflow rule never cuts one. */
+const REC_HEADROOM = 32
+
+/**
+ * A card's chips in the order the block lists them (N8): contradicting first (the card's own rule, pickEvidence), then the
+ * others in the server's order, a signal that took no stance (gated, not judged) last — so the chips that say something
+ * come before '+N more chips'.
+ */
+const byStance = (chips: readonly EvidenceChip[]): EvidenceChip[] => [
+  ...chips.filter((e) => e.stance === 'contradicts'),
+  ...chips.filter((e) => e.stance !== 'contradicts' && e.stance !== 'absent'),
+  ...chips.filter((e) => e.stance === 'absent'),
+]
+
+/** A card's decision-20 chip: tonnes of the line awaiting approval, counted as cover for its month (recommend.ts awaitingChip); null when none. */
+const awaitingChipOf = (r: RecommendationView): EvidenceChip | null => r.evidence.find((e) => e.kind === 'coverage' && /^awaiting approval\b/i.test(e.label)) ?? null
+
+/** 'counts 25,000 t awaiting approval #3' from the chip's value ('25,000 t (approval #3)'); the value as served when it reads otherwise. */
+function awaitingWords(e: EvidenceChip): string {
+  const v = stripEnd(oneLine(e.value))
+  const m = /^(.+?) \((.+)\)$/.exec(v)
+  return m ? `counts ${m[1]} awaiting ${m[2].replace(/; /g, ', ')}` : `counts ${v.replace(/; /g, ', ')} awaiting approval`
+}
+
+/** One card's brief, or a run of months that read alike, with the months it stands for. */
+interface CardBrief {
+  text: string
+  months: string[]
+  /** On the approval queue (linked to an approval, or counting tonnes awaiting one): never folded (Stage 12, G1). */
+  pinned: boolean
+}
+
+/**
+ * Every card in brief (Stage 12, A4): month, action, tonnes, instrument, confidence and approver tier, and what ties it to
+ * the approval queue (its approval, the tonnes awaiting approval it counts as cover). The instrument, confidence and
+ * approver most cards share are said once in `head` and a card names only where it differs; a card without tonnes names no
+ * instrument; consecutive months with the same action, no tonnes, the same attributes and nothing on the queue run
+ * together ('2026-11 → 2027-10 Wait').
+ */
+function cardBriefs(cards: readonly RecommendationView[]): { head: string; items: CardBrief[] } {
+  const sized = cards.filter((r) => r.sizeT > 0)
+  const instrument = commonOf(sized, instrumentWord)
+  const confidence = commonOf(cards, (r) => r.confidence)
+  const tier = commonOf(cards, tierWord)
+  const differs = (r: RecommendationView): string =>
+    [r.sizeT > 0 && instrumentWord(r) !== instrument ? instrumentWord(r) : null, r.confidence !== confidence ? `${r.confidence} confidence` : null, tierWord(r) !== tier ? `${tierWord(r)} approves` : null]
+      .filter((x): x is string => x != null)
+      .join(', ')
+  const queue = (r: RecommendationView): string => {
+    const awaiting = awaitingChipOf(r)
+    return [r.approvalId != null ? `approval #${r.approvalId} ${r.state ?? 'not stored'}` : null, awaiting ? awaitingWords(awaiting) : null].filter((x): x is string => x != null).join(', ')
+  }
+  // One action for every card is said once ('all Layer in').
+  const action = cards.length > 0 && cards.every((r) => r.action === cards[0].action) ? actionWord(cards[0]) : null
+  const items: CardBrief[] = []
   for (let k = 0; k < cards.length; ) {
     const r = cards[k]
     let j = k
-    if (r.sizeT <= 0) while (j + 1 < cards.length && cards[j + 1].sizeT <= 0 && cards[j + 1].action === r.action) j++
-    out.push(j > k ? `${r.deliveryMonth} → ${cards[j].deliveryMonth} ${actionWord(r)}` : `${r.deliveryMonth} ${actionWord(r)}${r.sizeT > 0 ? ` ${tonnes(r.sizeT)}` : ''}`)
+    if (r.sizeT <= 0 && queue(r) === '') while (j + 1 < cards.length && cards[j + 1].sizeT <= 0 && cards[j + 1].action === r.action && differs(cards[j + 1]) === differs(r) && queue(cards[j + 1]) === '') j++
+    const own = [differs(r), queue(r)].filter(Boolean).join(', ')
+    items.push({
+      text: `${j > k ? `${r.deliveryMonth} → ${cards[j].deliveryMonth}` : r.deliveryMonth}${action ? '' : ` ${actionWord(r)}`}${r.sizeT > 0 ? ` ${tonnes(r.sizeT)}` : ''}${own ? ` (${own})` : ''}`,
+      months: cards.slice(k, j + 1).map((c) => c.deliveryMonth),
+      pinned: queue(r) !== '',
+    })
     k = j + 1
   }
-  return out
+  const shared = [instrument, confidence ? `${confidence} confidence` : null, tier ? `${tier} approves` : null].filter((x): x is string => x != null).join(', ')
+  return { head: [action ? `all ${action}` : null, shared ? `${shared} unless noted` : null].filter((x): x is string => x != null).join('; '), items }
 }
 const validationChip = (r: RecommendationView): EvidenceChip | null => r.evidence.find((e) => e.kind === 'forecast' && /^Strategy backtest/.test(e.label)) ?? null
 
 /**
- * Recommendations: one row per line — its run and its cards counted, with the tonnes proposed — and,
- * for a line with a featured card, that card's sentence and its strongest case against, each a row
- * starting with the line's label; the cards by month, their counts by instrument, confidence and
- * validation, the binding clips and the evidence are details.
+ * The briefs within `maxChars`, the count of the folded cards included (Stage 12, G1): every pinned brief (a card on the
+ * approval queue is never folded), then the others in month order while they fit, listed in month order; the folded
+ * cards counted with their months ('+7 more cards (2027-05 → 2027-11)'). Never a cut brief. PURE.
+ */
+function fitBriefs(items: readonly CardBrief[], maxChars: number): string {
+  const all = items.map((b) => b.text).join('; ')
+  if (all.length <= maxChars) return all
+  const keep = items.map((b) => b.pinned)
+  const text = (): string => {
+    const folded = items.filter((_, i) => !keep[i])
+    const n = folded.reduce((s, b) => s + b.months.length, 0)
+    const more = n > 0 ? [`+${n} more ${n === 1 ? 'card' : 'cards'} (${monthSpans(folded.flatMap((b) => b.months))})`] : []
+    return [...items.filter((_, i) => keep[i]).map((b) => b.text), ...more].join('; ')
+  }
+  for (let i = 0; i < items.length; i++) {
+    if (keep[i]) continue
+    keep[i] = true
+    if (text().length > maxChars) {
+      keep[i] = false
+      break
+    }
+  }
+  return text()
+}
+
+/**
+ * Whole items within `maxChars`, the '+N more <noun>s' count included (Stage 12, G1 and N8). By default the first items
+ * while they fit, at least `min` of them — a lone first item longer than the room cut at a clause (cutWords), never inside
+ * a figure. With `skip`, every item that still fits in order (a long one passed over for the shorter ones after it), none
+ * ever cut. PURE.
+ */
+function fitWhole(items: readonly string[], maxChars: number, sep: string, noun: string, opts: { min?: number; skip?: boolean } = {}): string {
+  const all = items.join(sep)
+  if (all.length <= maxChars) return all
+  const more = (n: number): string => `+${n} more ${n === 1 ? noun : `${noun}s`}`
+  if (opts.skip) {
+    const kept: string[] = []
+    const text = (): string => [...kept, ...(items.length > kept.length ? [more(items.length - kept.length)] : [])].join(sep)
+    for (const it of items) {
+      kept.push(it)
+      if (text().length > maxChars) kept.pop()
+    }
+    return text()
+  }
+  const min = opts.min ?? 0
+  for (let k = items.length - 1; k >= min; k--) {
+    const text = [...items.slice(0, k), ...(k < items.length ? [more(items.length - k)] : [])].join(sep)
+    if (text.length <= maxChars) return text
+  }
+  if (min === 0) return more(items.length)
+  const tail = items.length > 1 ? `${sep}${more(items.length - 1)}` : ''
+  return `${cutWords(items[0], Math.max(24, maxChars - tail.length))}${tail}`
+}
+
+/**
+ * How a later line's reading repeats an earlier line's (the wheat lines read one instrument; feed wheat's adds its proxy
+ * note): the earlier line's label and what the later one adds ('' when word for word); null when it says something else. PURE.
+ */
+function repeatOf(text: string, earlier: ReadonlyMap<string, string>): { first: string; adds: string } | null {
+  const same = earlier.get(text)
+  if (same != null) return { first: same, adds: '' }
+  for (const [t, first] of earlier) if (text.startsWith(`${t} — `)) return { first, adds: text.slice(t.length) }
+  return null
+}
+
+/** A card written in full beyond its sentence (whose words name the instrument), clause by clause: its sentence's clauses, cover against its reachable target, approver and approval, notional, saving and worst case in pesos, agreement, tranches. */
+function cardParts(r: RecommendationView): string[] {
+  const c = reachableCoverage(r.coverage)
+  const saving = r.expectedSavingVsRatablePhp
+  const parts = [
+    `cover ${pct(c.current, 1)} → target ${pct(c.target)} (corridor ${pct(c.min)}–${pct(c.max)})`,
+    `${tierWord(r)} approves${r.approvalId != null ? `, approval #${r.approvalId} ${r.state ?? 'not stored'}` : ''}`,
+    r.notionalPhp != null ? `notional ${php(r.notionalPhp)}${r.notionalUsd != null ? ` (${usdCompact(r.notionalUsd)})` : ''}` : 'notional not priced',
+    saving.value != null ? `saving vs ratable ${phpSigned(saving.value)}${saving.ciLow != null && saving.ciHigh != null ? ` [${phpSigned(saving.ciLow)}, ${phpSigned(saving.ciHigh)}]` : ''}` : null,
+    r.worstCasePhp != null ? `worst case ${phpSigned(r.worstCasePhp)}` : null,
+    `agreement ${share(r.agreementScore)} of the live signal weight`,
+    `${plural(r.tranches.count, 'tranche')} by ${r.tranches.completeBy}`,
+  ]
+  return [...stripEnd(oneLine(r.text)).split('; ').filter(Boolean), ...parts.filter((x): x is string => x != null)]
+}
+
+/**
+ * A row of a line and how it shrinks: `fit(cap)` is the row with its content (what follows its label) within `cap`
+ * characters by whole items, the row whole at Infinity — the cap is the content's, so a long label costs no row its share.
+ */
+interface FitRow {
+  fit: (cap: number) => BlockLine
+}
+const rowLength = (l: BlockLine): number => fullText(l).length
+const rowsLength = (ls: readonly BlockLine[]): number => ls.reduce((s, l) => s + rowLength(l) + 1, 0)
+
+/** Each demand's share of `room` by water-filling: a demand within its fair share keeps it whole and leaves the rest to the others. PURE. */
+function shares(demands: readonly number[], room: number): number[] {
+  const order = demands.map((d, i) => [d, i] as const).sort((a, b) => a[0] - b[0])
+  const out = demands.map(() => 0)
+  let left = room
+  order.forEach(([d, i], k) => {
+    out[i] = Math.max(0, Math.min(d, Math.floor(left / (order.length - k))))
+    left -= out[i]
+  })
+  return out
+}
+
+/**
+ * A line's rows within its own budget (Stage 12, G1): whole when they fit; else the largest content cap at which every row,
+ * fit by whole items to it, leaves the line within `room` (newlines counted), then the room those whole items leave given
+ * to the rows in order (the briefs first). A floor (a pinned brief, a card's first clause) may still overflow: the overflow
+ * rule of presentBlock is then the last resort. PURE.
+ */
+function fitRows(rows: readonly FitRow[], room: number): BlockLine[] {
+  const whole = rows.map((r) => r.fit(Number.POSITIVE_INFINITY))
+  if (rowsLength(whole) <= room) return whole
+  const at = (cap: number): BlockLine[] => rows.map((r) => r.fit(cap))
+  let lo = 0
+  let hi = Math.max(...whole.map(rowLength))
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (rowsLength(at(mid)) <= room) lo = mid
+    else hi = mid - 1
+  }
+  const out = at(lo)
+  for (let k = 0; k < rows.length; k++) {
+    const left = room - rowsLength(out)
+    if (left <= 0) break
+    const grown = rows[k].fit(lo + left)
+    if (rowLength(grown) > rowLength(out[k]) && rowLength(grown) - rowLength(out[k]) <= left) out[k] = grown
+  }
+  return out
+}
+
+/**
+ * Recommendations (Stage 12, A4; G1 and N8): rows per line — its run and its cards counted with the tonnes proposed; every
+ * card's brief (month, action, tonnes, instrument, confidence, approver, its place on the approval queue); for a line with
+ * a featured card (its nearest action card), that card in full, its evidence chips (stance, label, value, as-of) and its
+ * strongest case against, each row starting with the line's label. Each line has its own budget of the block (a line that
+ * needs less leaves the rest to the others) and its rows are fit to it by whole items — briefs ('+N more cards' with their
+ * months, a card on the approval queue never folded), clauses ('+N more details'), chips ('+N more chips') — under a little
+ * headroom, so no row is cut inside a clause. The validation counts and the binding clips are details.
  */
 export function recommendationsBlock(s: StrategyView): ContextBlock {
   const name = PROC_BLOCK_NAMES.recommendations
@@ -1269,47 +1706,81 @@ export function recommendationsBlock(s: StrategyView): ContextBlock {
     const cards = s.recommendations.filter((r) => r.line === line)
     return { line, cards, run: runs.get(line) ?? null, top: featured(cards) }
   })
-  const rows: Line[] = groups.flatMap((g): Line[] => {
+  // Measured as presentBlock prints them: remedies in words, whitespace on one line (a prefix keeps its trailing space and
+  // a tail its leading one; an item is trimmed). Both are idempotent, so presentBlock's own pass changes no length.
+  const said = (t: string): string => plainRemedy(t).replace(/\s+/g, ' ')
+  const item = (t: string): string => said(t).trim()
+  const fixedRow = (text: string): FitRow => {
+    const line: BlockLine = { text: item(text) }
+    return { fit: () => line }
+  }
+  // A later line's reading that repeats an earlier line's (the wheat lines read one instrument; feed wheat's adds its proxy
+  // note): its case against names the earlier line's and says what it adds, and its repeated chips follow its own.
+  const againstOf = new Map<string, string>()
+  const chipsOf = new Map<string, string>()
+  const lineRows: FitRow[][] = groups.map((g): FitRow[] => {
     const lbl = label(g.line)
-    if (g.cards.length === 0) return [{ text: `${lbl}: no card${g.run ? ` (run #${g.run.runId} of ${g.run.asOf})` : ` (no strategy run yet: ${STRATEGY_RUN_FIX})`}.`, keep: 'row' }]
+    if (g.cards.length === 0) return [fixedRow(`${lbl}: no card${g.run ? ` (run #${g.run.runId} of ${g.run.asOf})` : ` (no strategy run yet: ${STRATEGY_RUN_FIX})`}.`)]
     const r = g.top
     const proposed = total(g.cards, (c) => (c.sizeT > 0 ? c.sizeT : null))
     const sizing = r == null ? 'inside policy, no purchase proposed' : proposed != null ? `${tonnes(proposed)} proposed` : 'no tonnes proposed'
-    const head: Line = { text: `${lbl} (run #${g.cards[0].runId}${g.run ? ` of ${g.run.asOf}` : ''}): ${plural(g.cards.length, 'card')} — ${countBy(g.cards, actionWord)}; ${sizing}.`, keep: 'row' }
-    if (r == null) return [head]
+    const head = fixedRow(`${lbl} (run #${g.cards[0].runId}${g.run ? ` of ${g.run.asOf}` : ''}): ${plural(g.cards.length, 'card')} — ${countBy(g.cards, actionWord)}; ${sizing}.`)
+    const briefs = cardBriefs(g.cards)
+    const items = briefs.items.map((b) => ({ ...b, text: item(b.text) }))
+    const monthsPrefix = said(`${lbl} cards by month${briefs.head ? ` (${briefs.head})` : ''}: `)
+    const byMonth: FitRow = { fit: (cap) => ({ text: `${monthsPrefix}${fitBriefs(items, cap)}.` }) }
+    if (r == null) return [head, byMonth]
+    // The chip the counter-argument quotes is its own row (its stance and date ride there); value and carry are under Prices & curve.
+    const against = r.evidence.find((e) => r.counterArgument.startsWith(`${e.label} — `)) ?? null
+    const listed = byStance(r.evidence.filter((e) => e.kind !== 'value' && e.kind !== 'carry' && e !== against))
+    const fresh = listed.filter((e) => repeatOf(item(`${e.label}: ${stripEnd(e.value)}`), chipsOf) == null)
+    const chips = [...fresh, ...listed.filter((e) => !fresh.includes(e))].map((e) => item(chipLine(e)))
+    for (const e of listed) if (!chipsOf.has(item(`${e.label}: ${stripEnd(e.value)}`))) chipsOf.set(item(`${e.label}: ${stripEnd(e.value)}`), lbl)
+    const parts = cardParts(r).map(item)
+    const fullPrefix = `${lbl}, featured card ${r.deliveryMonth}: `
+    const chipsPrefix = `${lbl}, evidence of ${r.deliveryMonth}: `
+    const againstPrefix = `${lbl}, strongest case against ${r.deliveryMonth}: `
+    const counter = item(stripEnd(r.counterArgument))
+    const repeated = repeatOf(counter, againstOf)
+    if (repeated == null) againstOf.set(counter, lbl)
+    const tail = said(against ? `${chipTail(against)}.` : '.')
     return [
       head,
-      { text: `${lbl}, featured card ${r.deliveryMonth}: ${stripEnd(r.text)} (${PERSONA_LABEL[r.requiredTier] ?? r.requiredTier} approves${r.approvalId != null ? `; approval #${r.approvalId} ${r.state ?? 'not stored'}` : ''}).`, keep: 'row' },
-      { text: `${lbl}, strongest case against ${r.deliveryMonth}: ${stripEnd(r.counterArgument)}.`, keep: 'row' },
+      byMonth,
+      { fit: (cap) => ({ text: `${fullPrefix}${fitWhole(parts, cap, '; ', 'detail', { min: 1 })}.` }) },
+      { fit: (cap) => ({ text: `${chipsPrefix}${chips.length ? fitWhole(chips, cap, '; ', 'chip', { skip: true }) : 'none beyond value, carry and the case against'}.` }) },
+      repeated != null
+        ? fixedRow(`${againstPrefix}${repeated.adds ? `as ${repeated.first}'s${repeated.adds}` : `the same as ${repeated.first}'s, word for word`}${against ? chipTail(against) : ''}.`)
+        : { fit: (cap) => ({ text: `${againstPrefix}${cutWords(counter, Math.max(24, cap))}`, tail }) },
     ]
   })
   const withCards = groups.filter((g) => g.cards.length > 0)
   const details: Line[] = [
-    ...withCards.map((g): Line => ({ text: `${label(g.line)} by month: ${within(cardBriefs(g.cards), 520, '; ', 'entry')}.`, keep: 'detail' })),
     ...withCards.map((g): Line => {
       const chip = validationChip(g.cards[0])
-      return {
-        text: `${label(g.line)} cards: instruments ${countBy(g.cards, (r) => STRATEGY_INSTRUMENT_LABEL[r.instrument] ?? r.instrument)}; confidence ${countBy(g.cards, (r) => r.confidence)}; validation ${countBy(g.cards, (r) => r.validation)}${chip ? ` (${stripEnd(chip.value)})` : ''}.`,
-        keep: 'detail',
-      }
+      return { text: `${label(g.line)} validation: ${countBy(g.cards, (r) => r.validation)}${chip ? ` (${stripEnd(chip.value)})` : ''}.`, keep: 'detail' }
     }),
     ...groups.flatMap((g): Line[] => {
       const r = g.top
       if (r == null) return []
       const binding = r.clips.filter(isBinding)
-      return [
-        { text: binding.length ? `${label(g.line)} policy clips ${r.deliveryMonth}: ${binding.map((c) => `${c.rule} ${tonnes(c.before)} → ${tonnes(c.after)} (${stripEnd(c.reason)})`).join('; ')}.` : '', keep: 'detail' },
-        { text: `${label(g.line)} evidence ${r.deliveryMonth}: ${within(r.evidence.filter((e) => e.kind !== 'value' && e.kind !== 'carry').map(chipLine), 640, '; ', 'chip')}.`, keep: 'detail' },
-      ]
+      return binding.length ? [{ text: `${label(g.line)} policy clips ${r.deliveryMonth}: ${binding.map((c) => `${c.rule} ${tonnes(c.before)} → ${tonnes(c.after)} (${stripEnd(c.reason)})`).join('; ')}.`, keep: 'detail' }] : []
     }),
   ]
-  const body: Line[] = [
-    `MODELED recommendations inside policy v${s.policyVersion}, up to twelve delivery months per line, each from its line's latest strategy run; validation = the line's decision backtest unless a forecast tilt applies.`,
-    ...rows,
-    ...details,
-  ]
+  const intro = item(
+    `MODELED recommendations inside policy v${s.policyVersion}, each line's from its latest strategy run; validation = the decision backtest unless a forecast tilt applies; featured card = the line's nearest action card, in full, with its evidence [stance, as of] (value and carry chips: Prices & curve).`,
+  )
   const asOf = latestDate([...[...runs.values()].map((r) => r.asOf), s.asOf])
-  return presentBlock(name, assetScope(s.asset, s.lines), asOf, body)
+  const scope = assetScope(s.asset, s.lines)
+  // The rows' room: the cap less the headroom, presentBlock's head line, the intro and, when details follow, the overflow marker.
+  const blockHead = `${name.toUpperCase()} — ${scope}, data through ${asOf ?? NA}`
+  const room = PROC_BLOCK_MAX_CHARS - REC_HEADROOM - (blockHead.length + 1) - (intro.length + 1) - (details.length ? MARKER_ROOM : 0)
+  const budgets = shares(
+    lineRows.map((rs) => rowsLength(rs.map((r) => r.fit(Number.POSITIVE_INFINITY)))),
+    room,
+  )
+  const rows: Line[] = lineRows.flatMap((rs, i) => fitRows(rs, budgets[i]).map((l): BlockLine => ({ ...l, keep: 'row' })))
+  return presentBlock(name, scope, asOf, [intro, ...rows, ...details])
 }
 
 /**
@@ -1370,8 +1841,10 @@ function windowsLine(who: string, unit: string | null, list: readonly BuyWindow[
     return true
   })
   const statuses = [...new Set(list.map((w) => w.oos))]
-  const ws = rows.slice(0, 5).map((w) => `${w.entryMonth} → ${w.exitMonth} ${signedFixed(w.meanPct, 1)} %, won ${share(w.winRate)} of ${w.years} years${statuses.length > 1 ? `, walk-forward ${w.oos}` : ''}`)
-  return `${who} seasonal windows (${unit ? `${unit}; ` : ''}the mean price move over the window, its own sign): ${ws.join('; ') || 'none listed'}${rows.length > 5 ? `; +${rows.length - 5} more` : ''}; instrument walk-forward ${statuses.length === 1 ? statuses[0] : 'per window'} (a window feeds the signal only when it passed).`
+  // Windows whose walk-forward failed feed no signal: three of them say what the season looks like (A15: one prompt, eight blocks).
+  const shown = statuses.length === 1 && statuses[0] === 'failed' ? 3 : 5
+  const ws = rows.slice(0, shown).map((w) => `${w.entryMonth} → ${w.exitMonth} ${signedFixed(w.meanPct, 1)} %, won ${share(w.winRate)} of ${w.years} years${statuses.length > 1 ? `, walk-forward ${w.oos}` : ''}`)
+  return `${who} seasonal windows (${unit ? `${unit}; ` : ''}the mean price move over the window, its own sign): ${ws.join('; ') || 'none listed'}${rows.length > shown ? `; +${rows.length - shown} more` : ''}; instrument walk-forward ${statuses.length === 1 ? statuses[0] : 'per window'} (a window feeds the signal only when it passed).`
 }
 
 /**
@@ -1420,31 +1893,138 @@ export function seasonalityBlock(s: StrategyView, lineRuns: readonly StrategyLin
       return r.line !== s.line && Array.isArray(ws) && ws.length > 0 ? [{ text: windowsLine(label(r.line), null, ws), keep: 'detail' }] : []
     }),
   ]
-  const body: Line[] = [`MODELED window score per delivery month (each signal −1 … +1${weights ? `; weights ${weights}` : ''}), each line from its own latest strategy run:`, ...rows, ...gated, ...windows]
+  const body: Line[] = [`MODELED window score per delivery month (each signal −1 … +1${weights ? `; weights ${weights}` : ''}), each line from its own latest strategy run:`, ...rows, ...sameAsBefore(gated), ...sameAsBefore(windows)]
   return presentBlock(name, assetScope(s.asset, s.lines), latestDate([...scored.map((r) => r.asOf), b?.provenance.asOf]), body)
 }
 
-/** Landed cost: the line in focus at its origin and FX, delivery M1, the legs (MODELED marked) and the origins compared. */
-export function landedCostBlock(s: StrategyView): ContextBlock {
+/**
+ * Lines that repeat an earlier line's words after their own label ('Feed wheat gated: …' read off the same ZW instrument as
+ * 'Milling wheat gated: …') say so in a few words instead (Stage 12, A15: the Strategy page's eight blocks share one prompt).
+ */
+function sameAsBefore(lines: readonly Line[]): Line[] {
+  const seen = new Map<string, string>()
+  return lines.map((l) => {
+    const b = lineOf(l)
+    const line = PROC_LINE_LABELS.find((x) => b.text.startsWith(`${x} `))
+    if (!line) return l
+    const rest = b.text.slice(line.length).replace(/^ seasonal windows \([^:]*\):/, ' seasonal windows:')
+    const first = seen.get(rest)
+    if (first == null) {
+      seen.set(rest, line)
+      return l
+    }
+    return { ...b, text: `${line}${rest.slice(0, rest.indexOf(':') + 1)} as ${first} (the same instrument).` }
+  })
+}
+/** Every line's label, the longest first (a label that prefixes another never matches it). */
+const PROC_LINE_LABELS: readonly string[] = Object.values(PROC_COMMODITIES)
+  .map((c) => c.label)
+  .sort((a, b) => b.length - a.length)
+
+/** The FX modes the Landed cost tab offers, in the order the block lists them (Stage 12, A1). */
+export const LANDED_FX_MODES: readonly FxMode[] = ['budget', 'forward', 'spot', 'locked']
+
+/** The landed cost of the view's line and origin, delivery M1, under one FX mode the page offers. */
+export interface LandedModeFigure {
+  mode: FxMode
+  /** The FX kind the figure is priced at: a forward stands in for a lock no counted contract carries, a spot for a forward or budget rate not stored. */
+  served: FxMode | null
+  usdPhp: number | null
+  /** DDP mill, PHP/t; null when the mode is not priced. */
+  totalPhpT: number | null
+  /** Why the figure is missing, or what stands in for the asked rate. */
+  note: string | null
+}
+
+/**
+ * The lock of fx=locked, as views.ts lockedRate reads it (decision 13): the tonnage-weighted fxRateLocked of the USD
+ * contracts the ladder counts in the month; null when none locks.
+ */
+function lockOf(line: ProcCommodityId, cell: CoverageCell | null): { usdPhp: number; tonnes: number; ids: string[] } | null {
+  if (cell == null || cell.contractIds.length === 0) return null
+  const counted = new Set(cell.contractIds)
+  const locked = repo.listContracts({ commodity: line }).filter((c) => counted.has(c.id) && c.currency === 'USD' && c.fxRateLocked != null && c.fxRateLocked > 0 && c.quantityT > 0)
+  const tonnes = locked.reduce((s, c) => s + c.quantityT, 0)
+  if (!(tonnes > 0)) return null
+  return { usdPhp: locked.reduce((s, c) => s + c.quantityT * (c.fxRateLocked ?? 0), 0) / tonnes, tonnes, ids: locked.map((c) => c.id) }
+}
+
+/**
+ * The landed cost of the default view's line at its origin, delivery M1, under every FX mode the page offers — each
+ * priced as views.ts landedRun prices the tab's choice: the resolver at the mode's kind, the USD leg moved to the lock for
+ * 'locked' (atLock: an AUD leg crossed on it), the forward standing in, said, where no counted contract locks one. The
+ * cell is the ladder's for M1 (the ladders the page's requirements read at the run's as-of); each figure is guarded, so a
+ * refused row costs that figure only. Reads only, about 1 ms a mode.
+ */
+export function readLandedModes(s: StrategyView, ladders: readonly CoverageLadder[]): LandedModeFigure[] {
+  const l = s.landed
+  if (!l) return []
+  const month = addMonths(monthOf(s.asOf), 1)
+  const cell = ladders.find((x) => x.commodity === l.line)?.cells.find((c) => c.month === month) ?? null
+  return LANDED_FX_MODES.map((mode): LandedModeFigure => {
+    try {
+      const r = resolveLandedInput({ commodity: l.line, origin: l.origin, month, asOf: s.asOf, fxKind: mode === 'locked' ? 'forward' : mode, entityId: l.entityId })
+      let input = r.input
+      let note: string | null = null
+      if (input != null && mode === 'locked' && input.fx.kind !== 'locked') {
+        const lock = lockOf(l.line, cell)
+        if (lock != null) {
+          const fx = input.fx
+          const toPhp = fx.currency === 'USD' ? lock.usdPhp : fx.currency === 'PHP' ? 1 : (fx.toPhp * lock.usdPhp) / fx.usdPhp
+          input = { ...input, fx: { ...fx, toPhp, usdPhp: lock.usdPhp, kind: 'locked', asOf: null, source: `locked: ${lock.ids.join(', ')}` } }
+          note = `the tonnage-weighted locked rate of ${lock.ids.join(', ')} (${tonnes(lock.tonnes)} counted in ${month})`
+        } else note = `no USD contract counted in ${month} locks its FX: the forward stands in, as on the page`
+      }
+      const res = input ? landedCost(input) : null
+      if (input == null || res == null || !complete(res)) return { mode, served: input?.fx.kind ?? null, usdPhp: input?.fx.usdPhp ?? null, totalPhpT: null, note: `missing ${[...new Set([...r.missing, ...(res?.missing ?? [])])].join(', ') || 'a price'}` }
+      if (note == null && input.fx.kind !== mode) note = `the ${input.fx.kind} rate stands in (no ${mode} rate stored)`
+      return { mode, served: input.fx.kind, usdPhp: input.fx.usdPhp, totalPhpT: res.ddpMillPhpT, note }
+    } catch (err) {
+      return { mode, served: null, usdPhp: null, totalPhpT: null, note: err instanceof Error ? err.message : String(err) }
+    }
+  })
+}
+
+/** ₱ per tonne with its sign, whole pesos (the page's 'FX vs budget −₱229 /t'). */
+const phpTSigned = (x: number): string => `${x > 0 ? '+' : x < 0 ? MINUS : ''}₱${fixed(Math.abs(x), 0)} /t`
+
+/**
+ * Landed cost (Stage 12, A1): the default view — the line in focus at the budget origin at spot, delivery M1 — with its
+ * legs (MODELED marked); the landed ₱/t at that origin under each FX mode the page offers (`modes`, readLandedModes), each
+ * with its FX vs budget; and the origins compared at the view's rate. Whatever the user picks on the tab has its figure.
+ */
+export function landedCostBlock(s: StrategyView, modes: readonly LandedModeFigure[] = []): ContextBlock {
   const name = PROC_BLOCK_NAMES.landed
   const l = s.landed
   if (!l) {
     const why = notesOf(s.provenance.note).find((n) => n.startsWith('No landed cost for'))
-    return unavailableBlock(name, withFix(why ?? `No landed cost for ${label(s.line)}`, `npm run proc:data and npm run data:yahoo store the price chain (Data Center → Jobs → ${DATA_JOB})`))
+    return unavailableBlock(name, withFix(why ?? `No landed cost for ${label(s.line)}`, `${DATA_JOB} and marketdata.yahoo store the price chain ${JOBS}`))
   }
   const month = addMonths(monthOf(s.asOf), 1)
   const budgetOrigin = BUDGET_ORIGINS[l.line] === l.origin
+  const view = `${budgetOrigin && l.fxMode === 'spot' ? 'default view' : 'view'}: ${l.origin} at ${l.fxMode}`
   // The page marks the panel Modeled when any leg is (StrategyPage LandedPanel): so are the total and the COGS view built from them.
   const modeled = l.legs.some((x) => x.modeled) ? ' MODELED' : ''
   const legs = l.legs.map((x) => `${x.label} ${x.phpT < 0 ? MINUS : ''}₱${fixed(Math.abs(x.phpT), 0)}${x.modeled ? ' MODELED' : ''}`)
   const origins = l.byOrigin.map((o) => `${o.origin} ${o.landedPhpT != null ? phpT(o.landedPhpT) : `not priced (missing ${o.missing.join(', ') || 'a price'})`} (${o.route === 'domestic' ? 'domestic' : `duty ${o.dutyPct != null ? `${num(o.dutyPct, 2)}%` : NA}${o.dutyRegime ? ` ${o.dutyRegime}` : ''}`}${o.unverified ? ', unverified' : ''})`)
+  const budgetTotal = modes.find((m) => m.mode === 'budget' && m.served === 'budget')?.totalPhpT ?? null
+  // 'at the budget rate 63.651: ₱31,470 /t' (N7): the mode named as the rate it is, never read as a second budget.
+  const modeItem = (m: LandedModeFigure): string => {
+    if (m.totalPhpT == null) return `at the ${m.mode} rate: not priced (${m.note ?? 'no figure'})`
+    const stands = m.served != null && m.served !== m.mode ? ` (${m.served} stands in)` : ''
+    const vsBudget = m.mode !== 'budget' && budgetTotal != null ? `, FX vs budget ${phpTSigned(m.totalPhpT - budgetTotal)}` : ''
+    const shown = m.mode === l.fxMode ? ', the view above' : ''
+    const lock = m.mode === 'locked' && m.note ? `; ${m.note}` : ''
+    return `at the ${m.mode} rate${stands} ${fixed(m.usdPhp, 3)}: ${phpT(m.totalPhpT)}${vsBudget}${shown}${lock}`
+  }
   const body = [
     `${label(l.line)} from ${l.origin}${budgetOrigin ? ' (the budget origin)' : ''}, ${l.route} route, delivery ${month}, at the ${l.fxMode} rate ${fixed(l.fx.usdPhp, 2)} PHP/USD (${l.fx.source}${l.fx.asOf ? `, ${l.fx.asOf}` : ''}): ${phpT(l.totalPhpT)} DDP mill${modeled}, COGS view ${phpT(l.effectiveCostPhpT)}${modeled}; budget ${phpT(l.budgetPhpT)}; budget rate ${l.budgetFxRate != null ? `${fixed(l.budgetFxRate, 2)} PHP/USD MODELED` : 'not stored'}.`,
     `Legs (PHP/t at the budget rate, FX vs budget the difference to the ${l.fxMode} rate; MODELED where marked): ${legs.join('; ')}.`,
-    origins.length ? `By origin at the same rate (landed PHP/t, duty): ${within(origins, 560, '; ', 'origin')}.` : '',
+    modes.length ? `Under each FX rate the tab offers, ${l.origin} delivery ${month}, DDP mill${modeled} (USD/PHP: landed; FX vs budget = that landed cost less the same legs at the budget rate): ${modes.map(modeItem).join('; ')}.` : '',
+    origins.length ? `By origin at the ${l.fxMode} rate (landed PHP/t, duty): ${within(origins, 560, '; ', 'origin')}.` : '',
   ]
   const dates = [l.fx.asOf, ...l.legs.map((x) => x.source?.date ?? null)]
-  return presentBlock(name, `${focusScope(s.asset, l.line, s.lines)}, from ${l.origin}, delivery ${month}`, latestDate(dates), body)
+  return presentBlock(name, `${focusScope(s.asset, l.line, s.lines)}, ${view}, delivery ${month}`, latestDate(dates), body)
 }
 
 /** A stored CFaR with its 'before' side, as the run summary holds it; null otherwise. */
@@ -1542,6 +2122,8 @@ interface ProviderReads {
   lineRuns: () => StrategyLineRun[]
   /** The stored cards behind the overview's next actions, by recommendation id. */
   nextCards: () => Map<number, NextActionCard>
+  /** The landed cost of the strategy view's line under every FX mode the Landed cost tab offers (readLandedModes). */
+  landedModes: () => LandedModeFigure[]
 }
 
 function providerReads(asset: AssetId, page: ProcPage): ProviderReads {
@@ -1560,11 +2142,12 @@ function providerReads(asset: AssetId, page: ProcPage): ProviderReads {
     }
   })
   const overview = once(() => overviewView(opts))
+  const ladders = once(() => coverageFor({ asset, asOf: pageAsOf() }).ladders)
   return {
     overview,
     book: once(() => bookView(opts)),
     requirements: once(() => requirementsView(asset, { ...opts, asOf: pageAsOf() })),
-    ladders: once(() => coverageFor({ asset, asOf: pageAsOf() }).ladders),
+    ladders,
     outlook: once(() => {
       if (FORECAST_LINE_BY_ASSET[asset] == null) throw new Error(`${assetLabel(asset)} has no procurement price line to forecast`)
       return outlookView(asset, opts)
@@ -1598,6 +2181,16 @@ function providerReads(asset: AssetId, page: ProcPage): ProviderReads {
       }
       return cards
     }),
+    landedModes: once(() => {
+      // The ladders give the locked mode its counted contracts; without them every other mode is still priced.
+      let held: CoverageLadder[] = []
+      try {
+        held = ladders()
+      } catch {
+        held = []
+      }
+      return readLandedModes(strategy(), held)
+    }),
   }
 }
 
@@ -1611,7 +2204,7 @@ const BUILDERS: Readonly<Record<ProcBlockKey, Builder>> = {
   policy: (r, page) => policyStatusBlock(page === 'book' ? policyStatusFromBook(r.book(), r.alerts(), r.requirementsAsOf()) : policyStatusFromOverview(r.overview(), r.policy(), r.requirementsAsOf())),
   freightFx: (r) => freightFxBlock(r.freightFx()),
   book: (r) => bookExposureBlock(r.book()),
-  requirements: (r, _page, asset) => requirementsCoverageBlock({ asset, view: r.requirements(), ladders: r.ladders() }),
+  requirements: (r, page, asset) => requirementsCoverageBlock({ asset, view: r.requirements(), ladders: r.ladders(), nationalShare: page !== 'strategy' }),
   psd: (r) => psdBalanceBlock(r.psd()),
   gain: (r) => gainExcerptsBlock(r.gain()),
   prices: (r, page, asset) => pricesCurveBlock(page === 'outlook' ? { asset, outlook: r.outlook() } : { asset, strategy: r.strategy() }),
@@ -1620,7 +2213,16 @@ const BUILDERS: Readonly<Record<ProcBlockKey, Builder>> = {
   cot: (_r, _page, asset) => cotPositioningBlock(asset),
   recommendations: (r) => recommendationsBlock(r.strategy()),
   seasonality: (r) => seasonalityBlock(r.strategy(), r.lineRuns()),
-  landed: (r) => landedCostBlock(r.strategy()),
+  landed: (r) => {
+    const s = r.strategy()
+    let modes: LandedModeFigure[] = []
+    try {
+      modes = r.landedModes()
+    } catch {
+      modes = [] // a refused read costs the FX-mode line only, never the block
+    }
+    return landedCostBlock(s, modes)
+  },
   cfar: (r) => costAtRiskBlock(r.strategy(), r.lineRuns()),
 }
 

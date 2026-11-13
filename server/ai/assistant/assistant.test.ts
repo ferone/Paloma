@@ -2,14 +2,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import express from 'express'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
-import { createSseParser, type AssistantDone } from '../../../shared/assistant.js'
+import { ASSISTANT_LIMITS, createSseParser, type AssistantDone } from '../../../shared/assistant.js'
 import { useTestDb, getDb } from '../../db/client.js'
 import { __resetAdminForTests } from '../../lib/admin.js'
 import { mountRoutes } from '../../routes/index.js'
 import { DEFAULT_FALLBACK_MODEL, decideBudget, getAssistantSettings, monthSpendUsd, monthStartIso } from './budget.js'
 import { capBytes, pageBlock, PAGE_CLOSE, PAGE_OPEN } from './context.js'
 import { ASSISTANT_RULES, buildAssistantMessages } from './prompt.js'
-import { CORE_IDS, retrieve, scoreEntries } from './retrieve.js'
+import { CHAT_MAX_FULL, CORE_IDS, DEFAULT_BUDGET_TOKENS, FUND_CHAT_BUDGET_TOKENS, retrieve, scoreEntries } from './retrieve.js'
 import { __setAssistantDeps, parseChat } from './router.js'
 
 const SETTINGS = { model: 'anthropic/claude-sonnet-4.6', fallbackModel: 'google/gemini-2.5-flash', monthlyCapUsd: 5 }
@@ -104,11 +104,14 @@ describe('retrieval', () => {
     expect([...scoreEntries('is GCZ26 the December contract?').keys()]).toContain('month-codes')
   })
 
-  it('always offers the core entries and stays within the budget', () => {
-    const r = retrieve('hello', '/portfolio')
-    for (const id of CORE_IDS) expect(r.full).toContain(id)
-    expect(r.text.length).toBeLessThanOrEqual(3000 * 4)
-    expect(r.text).toContain('Other terms')
+  it('always offers the core entries and stays within the budget: every core entry in full on a fund route (its budget as before), the top three in full and the rest as lines under /procurement (Stage 12, A15 and N15)', () => {
+    const fund = retrieve('hello', '/portfolio')
+    for (const id of CORE_IDS) expect(fund.full).toContain(id)
+    expect(fund.text.length).toBeLessThanOrEqual(FUND_CHAT_BUDGET_TOKENS * 4)
+    const proc = retrieve('hello', '/procurement')
+    expect(proc.full).toHaveLength(CHAT_MAX_FULL)
+    expect(proc.text.length).toBeLessThanOrEqual(DEFAULT_BUDGET_TOKENS * 4)
+    expect(proc.text).toContain('Other terms')
   })
 
   it('matches Spanish questions about butterflies', () => {
@@ -149,10 +152,12 @@ describe('prompt', () => {
     expect(msgs.at(-1)).toEqual({ role: 'user', content: 'what is OU fail?' })
   })
 
-  it('caps the summary at 4 KB without splitting characters', () => {
+  it('caps the summary at ASSISTANT_LIMITS.maxSummaryBytes (8 KB since Stage 12) without splitting characters', () => {
+    expect(ASSISTANT_LIMITS.maxSummaryBytes).toBe(8192)
     const big = 'é'.repeat(5000)
-    const out = capBytes(big, 4096)
-    expect(Buffer.byteLength(out.replace('…[truncated]', ''), 'utf8')).toBeLessThanOrEqual(4096)
+    const out = capBytes(big, ASSISTANT_LIMITS.maxSummaryBytes)
+    expect(Buffer.byteLength(out.replace('…[truncated]', ''), 'utf8')).toBeLessThanOrEqual(ASSISTANT_LIMITS.maxSummaryBytes)
+    expect(out).toContain('…[truncated]')
     expect(out).not.toContain('�')
   })
 })
@@ -270,6 +275,16 @@ describe('POST /api/ai/assistant/chat', () => {
     const u = (await (await fetch(`${base}/api/ai/assistant/usage`)).json()) as { monthSpendUsd: number }
     expect(u).toMatchObject({ configured: true, capUsd: 10, state: 'ok' })
     expect(u.monthSpendUsd).toBeCloseTo(0.0012)
+  })
+
+  it('sends the prompt the request’s instant dates: the Manila date, said so, and the pages’ UTC as-of beside it (Stage 12, G4)', async () => {
+    const cap: { body?: Record<string, unknown> } = {}
+    // 03:29 in Manila on 14 Nov is still 13 Nov in UTC, the date the pages' as-of uses
+    __setAssistantDeps({ fetchImpl: fakeOpenRouter(cap), now: () => new Date('2026-11-13T19:29:00Z') })
+    await readSse(await fetch(`${base}/api/ai/assistant/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body()) }))
+    const sys = (cap.body?.messages as { role: string; content: string }[])[0].content
+    expect(sys).toContain('Today is 2026-11-14, the date in Manila (Asia/Manila). The pages\' "as of" dates are UTC dates; the UTC date now is 2026-11-13.')
+    expect(sys).not.toContain('Today is 2026-11-13.')
   })
 
   it('web=true sends the :online plugin', async () => {

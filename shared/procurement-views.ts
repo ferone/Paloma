@@ -228,6 +228,13 @@ export interface ProcOverviewLine {
   derivationId: string | null
   state: FigureState
   coverage: CoverageLadder['summary'] | null
+  /**
+   * Months the coverage ladder serves (the as-of month and the next 24): the span `coverage.breaches` counts over. Null
+   * without a ladder; absent from an older server (Stage 12, additive).
+   */
+  ladderMonths?: number | null
+  /** Breaching months among the ladder's first 12 (the span `policyStatus` reads). Null without a ladder; absent from an older server (Stage 12, additive). */
+  next12mBreaches?: number | null
   /** Most severe cell status over the next 12 months (a breach beats a binding cap beats in band). */
   policyStatus: CoverageStatus
   budgetPhpT: number | null
@@ -449,6 +456,16 @@ export interface OutlookView extends PersonaStamp {
   /** Fewer scored origins than required: "Track record building: n of 24 origins scored". */
   trackRecordBuilding: boolean
   emptyReason: string | null
+  /**
+   * The newest stored settle on or before the as-of (prices.ts settleFor: contract_bars, then for KE the
+   * Yahoo listed-month row, then a dated snapshot) of the contract covering the as-of month — the
+   * procurement covering-contract rule the value signal reads (forecast/targets.ts tradingCoverMonth: the
+   * first active month on or after it whose contract still trades in it) — in its native quote (`price`
+   * in `unit`, the universe's unitLabel: '$/st', '¢/bu', '¢/lb') and in USD per metric tonne. Not the
+   * fan's history, which is a month's mean close. Null when none is stored or the line has no listed
+   * future (malt); absent from an older server (say nothing then).
+   */
+  latestSettle?: { contract: string; date: string; price: number; unit: string; usdT: number } | null
   provenance: Provenance
 }
 
@@ -698,6 +715,11 @@ export interface HedgeRow {
   /** Entry and mark on ONE basis: the price for futures / forwards, the premium for options (so mark − entry is the MTM per unit). */
   entry: number
   mark: number | null
+  /**
+   * The date of the mark: the settle's own date for a future or an option, the spot's for the FX leg, the close date for
+   * a closed or expired leg. Null when there is no mark or the close is undated; absent from an older server (Stage 12).
+   */
+  markDate?: string | null
   /** Premium paid per unit for an option (the option row's `entry`); null for futures and FX legs. */
   premium: number | null
   mtmUsd: number | null

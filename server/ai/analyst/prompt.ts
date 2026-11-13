@@ -1,11 +1,15 @@
 import { ANALYST_LIMITS } from '../../../shared/analyst.js'
 import { PAGE_CLOSE, PAGE_OPEN } from '../assistant/context.js'
+import { todaySentence } from '../assistant/prompt.js'
 import type { ContextBlock } from '../context.js'
 import type { ChatMessage } from '../openrouter.js'
 
 // The analyst reads ONE screen and answers with a fixed JSON object. Rules first
 // (trust boundary, numbers, voice), then the glossary; the user turn carries the
-// server's trusted data blocks, the fenced page context and today's date.
+// server's trusted data blocks, the fenced page context and today's date — the
+// Manila date and the pages' UTC as-of when the request's instant is given, as the
+// chat's (Stage 12, G4). The date is in the prompt only: never in the cache key
+// or the summary digest (service.ts cacheKey).
 
 export const ANALYST_RULES = `You are the AI analyst of the Real Assets Dashboard, the internal platform of a real-assets fund and of its commodity-procurement desk. You read ONE screen and say, in plain English, what its data says.
 
@@ -26,7 +30,10 @@ export interface AnalystPromptInput {
   /** Output of pageBlock(): the client's summary, fenced as untrusted data. */
   page: string
   glossary: string
+  /** The date stated when `now` is not given (YYYY-MM-DD). */
   today: string
+  /** The request's instant: the prompt states the Manila date and the pages' UTC as-of (todaySentence). */
+  now?: Date
 }
 
 /** System = rules + glossary; user = server data + fenced page + the date. PURE. */
@@ -38,7 +45,7 @@ export function buildAnalystMessages(i: AnalystPromptInput): ChatMessage[] {
     { role: 'system', content: [ANALYST_RULES, `## PLATFORM GLOSSARY (authoritative rules of this app)\n${i.glossary}`].join('\n\n') },
     {
       role: 'user',
-      content: [`Today is ${i.today}.`, `## SERVER DATA (trusted, from the platform's database)\n${data}`, `## PAGE CONTEXT\n${i.page}`, 'Read this screen now. JSON only.'].join('\n\n'),
+      content: [todaySentence({ today: i.today, now: i.now }), `## SERVER DATA (trusted, from the platform's database)\n${data}`, `## PAGE CONTEXT\n${i.page}`, 'Read this screen now. JSON only.'].join('\n\n'),
     },
   ]
 }

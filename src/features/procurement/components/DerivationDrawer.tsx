@@ -4,6 +4,8 @@ import { PERSONA_LABEL, TIER_LABEL, figureState, type Derivation, type Derivatio
 import type { OverrideBody, OverrideResult } from '@shared/procurement-views'
 import { Button, Chip, DataTable, Drawer, ErrorNote, Field, Input, PanelSkeleton, Textarea, type Column } from '../../../ui'
 import { fmtDate, fmtPct } from '../../../design/format'
+import { useAssistantContext } from '../../assistant/context'
+import { derivationSummary } from '../../assistant/summaries-procurement'
 import { procErrorMessage, procKeys, useDerivation as useDerivationQuery, useOverride, useRevertOverride } from '../api'
 import { useDerivation } from './derivation-context'
 import { FigureChip } from './ModeledFigure'
@@ -17,7 +19,8 @@ import { TIER_TONE, fmtByUnit, isDerivation, overrideAllowed, overrideKind, plac
 // the override posts the hub body { kind, target, value, note } with kind read off the id prefix
 // (`req:` → requirement, `coef:` → coefficient) and any other id gets a sentence instead of a form,
 // because the server refuses such targets; and a successful write puts the returned derivation
-// straight into the query cache so the chip flips before the refetch.
+// straight into the query cache so the chip flips before the refetch. While open, the drawer publishes its derivation
+// to the assistant (derivationSummary), so a question asked over it reads the figure on screen.
 
 function SourceLink({ s }: { s: SourceRef }) {
   return (
@@ -218,6 +221,9 @@ export function DerivationDrawer({ persona }: { persona: Persona }) {
   const q = useDerivationQuery(current)
   const bodyId = useId()
   const d = isDerivation(q.data) ? q.data : null
+  // While it is open, the drawer publishes the derivation it shows (A11): the assistant and the AI analyst read it beside
+  // the page, within its own byte reserve (summaries-procurement DERIVATION_RESERVE_BYTES); closed, it publishes nothing.
+  useAssistantContext(() => (current != null && d ? derivationSummary(d) : null), [current, d])
   const failed = q.isError || (q.data != null && !d)
   const eyebrow = d ? `Derivation · tier ${d.confidence} · ${TIER_LABEL[d.confidence]}` : 'Derivation'
   const title = d?.label ?? (failed ? 'Derivation unavailable' : 'Loading derivation…')

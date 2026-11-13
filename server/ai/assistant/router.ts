@@ -123,7 +123,8 @@ assistantRouter.post('/chat', async (req, res) => {
   const glossary = retrieve(question, page.route, { history: messages.filter((m) => m.role === 'user').slice(0, -1).map((m) => m.content) })
   const pageText = pageBlock(page)
   const model = web ? `${budget.model}:online` : budget.model
-  const prompt = buildAssistantMessages({ turns: messages, glossary: glossary.text, blocks, page: pageText, today: now.toISOString().slice(0, 10), web: !!web })
+  // The request's instant: the prompt states the Manila date and that the pages' "as of" dates are UTC dates (Stage 12, G4).
+  const prompt = buildAssistantMessages({ turns: messages, glossary: glossary.text, blocks, page: pageText, today: now.toISOString().slice(0, 10), now, web: !!web })
   const contextJson = {
     title: sanitize(page.title, 200),
     asset: page.asset ?? null,

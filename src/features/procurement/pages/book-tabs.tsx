@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { PERSONAS, PERSONA_LABEL, PERSONA_SHORT, PRICE_BASIS_LABEL, PROC_COMMODITIES, PROC_COMMODITY_IDS, businessUnit, commoditiesForAsset, type Persona, type ProcAction, type ProcCommodityId } from '@shared/procurement'
 import type { ApprovalRow, AssetId, AuditRow, BasisSeries, BookView, ContractRow, CoverageCell, HedgeRow, MtmRow, PolicyView, PoolCoverage, SupplierRow } from '@shared/procurement-views'
@@ -8,6 +8,7 @@ import { ChartLegend, CoverageLadder, TimeSeriesChart, Waterfall, monthLabel } f
 import { fmtDate, fmtDateTime, fmtKt, fmtNum, fmtPct, fmtPhpCompact, fmtPhpCompactSigned, fmtTonnes, fmtUsdCompact } from '../../../design/format'
 import { PALETTE, signColor } from '../../../design/tokens'
 import { Button, Chip, DataTable, EmptyState, ErrorNote, Field, HelpTip, Panel, Segmented, Select, Stat, Textarea, type Column } from '../../../ui'
+import type { BookScreen } from '../../assistant/summaries-procurement'
 import { RULES, ceilingLines } from '../../settings/procurement-policy'
 import { procErrorMessage, useTransition as useApprovalTransition } from '../api'
 import { FigureChip, ModeledFigure } from '../components/ModeledFigure'
@@ -713,7 +714,7 @@ function BasisPanel({ view }: { view: BookView }) {
   )
 }
 
-export function CoverageTab({ view, asset }: { view: BookView; asset: AssetId }) {
+export function CoverageTab({ view, asset, onScreen }: { view: BookView; asset: AssetId; onScreen?: (s: BookScreen) => void }) {
   const lines = commoditiesForAsset(asset)
   const [pickedLine, setPickedLine] = useState<ProcCommodityId | null>(null)
   const line = pickedLine && lines.includes(pickedLine) ? pickedLine : lines[0]
@@ -722,6 +723,10 @@ export function CoverageTab({ view, asset }: { view: BookView; asset: AssetId })
   const [drill, setDrill] = useState<{ line: ProcCommodityId; month: string } | null>(null)
   const month = drill?.line === line ? drill.month : null
   const pool = view.pool && view.pool.lines.includes(line) ? view.pool : null
+  // The page publishes what the tab shows to the assistant (A6): the line of its switch and the month drilled into.
+  useEffect(() => {
+    onScreen?.({ tab: 'coverage', line, month })
+  }, [onScreen, line, month])
   return (
     <div className="space-y-6">
       <LadderPanel
@@ -805,7 +810,7 @@ function PendingForm({ row, action, persona, onDone, onCancel }: { row: Approval
   )
 }
 
-export function ApprovalsTab({ view, persona }: { view: BookView; persona: Persona }) {
+export function ApprovalsTab({ view, persona, onScreen }: { view: BookView; persona: Persona; onScreen?: (s: BookScreen) => void }) {
   const [filter, setFilter] = useState<ApprovalFilter>('open')
   const [pending, setPending] = useState<{ row: ApprovalRow; action: ProcAction } | null>(null)
   const [done, setDone] = useState<string | null>(null)
@@ -818,6 +823,11 @@ export function ApprovalsTab({ view, persona }: { view: BookView; persona: Perso
   const statusRef = useRef<HTMLParagraphElement>(null)
   const inFilter = new Set(filterApprovals(view.approvals, filter).map((r) => r.id))
   const rows = view.approvals.filter((r) => inFilter.has(r.id) || stick.kept.has(r.id) || stick.acting === r.id)
+  // The page publishes what the queue shows to the assistant (A7): the filter and the rows kept in view beside it.
+  const keptKey = [...stick.kept, ...(stick.acting != null ? [stick.acting] : [])].sort((a, b) => a - b).join(',')
+  useEffect(() => {
+    onScreen?.({ tab: 'approvals', filter, kept: keptKey ? keptKey.split(',').map(Number) : [] })
+  }, [onScreen, filter, keptKey])
   const filterWord = (APPROVAL_FILTERS.find((f) => f.value === filter)?.label ?? filter).toLowerCase()
   const open = view.approvals.filter((r) => isOpenState(r.state)).length
   const chains = view.policy.policy.doa.chains

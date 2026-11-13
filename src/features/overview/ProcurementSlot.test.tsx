@@ -155,7 +155,9 @@ describe('procurement-slot (PURE)', () => {
     expect(empty.split('\n')[0]).toBe('No volumes loaded: the database holds no procurement requirement rows.')
     expect(slotSummary({ ...overview, provenance: { ...overview.provenance, modeled: false }, rows: overview.rows.map((r) => ({ ...r, lines: r.lines.map((l) => ({ ...l, state: 'actual' as const })) })) }).summary.split('\n')[0]).toMatch(/^Volumes: client or actual figures only/)
     expect(empty).toContain('database data/gold.db not seeded')
-    expect(empty).toContain('No procurement requirements loaded: run DB_PATH=data/demo.db npm run proc:seed-demo')
+    // N12: the AI context names the seed in the server's words, never the operator command (the screen's EmptyState keeps it)
+    expect(empty).toContain('No procurement requirements loaded: seed the demo book (an operator step, demo database only) or enter plan volumes')
+    expect(empty).not.toMatch(/npm run|DB_PATH=/)
   })
 })
 

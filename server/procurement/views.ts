@@ -208,7 +208,7 @@ import { commodityHedgeMtm, expiredWorthless, exposureView, fiscalYearOf, fxLegM
 import { wasdeStocksToUseCovariate } from './forecast/covariates.js'
 import { gateByBucket, gateByHorizon, getRun, latestLiveOrigin, latestRun, readFva, readLive, readPoints, readScores, type BucketGate, type ForecastRunRecord, type HorizonGate } from './forecast/repo.js'
 import { WASDE_COMMODITY_BY_ASSET, futuresStrip } from './forecast/strip.js'
-import { buildTargetSeries, priceTargetSeries, readRootContractBars, targetRootOf } from './forecast/targets.js'
+import { buildTargetSeries, priceTargetSeries, readRootContractBars, targetRootOf, tradingCoverMonth } from './forecast/targets.js'
 import { FX_FIX, budgetRate, dateOf, fxForward, fxQuoteFor, fxRate, governanceFx, type FxKind } from './fx.js'
 import { actionsFor, submit, type GovernanceFx } from './governance.js'
 import { BUDGET_ORIGINS, DEFAULT_ORIGINS, SETTLES_FIX, complete, resolveLandedInput, type ResolvedLanded } from './landedCost.js'
@@ -763,6 +763,9 @@ export function overviewView(opts: ViewOptions): ProcOverview {
         derivationId: req.derivationId,
         state: req.state,
         coverage: has && ladder ? ladder.summary : null,
+        // The spans the breach counts read (Stage 12): the whole ladder (coverage.breaches) and its first 12 months (the status's).
+        ladderMonths: has && ladder ? ladder.cells.length : null,
+        next12mBreaches: has && ladder ? ladder.cells.slice(0, SUMMARY_MONTHS).filter((c) => c.breaches.length > 0).length : null,
         policyStatus: has && ladder ? lineStatus(ladder.cells.slice(0, SUMMARY_MONTHS)) : 'no_requirement',
         budgetPhpT: figures.budget?.budgetPhpT ?? null,
         landed: figures.landed,
@@ -1105,15 +1108,19 @@ function hedgeRow(h: Hedge, ctx: { asOf: string; asOfMonth: string; fx: BookFx; 
   const entry = isOption(h) ? (h.premium ?? h.price) : h.price
   const spot = ctx.fx.spot?.usdPhp ?? null
   let mark: number | null = null
+  // The date the mark is read at (Stage 12): the close date of a realised leg, the spot's for the FX leg, the settle's own.
+  let markDate: string | null = null
   let mtmUsd: number | null = null
   let mtmPhp: number | null = null
   if (REALISED_HEDGE.has(h.status)) {
     mark = h.closePrice ?? (expiredWorthless(h) ? 0 : null)
+    markDate = mark != null ? h.closeDate : null
     mtmUsd = realisedPnlUsd(h)
     mtmPhp = mtmUsd != null && spot != null ? mtmUsd * spot : null
   } else if (fxLeg) {
     if (spot != null) {
       mark = spot
+      markDate = ctx.fx.spot?.asOf?.slice(0, 10) ?? null
       mtmPhp = fxLegMtmPhp(h, spot)
       mtmUsd = mtmPhp == null ? null : mtmPhp / spot
     }
@@ -1124,6 +1131,7 @@ function hedgeRow(h: Hedge, ctx: { asOf: string; asOfMonth: string; fx: BookFx; 
       mtmUsd = m.mtmUsd
       const scale = spec.pointValue * h.lots * (h.side === 'buy' ? 1 : -1)
       mark = isOption(h) ? (m.mtmUsd == null ? null : entry + m.mtmUsd / scale) : settle.price
+      markDate = mark != null ? settle.asOf.slice(0, 10) : null
       mtmPhp = mtmUsd != null && spot != null ? mtmUsd * spot : null
     }
   }
@@ -1142,6 +1150,7 @@ function hedgeRow(h: Hedge, ctx: { asOf: string; asOfMonth: string; fx: BookFx; 
     strike: h.strike,
     entry,
     mark,
+    markDate,
     premium: isOption(h) ? h.premium : null,
     mtmUsd,
     mtmPhp,
@@ -1916,6 +1925,26 @@ function unpinnedRunsNote(asOf: string, backtest: ForecastRunRecord, live: reado
 }
 
 /**
+ * OutlookView.latestSettle: the newest stored settle of the contract covering the as-of month — the covering rule of the
+ * value signal and the forecast target (forecast/targets.ts tradingCoverMonth: the first active month on or after it whose
+ * contract still trades in it), read as prices.ts reads a settle (settleFor: the contract_bars close on or before the
+ * as-of, then for KE the Yahoo listed-month row, then a dated snapshot) — in its native quote (the universe unitLabel) and
+ * in USD per tonne. Null for a line without a listed future (malt), with no settle stored, or with a row the readers
+ * refuse: it never costs the view.
+ */
+function outlookLatestSettle(root: HedgeRoot | null, asset: AssetId, asOf: string): OutlookView['latestSettle'] {
+  if (root == null) return null
+  try {
+    const month = tradingCoverMonth(root, monthOf(asOf))
+    const settle = settleFor(root, month, asOf)
+    const usdT = settle == null ? null : usdPerTonne(asset, settle.price)
+    return settle == null || usdT == null ? null : { contract: contractSymbol(root, month), date: settle.asOf, price: settle.price, unit: UNIVERSE[asset].unitLabel, usdT }
+  } catch {
+    return null
+  }
+}
+
+/**
  * GET /views/outlook?asset: the price fan of the asset's line, its backtest scorecard against the
  * futures-implied benchmark and the regime read (see the Outlook section header). Throws for an
  * asset without a procurement price line (the router validates the asset first).
@@ -1929,6 +1958,8 @@ export function outlookView(asset: AssetId, opts: ViewOptions): OutlookView {
   const runLine = priceRunLine(line)
   const root = rootOf(runLine)
   const spec = PROC_COMMODITIES[line]
+  // The newest settle of the contract covering the as-of month (the run line's root): every return path carries it.
+  const latestSettle = outlookLatestSettle(root, PROC_COMMODITIES[runLine].asset, asOf)
   const backtests = outlookRunLines().flatMap((l) => {
     const run = latestRun('backtest', l, 'price_usd')
     return run ? [{ line: l, run }] : []
@@ -1963,6 +1994,7 @@ export function outlookView(asset: AssetId, opts: ViewOptions): OutlookView {
     scoredOrigins: 0,
     requiredOrigins: MIN_SCORED_ORIGINS,
     trackRecordBuilding: true,
+    latestSettle,
   }
 
   // Malt: no listed future, no run, no fan.

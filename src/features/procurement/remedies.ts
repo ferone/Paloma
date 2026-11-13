@@ -1,7 +1,7 @@
 // Operator remedies in the server's sentences, said in words for the committee's surfaces: the Overview cockpit's
-// notes and the committee report (screen and print). The server ends a sentence with the exact fix an operator types —
-// an API path or an npm command — and the Data Center, the drawers and the AI blocks keep it verbatim; a CFO reads
-// where the fix lives instead. Only budgets have a form (Settings › Procurement policy › Budgets from the strip); the
+// notes and the committee report (screen and print), and the AI page summaries. The server ends a sentence with the exact
+// fix an operator types — an API path or an npm command — and the Data Center and the drawers keep it verbatim (the AI
+// blocks say it in words too, server/procurement/ai-blocks.ts plainRemedy); a CFO reads where the fix lives instead. Only budgets have a form (Settings › Procurement policy › Budgets from the strip); the
 // landed-cost parameters, tariffs and freight routes are set by an administrator; every command is a Data Center job.
 // The committee report goes further (plainReportText: the report, and on the Overview the alert-set sentence alone,
 // which names the job that raised the alerts — the rest of the Overview keeps plainRemedies): the developer text its
@@ -151,7 +151,7 @@ const REPORT_WORDS: readonly Rule[] = [
 
 /**
  * A server string as the committee report prints it (header): its developer text and its operator remedies said in
- * words. The report only: the drawers, the Data Center and the AI blocks keep the exact text.
+ * words. The report and the AI page summaries only: the drawers and the Data Center keep the exact text.
  */
 export function plainReportText(s: string): string {
   return apply(s, [...REPORT_WORDS, ...COMMANDS])

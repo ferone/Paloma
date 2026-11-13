@@ -224,7 +224,8 @@ export default function RequirementsPage({ tab }: { tab: RequirementsTab }) {
   const asset = useProcurementAsset()
   const q = useRequirementsView(asset)
   const view = isRequirementsView(q.data) ? q.data : null
-  useAssistantContext(() => (view ? requirementsSummary(view) : null), [view])
+  // The tab on screen picks the summary's detail: the Plan tab adds the matrix month by month (the AI reads what is shown).
+  useAssistantContext(() => (view ? requirementsSummary(view, tab) : null), [view, tab])
 
   let body
   if (q.isPending) body = <PanelSkeleton rows={8} />

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { GLOSSARY, PROCUREMENT_PAGES, glossaryEntry, glossaryForPage, isProcurementEntry, procurementPageOf } from './glossary.js'
 import { DEFAULT_DOA, DEFAULT_HORIZON_BAND, DEFAULT_POLICY, MIN_SCORED_ORIGINS, PERSONAS, PERSONA_LABEL, PROC_COMMODITIES, TRANSITIONS } from './procurement.js'
 import { HEDGEHOG_BACKTEST_VINTAGES } from './procurement/forecast.js'
-import { SIGNAL_WEIGHTS, STRATEGY_LABEL } from './procurement/strategy.js'
+import { SIGNAL_WEIGHTS, STRATEGY_LABEL, type StrategyId } from './procurement/strategy.js'
 import {
   WINDOW_CHECK_CONFIDENCES,
   WINDOW_CHECK_INELIGIBLE,
@@ -152,10 +152,44 @@ describe('glossary', () => {
     expect(WINDOW_CHECK_NOT_CONFIGURED_TEXT.startsWith('AI not configured')).toBe(true)
     expect(e.body).toContain('*AI not configured*')
     for (const reason of [WINDOW_CHECK_INELIGIBLE.replaced, WINDOW_CHECK_INELIGIBLE.bookChanged, WINDOW_CHECK_INELIGIBLE.regulated]) expect(e.more).toContain(`'${reason}'`)
-    expect(e.more).toContain(`WINDOW_CHECK_PROMPT_VERSION ${WINDOW_CHECK_PROMPT_VERSION}`)
+    expect(e.more).toContain(`The prompt (version ${WINDOW_CHECK_PROMPT_VERSION})`)
     expect(e.more).toContain(`about ${WINDOW_CHECK_LIMITS.estimatePromptTokens.toLocaleString('en-US')} prompt and ${WINDOW_CHECK_LIMITS.estimateCompletionTokens} completion tokens`)
     expect(e.more).toContain('never the model')
     expect(e.pages).toEqual(['/procurement/strategy'])
+  })
+
+  it('says what the code does in words in every assistant-only text (Stage 12, A14): no file, function, constant, table, job, command or API path', () => {
+    // An id the screen itself prints (a strategy id on a chip or in a summary) is allowed, given with its words; so is a
+    // one-letter subscript of a formula (q_k, τ_k).
+    const SCREEN_IDS = new Set<string>(Object.keys(STRATEGY_LABEL) as StrategyId[])
+    const RULES: [string, RegExp][] = [
+      ['a file', /\b[\w./-]+\.(?:ts|tsx|js|mjs|py|md|sql|json)\b/g],
+      ['a camelCase name', /\b[a-z]+(?:[A-Z][a-z0-9]+)+\b/g],
+      ['a constant', /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/g],
+      ['a snake_case name', /\b[a-z][a-z0-9]*_[a-z0-9_]+\b/g],
+      ['a command', /\bnpm run\b/g],
+      ['an API path', /\/api\//g],
+      ['a job name', /\bprocurement\.[a-z]+/g],
+      ['an HTTP status', /\bHTTP \d{3}\b/g],
+    ]
+    const found: string[] = []
+    for (const e of GLOSSARY)
+      for (const [what, re] of RULES)
+        for (const m of (e.more ?? '').matchAll(re)) if (!SCREEN_IDS.has(m[0]) && !/^\p{L}_\p{L}$/u.test(m[0])) found.push(`${e.id}: ${what} '${m[0]}'`)
+    expect(found).toEqual([])
+    // the screen ids a text names come with their words
+    expect(glossaryEntry('validation-chip').more).toContain(`ladder_model being '${STRATEGY_LABEL.ladder_model}'`)
+    expect(glossaryEntry('decision-backtest').more).toContain(`ladder_time is '${STRATEGY_LABEL.ladder_time}', ladder_model '${STRATEGY_LABEL.ladder_model}'`)
+    // and the rules the code references stood for are still said, in words
+    expect(glossaryEntry('p10-cap').more).toContain('judged Capped at P10 before Below min')
+    expect(glossaryEntry('cfar').more).toContain('The daily mark job stores the result')
+    expect(glossaryEntry('decision-backtest').more).toContain('the Decision backtest variant of the forecast backtest job (Data Center › Jobs)')
+    expect(glossaryEntry('persona-doa').more).toContain('is the action allowed from the request\'s state, is the persona allowed to take it, maker-checker, then the limit')
+  })
+
+  it('lets the approval words reach the delegation of authority (Stage 12, A14): approve and approval are its aliases and no other entry’s', () => {
+    expect(glossaryEntry('persona-doa').aliases).toEqual(expect.arrayContaining(['approve', 'approval']))
+    for (const e of GLOSSARY.filter((x) => x.id !== 'persona-doa')) for (const a of ['approve', 'approval']) expect(e.aliases, `${e.id}: ${a}`).not.toContain(a)
   })
 })
 

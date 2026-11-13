@@ -56,11 +56,11 @@ import { DATA_LAST_RUN_KEY } from './data/drivers.js'
 import { upsertReleases, upsertSeries } from './data/repo.js'
 import { completeRun, createRun, failRun, promotedByHorizon, storeResult, validationByBucket, validationByHorizon } from './forecast/repo.js'
 import { tradingCoverMonth } from './forecast/targets.js'
-import { governanceFx } from './fx.js'
+import { fxRate, governanceFx } from './fx.js'
 import { transition } from './governance.js'
 import { PROCUREMENT_JOBS } from './jobs.js'
 import { budgetsFromStrip, resolveLandedInput } from './landedCost.js'
-import { contractSymbol } from './prices.js'
+import { contractSymbol, settleFor } from './prices.js'
 import {
   appendPolicy,
   currentPolicy,
@@ -774,6 +774,57 @@ describe('seeded demo database: book mutations and a pinned as-of', () => {
     expect(row).toMatchObject({ mark: 0, entry: 22.5, premium: 22.5, status: 'expired' })
     expect(row.mtmUsd).toBeCloseTo((0 - 22.5) * ZW * 100, 6)
     expect(b.mtm.find((m) => m.line === 'feed_wheat')!.hedgeRealisedPhp).toBeCloseTo(22.5 * ZW * 100 * BSP, 3)
+  })
+
+  it('every hedge names the date of its mark (Stage 12, G5): the settle’s for a future or an option, the spot’s for the FX leg, the close date for a closed or expired leg, none without a mark', () => {
+    const b = bookView(desk())
+    const row = (id: string) => b.hedges.find((h) => h.id === id)!
+    // a future and an option mark at the settle on or before the as-of: the date is that settle's own
+    for (const id of ['DEMO-HG-0002', 'DEMO-HG-0003']) {
+      const h = row(id)
+      const settle = settleFor(h.root, h.contractMonth, b.asOf)
+      expect(settle, id).not.toBeNull()
+      expect(h.markDate, id).toBe(settle!.asOf.slice(0, 10))
+      expect(h.markDate! <= b.asOf, id).toBe(true)
+    }
+    expect(row('DEMO-HG-0002').mark).toBe(settleFor('ZM', row('DEMO-HG-0002').contractMonth, b.asOf)!.price)
+    // the FX leg marks at the as-of spot
+    const fx = row('DEMO-HG-0004')
+    expect(fx.root).toBe('USDPHP')
+    expect(fx.mark).toBe(BSP)
+    expect(fx.markDate).toBe(fxRate(b.asOf)!.asOf!.slice(0, 10))
+    // a closed leg marks at its close, dated by its close date; undated, its mark carries no date
+    const zm = getHedge('DEMO-HG-0002')!
+    upsertHedge({ ...zm, id: 'PROBE-HG-MARKDATE', status: 'closed', closePrice: 288, closeDate: '2026-10-21', approvalId: null })
+    upsertHedge({ ...zm, id: 'PROBE-HG-NODATE', status: 'closed', closePrice: 288, closeDate: null, approvalId: null })
+    const after = bookView(desk())
+    expect(after.hedges.find((h) => h.id === 'PROBE-HG-MARKDATE')).toMatchObject({ mark: 288, markDate: '2026-10-21', status: 'closed' })
+    expect(after.hedges.find((h) => h.id === 'PROBE-HG-NODATE')).toMatchObject({ mark: 288, markDate: null })
+    // dated again, so the soybean meal MTM row the undated close withholds is served to the tests after this one
+    upsertHedge({ ...zm, id: 'PROBE-HG-NODATE', status: 'closed', closePrice: 288, closeDate: '2026-10-21', approvalId: null })
+    // an expired option without a close price marks at 0, dated by its close date
+    const zw = getHedge('DEMO-HG-0003')!
+    upsertHedge({ ...zw, id: 'PROBE-HG-EXPIRED-DATE', status: 'expired', closePrice: null, closeDate: '2026-10-30', approvalId: null })
+    expect(bookView(desk()).hedges.find((h) => h.id === 'PROBE-HG-EXPIRED-DATE')).toMatchObject({ mark: 0, markDate: '2026-10-30' })
+  })
+
+  it('every overview line carries the spans its breach count reads (Stage 12, G2): the ladder’s months and its breaching months among the first 12', () => {
+    const o = overviewView(desk())
+    const book = bookView(desk())
+    let checked = 0
+    for (const r of o.rows)
+      for (const l of r.lines) {
+        const ladder = book.ladders.find((x) => x.commodity === l.line)
+        if (l.coverage == null || !ladder) {
+          expect(l.ladderMonths ?? null, l.line).toBeNull()
+          continue
+        }
+        expect(l.ladderMonths, l.line).toBe(ladder.cells.length)
+        expect(l.next12mBreaches, l.line).toBe(ladder.cells.slice(0, 12).filter((c) => c.breaches.length > 0).length)
+        expect(l.coverage.breaches, l.line).toBe(ladder.summary.breaches)
+        checked++
+      }
+    expect(checked).toBeGreaterThan(0)
   })
 
   it('a pinned as-of pins the stock counts and the group mark (null risk totals with the note before the first mark) while the alerts stay the live open set, noted', () => {
@@ -1524,6 +1575,29 @@ describe('outlookView (Stage 8)', () => {
     expect(v.skill).toHaveLength(4)
     expect(v.skill.every((g) => g.cells.length === 12 && g.cells.every((c) => c.line === 'corn'))).toBe(true)
     expect(v.provenance.modeled).toBe(false)
+  })
+
+  it('latestSettle: the newest stored settle of the contract covering the as-of month, native and in USD/t, on every path; null for malt and with none stored', () => {
+    seedZc()
+    // No backtest yet (the early return): ZCZ26 covers November; its newest close on or before the as-of, in ¢/bu.
+    const bare = outlookView('corn', deskO())
+    expect(bare.runId).toBeNull()
+    expect(bare.latestSettle).toEqual({ contract: 'ZCZ26', date: '2026-11-02', price: 999, unit: '¢/bu', usdT: expect.closeTo(999 * ZC_TF, 9) })
+    // A bar after the as-of is never read: pinned to 2026-11-01, the newest ZCZ26 close is October's.
+    expect(outlookView('corn', deskO('2026-11-01')).latestSettle).toEqual({ contract: 'ZCZ26', date: '2026-10-07', price: zcClose('2026-10'), unit: '¢/bu', usdT: expect.closeTo(yOf('2026-10'), 9) })
+    // With a run and a live vintage the same settle rides beside the fan, whose history is the month's mean close, not a settle.
+    storeBacktest()
+    storeLive(LIVE_ORIGIN, ['naive', 'futures', 'ets', 'ensemble'], '2026-11-05T08:00:00Z')
+    const v = outlookView('corn', deskO())
+    expect(v.runId).not.toBeNull()
+    expect(v.latestSettle).toEqual(bare.latestSettle)
+    expect(v.fans.usdT!.history[5]).toBeCloseTo(yOf('2026-10'), 9)
+    // ICE No. 11: SBH27 covers November (tradingCoverMonth), quoted in ¢/lb.
+    seedSb()
+    expect(outlookView('sugar', deskO()).latestSettle).toEqual({ contract: 'SBH27', date: '2026-11-02', price: 20, unit: '¢/lb', usdT: expect.closeTo(20 * UNIVERSE.sugar.tonneFactor!, 9) })
+    // Malt has no listed future; wheat with no ZW settle stored has none to show.
+    expect(outlookView('barley', deskO()).latestSettle).toBeNull()
+    expect(outlookView('wheat', deskO()).latestSettle).toBeNull()
   })
 })
 

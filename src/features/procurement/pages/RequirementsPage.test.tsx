@@ -23,8 +23,11 @@ import { DerivationProvider } from '../components/derivation-context'
 import RequirementsPage from './RequirementsPage'
 import { centralNote, driverNotesOf, driverThrough, driversEmpty, entryTarget, entryWording, footerNote, heatTint, lineMonthStates, lineState, matrixRows, monthTotals, priorProfile, rowState, shareOutside, sumNote } from './requirements-helpers'
 
-vi.mock('../../assistant/summaries-procurement', () => ({
-  requirementsSummary: (v: RequirementsView) => ({ label: `Requirements · ${v.asset}`, summary: `MODELED stub · ${v.cells.length} cells` }),
+// The page's builder is stubbed (it is tested on its own); the rest of the module stays real, so the derivation drawer
+// publishes what it shows (derivationSummary) beside the page.
+vi.mock('../../assistant/summaries-procurement', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../assistant/summaries-procurement')>()),
+  requirementsSummary: (v: RequirementsView, tab = 'plan') => ({ label: `Requirements · ${v.asset}`, summary: `MODELED stub · ${v.cells.length} cells · tab ${tab}` }),
 }))
 
 const get = vi.fn()
@@ -300,6 +303,27 @@ describe('RequirementsPage · Plan', () => {
     expect(within(share).getByRole('button', { name: 'Enter a client figure' })).toBeDisabled()
     expect(within(share).getByText('The modeled months in view are derived figures (req_corn_12m) that take no client figure directly — open a month and override one of its inputs instead.')).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('publishes the tab on screen (A5) and, while it is open, the derivation drawer beside the page (A11)', async () => {
+    const registry = renderPage('plan')
+    const page = () => registry.getSnapshot().filter((e) => e.layer === 'page')
+    const table = await screen.findByRole('table', { name: /Monthly P50 requirement/ })
+    await waitFor(() => expect(page().map((e) => e.summary)).toEqual(['MODELED stub · 24 cells · tab plan']))
+    fireEvent.click(within(table).getByRole('button', { name: /^70\.9 kt, P10 67\.3 kt · P50 70\.9 kt · P90 74\.4 kt$/ }))
+    const dialog = await screen.findByRole('dialog')
+    await within(dialog).findByText('Yellow corn, 12-month requirement (all feed entities)')
+    // the drawer's entry comes after the page's, so its label is the one the assistant shows
+    await waitFor(() => expect(page().map((e) => e.label)).toEqual(['Requirements · corn', 'Derivation open — Yellow corn, 12-month requirement (all feed entities)']))
+    const drawer = page()[1].summary
+    expect(drawer).toContain('Derivation drawer open over the page — the figure the user opened (the label above): ')
+    expect(drawer).toContain('Formula: ')
+    expect(drawer).toContain('Inputs (value, tier): ')
+    fireEvent.click(within(dialog).getByRole('button', { name: /close/i }))
+    await waitFor(() => expect(page().map((e) => e.label)).toEqual(['Requirements · corn']))
+    cleanup()
+    const drivers = renderPage('drivers')
+    await waitFor(() => expect(drivers.getSnapshot().filter((e) => e.layer === 'page').map((e) => e.summary)).toEqual(['MODELED stub · 24 cells · tab drivers']))
   })
 
   it('with live-shaped anchors the action opens the first modeled month of the first unit, worded for it, and the drawer shows that month with its form', async () => {

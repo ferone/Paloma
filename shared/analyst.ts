@@ -12,8 +12,11 @@ export const ANALYST_LIMITS = {
   maxNumbersPerReading: 6,
   maxCaveats: 3,
   maxWatch: 3,
-  /** Completion budget of one reading. */
-  maxTokens: 1200,
+  /**
+   * Completion budget of one reading (Stage 12): a live reading used 924 of 1,200 tokens before the richer page context,
+   * which may lengthen it; only the tokens used are billed.
+   */
+  maxTokens: 1600,
   /** Glossary excerpt budget (tokens) — smaller than the assistant's: there is no question to answer. */
   glossaryTokens: 1200,
 } as const
@@ -106,8 +109,12 @@ export function summaryDigest(summary: string): string {
   return h.toString(16).padStart(16, '0')
 }
 
-/** Rough cost of one reading from catalogue prices ($ per million tokens), assuming ~3,500 tokens in and ~600 out. PURE. */
-export function estimateReadUsd(promptPrice: number | null, completionPrice: number | null, inTokens = 3500, outTokens = 600): number | null {
+/**
+ * Rough cost of one reading from catalogue prices ($ per million tokens), assuming ~6,000 tokens in (the largest procurement
+ * reading measured about 5.8k since Stage 12: an 8 KB page summary, eight 2,400-character blocks, a 4,800-character
+ * glossary) and ~600 out. PURE.
+ */
+export function estimateReadUsd(promptPrice: number | null, completionPrice: number | null, inTokens = 6000, outTokens = 600): number | null {
   if (promptPrice == null || completionPrice == null || !Number.isFinite(promptPrice) || !Number.isFinite(completionPrice)) return null
   return (promptPrice * inTokens + completionPrice * outTokens) / 1e6
 }

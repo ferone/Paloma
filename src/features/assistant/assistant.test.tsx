@@ -71,6 +71,38 @@ describe('context registry', () => {
     expect(startersFor('/quant/i/GC.fly.0-1-2')).toContain('What does OU fail mean here?')
     expect(startersFor('/quant/i/GC.fly.0-1-2').length).toBeGreaterThanOrEqual(3)
   })
+
+  it('asks about the procurement page on screen: each route and tab has its own starters, none the generic fund ones', () => {
+    const routes = [
+      '/procurement',
+      '/procurement/requirements',
+      '/procurement/requirements/drivers',
+      '/procurement/outlook',
+      '/procurement/outlook/scorecard',
+      '/procurement/strategy',
+      '/procurement/strategy/landed-cost',
+      '/procurement/strategy/evidence',
+      '/procurement/book',
+      '/procurement/book/coverage',
+      '/procurement/book/approvals',
+      '/procurement/book/governance',
+      '/procurement/report',
+    ]
+    const fund = startersFor('/')
+    const seen = new Set<string>()
+    for (const r of routes) {
+      const s = startersFor(r)
+      expect(s.length, r).toBeGreaterThanOrEqual(3)
+      expect(s.some((q) => fund.includes(q)), r).toBe(false)
+      seen.add(s.join('|'))
+    }
+    expect(seen.size).toBe(routes.length)
+    expect(startersFor('/procurement/outlook')).toContain('How does the latest settle compare with the fan?')
+    expect(startersFor('/procurement/book/approvals')).toContain('What can this persona do with the items on screen?')
+    expect(startersFor('/procurement/requirements/')).toEqual(startersFor('/procurement/requirements'))
+    // a route that only starts with the word is not a procurement page
+    expect(startersFor('/procurements')).toEqual(fund)
+  })
 })
 
 describe('Explainer "Ask about this"', () => {

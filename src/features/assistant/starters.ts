@@ -23,8 +23,30 @@ export function fallbackContext(pathname: string, search: string, asset: AssetId
   }
 }
 
+/**
+ * Starter questions about the procurement page on screen (A16), by route and tab: each asks about figures that page
+ * shows; the commodity in focus comes with the page context, so no question names one. PURE.
+ */
+function procurementStarters(pathname: string): string[] {
+  const p = pathname.replace(/\/+$/, '')
+  if (p === '/procurement/report') return ['Which decisions does this report put to the committee, and why?', 'How sure are the six numbers, and which of them are modeled?', 'What drives the cost at risk and P(cost > budget)?']
+  if (p.startsWith('/procurement/requirements/drivers')) return ['Which drivers move this demand right now?', 'Which coefficients are tier C, and which should the client confirm?', 'Why is the demand scorecard still building?']
+  if (p.startsWith('/procurement/requirements')) return ['Why is the 12-month requirement what it is, and how sure are we?', 'Which months carry the most tonnage, and how wide is the P10–P90 band?', 'Is the national share plausible for a buyer of this size?']
+  if (p.startsWith('/procurement/outlook/scorecard')) return ['Does any model beat the futures benchmark?', 'How do I read the rRMSE, the DM p-value and the cover rates?', 'What does the forecast value added say?']
+  if (p.startsWith('/procurement/outlook')) return ['Where does the price fan go over the next 3 to 6 months?', 'How does the latest settle compare with the fan?', 'Why is the fan the futures benchmark rather than a model?']
+  if (p.startsWith('/procurement/strategy/landed-cost')) return ['Why is the landed cost where it is against the budget?', 'Which origin is cheapest landed, and by how much?', 'Which legs are modeled, and how much does the FX rate move the total?']
+  if (p.startsWith('/procurement/strategy/evidence')) return ['Is the strategy backtest statistically significant?', 'How does the signal tilt compare with the plain ladder on saving and risk?', 'What does the cost at risk look like before and after the proposed actions?']
+  if (p.startsWith('/procurement/strategy')) return ['Which month needs a purchase first, and why?', 'What argues against the nearest recommendation?', 'Which signals are gated, and why?']
+  if (p.startsWith('/procurement/book/coverage')) return ['Why is this line below its minimum in these months?', 'What do the MTM and the variance split say about cost against budget?', 'What does the P10 cap do to the corridor?']
+  if (p.startsWith('/procurement/book/approvals')) return ['What can this persona do with the items on screen?', 'Why does this item need that approver?', 'Which items are closed, and how did they end?']
+  if (p.startsWith('/procurement/book/governance')) return ['What does the policy say about hedging limits?', 'What happened most recently on the audit trail?', 'Which hard rules can never be overridden?']
+  if (p.startsWith('/procurement/book')) return ['What do we hold, and what is it worth?', 'Which hedges are open, and how are they marked?', 'Which origin or supplier is too concentrated?']
+  return ['Which commodity needs a decision first, and why?', 'What do the open alerts say?', 'How do cover, landed cost and cost at risk compare across the commodities?']
+}
+
 /** 3–4 starter questions for the page type. PURE. */
 export function startersFor(pathname: string): string[] {
+  if (pathname === '/procurement' || pathname.startsWith('/procurement/')) return procurementStarters(pathname)
   const inst = pathname.match(/^\/quant\/i\/([^/]+)/)
   if (inst) {
     const id = decodeURIComponent(inst[1])

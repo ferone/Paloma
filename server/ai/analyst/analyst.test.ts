@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import express from 'express'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
-import { summaryDigest, type AiAnalysis, type AnalystReadResponse } from '../../../shared/analyst.js'
+import { ANALYST_LIMITS, summaryDigest, type AiAnalysis, type AnalystReadResponse } from '../../../shared/analyst.js'
 import { useTestDb, getDb } from '../../db/client.js'
 import { mountRoutes } from '../../routes/index.js'
 import { PAGE_CLOSE, PAGE_OPEN, serverBlocks } from '../assistant/context.js'
@@ -97,6 +97,12 @@ describe('prompt (pure)', () => {
     expect(m[1].content).toContain('NOT AVAILABLE')
     expect(m[1].content).toContain('Today is 2026-11-10')
     expect(m[1].content.split(PAGE_CLOSE)).toHaveLength(2)
+  })
+
+  it('states the Manila date and the pages’ UTC as-of when the request’s instant is given, as the chat does (Stage 12, G4)', () => {
+    const m = buildAnalystMessages({ blocks: [], page: 'P', glossary: 'G', today: '2026-11-13', now: new Date('2026-11-13T17:00:00Z') })
+    expect(m[1].content.split('\n\n')[0]).toBe('Today is 2026-11-14, the date in Manila (Asia/Manila). The pages\' "as of" dates are UTC dates; the UTC date now is 2026-11-13.')
+    expect(m[0].content).not.toContain('Today is')
   })
 })
 
@@ -250,6 +256,37 @@ describe('router /api/ai/analyst', () => {
     expect(forced.body.analysis.id).not.toBe(a.id)
     expect(fetchImpl).toHaveBeenCalledTimes(2)
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM ai_analyses').get()).toEqual({ n: 2 })
+  })
+
+  it('dates its prompt by the request’s instant in Manila, while the date never enters the cache key or the digest: a reading made before the Manila date line is served after it (Stage 12, G4, G6)', async () => {
+    const fetchImpl = reply(GOOD)
+    const sent = (k: number) => JSON.parse(String(((fetchImpl.mock.calls[k] as unknown[])[1] as RequestInit).body)) as { max_tokens: number; messages: { role: string; content: string }[] }
+    // 23:00 in Manila on 13 Nov
+    __setAnalystDeps({ fetchImpl: fetchImpl as unknown as typeof fetch, now: () => new Date('2026-11-13T15:00:00Z') })
+    const first = await call<Extract<AnalystReadResponse, { status: 'fresh' }>>('POST', '/api/ai/analyst/read', READ)
+    expect(first.body.cached).toBe(false)
+    expect(sent(0).messages[1].content).toContain('Today is 2026-11-13, the date in Manila (Asia/Manila). The pages\' "as of" dates are UTC dates; the UTC date now is 2026-11-13.')
+    // G6: the completion budget of one reading (only the tokens used are billed)
+    expect(ANALYST_LIMITS.maxTokens).toBe(1600)
+    expect(sent(0).max_tokens).toBe(1600)
+    // 01:00 in Manila on 14 Nov (still 13 Nov in UTC): the same key — no new generation, no new bill
+    __setAnalystDeps({ fetchImpl: fetchImpl as unknown as typeof fetch, now: () => new Date('2026-11-13T17:00:00Z') })
+    const after = await call<Extract<AnalystReadResponse, { status: 'fresh' }>>('POST', '/api/ai/analyst/read', READ)
+    expect(after.body.cached).toBe(true)
+    expect(after.body.analysis.id).toBe(first.body.analysis.id)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    const lookup = await call<AnalystReadResponse>('GET', `/api/ai/analyst/read?route=/proctest/prices&asset=corn&digest=${summaryDigest(SUMMARY)}`)
+    expect(lookup.body.status).toBe('fresh')
+    // a forced reading at the new instant states the new Manila date under the same cache key and digest
+    const forced = await call<Extract<AnalystReadResponse, { status: 'fresh' }>>('POST', '/api/ai/analyst/read', { ...READ, force: true })
+    expect(forced.body.cached).toBe(false)
+    expect(sent(1).messages[1].content).toContain('Today is 2026-11-14, the date in Manila (Asia/Manila). The pages\' "as of" dates are UTC dates; the UTC date now is 2026-11-13.')
+    const rows = getDb().prepare('SELECT cache_key AS k, summary_digest AS d FROM ai_analyses ORDER BY id').all() as { k: string; d: string }[]
+    expect(rows).toHaveLength(2)
+    expect(new Set(rows.map((r) => r.k)).size).toBe(1)
+    expect(new Set(rows.map((r) => r.d))).toEqual(new Set([summaryDigest(SUMMARY)]))
+    // the key a scope makes reads no clock
+    expect(rows[0].k).toBe(cacheKey(scopeFor(READ.route, READ.asset, SUMMARY), first.body.analysis.model))
   })
 
   it('refuses a generation when the cap is used up but still serves cached readings', async () => {

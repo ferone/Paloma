@@ -138,9 +138,9 @@ describe('PageGlossary', () => {
   it('pins the client-only constants the glossary states', () => {
     expect(glossaryEntry('national-share').short).toContain(`${SHARE_BAND.lowPct}–${SHARE_BAND.highPct} %`)
     expect(glossaryEntry('national-share').body).toContain(`**${SHARE_BAND.lowPct}–${SHARE_BAND.highPct} %**`)
-    expect(glossaryEntry('national-share').more).toContain(`SHARE_BAND (lowPct ${SHARE_BAND.lowPct}, highPct ${SHARE_BAND.highPct})`)
+    expect(glossaryEntry('national-share').more).toContain(`The plausible band runs from ${SHARE_BAND.lowPct} % to ${SHARE_BAND.highPct} % of the national balance`)
     expect(glossaryEntry('track-record').short).toContain(`${SCORECARD_MIN_QUARTERS} quarters for demand`)
     expect(glossaryEntry('track-record').body).toContain(`below ${SCORECARD_MIN_QUARTERS} scored quarters`)
-    expect(glossaryEntry('track-record').more).toContain(`SCORECARD_MIN_QUARTERS ${SCORECARD_MIN_QUARTERS}`)
+    expect(glossaryEntry('track-record').more).toContain(`${SCORECARD_MIN_QUARTERS} scored quarters for demand`)
   })
 })

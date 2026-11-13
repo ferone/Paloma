@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { Derivation, Persona } from '@shared/procurement'
+import { AssistantCtx, createRegistry } from '../../assistant/context'
 import fixture from '../__fixtures__/smc-demo.json'
 import { DerivationProvider } from './derivation-context'
 import { DerivationDrawer } from './DerivationDrawer'
@@ -178,6 +179,43 @@ describe('DerivationDrawer', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(document.activeElement).toBe(screen.getByRole('button', { name: '1,080,000 t' }))
+  })
+
+  it('publishes the derivation it shows to the assistant while open, a client figure once entered, and nothing before it loads or once closed (A11)', async () => {
+    const registry = createRegistry()
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    let land: (v: { data: unknown }) => void = () => {}
+    get.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)))
+    render(
+      <QueryClientProvider client={qc}>
+        <AssistantCtx.Provider value={{ isOpen: false, open() {}, close() {}, toggle() {}, registry }}>
+          <DerivationProvider>
+            <ModeledFigure value="1,080,000 t" state="modeled" derivationId={ANCHOR} />
+            <DerivationDrawer persona="cfo" />
+          </DerivationProvider>
+        </AssistantCtx.Provider>
+      </QueryClientProvider>,
+    )
+    expect(registry.getSnapshot()).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: '1,080,000 t' }))
+    // open but still loading: nothing to read yet
+    await screen.findByRole('dialog', { name: 'Loading derivation…' })
+    expect(registry.getSnapshot()).toEqual([])
+    land({ data: base })
+    const dialog = await screen.findByRole('dialog', { name: base.label })
+    await waitFor(() => expect(registry.getSnapshot().map((e) => [e.layer, e.label])).toEqual([['page', `Derivation open — ${base.label}`]]))
+    const first = registry.getSnapshot()[0].summary
+    expect(first).toContain('the figure the user opened (the label above): 1,080,000 t MODELED (range 760,000 t – 1,490,000 t); tier C (Analyst estimate).')
+    expect(first).toContain(`Formula: ${base.formula.replace(/\s+/g, ' ').trim().slice(0, 40)}`)
+    expect(first).toContain('Forecast band (defines P10 / P90): ±5% at 1 month → ±20% at 12 → ±30% at 24.')
+    // a client figure entered in the drawer reaches the assistant with the figure on screen
+    fireEvent.change(within(dialog).getByLabelText('Client figure'), { target: { value: '1250000' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Use this as the client figure' }))
+    await waitFor(() => expect(registry.getSnapshot()[0].summary).toContain('1,250,000 t CLIENT FIGURE'))
+    expect(registry.getSnapshot()[0].summary).toContain('Client figure entered 2026-11-10 by CFO (Mill plan FY2027); modeled value 1,080,000 t.')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(registry.getSnapshot()).toEqual([])
   })
 
   it('shows the API refusal instead of a figure when the derivation cannot be fetched', async () => {

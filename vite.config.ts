@@ -18,7 +18,13 @@ export default defineConfig({
     // Windows' native watcher drops rapid back-to-back writes and atomic
     // replaces (temp file + rename), leaving Vite serving stale modules.
     // Polling costs a little CPU but never misses a change.
-    watch: process.platform === 'win32' ? { usePolling: true, interval: 300 } : undefined,
+    // data/ (databases, downloads, models, captures: some 9,000 files, none of
+    // them client source) and the build output are never watched, so polling
+    // stays on the source tree and a database write, a capture or a scratch
+    // build never costs a poll or reloads an open page.
+    watch: process.platform === 'win32'
+      ? { usePolling: true, interval: 300, ignored: ['**/data/**', '**/dist/**'] }
+      : { ignored: ['**/data/**', '**/dist/**'] },
     proxy: {
       '/api': {
         // API_PORT lets parallel checkouts run their own API server.

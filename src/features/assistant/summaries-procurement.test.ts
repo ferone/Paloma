@@ -118,7 +118,7 @@ describe('procurement page summaries (pure)', () => {
     expect(s.summary).toContain('Regime: ENSO El Niño · very strong (ONI 2.46, RONI 1.97, as of 2026-10-31, NOAA CPC ONI / RONI, ASO 2026); flags: EO 129 — Corn MAV 500 kt at the 5 % in-quota rate, 2026 only; EO 62 cliff — Reduced rice and corn tariff schedule ends 2029-01-01; ASF vaccine — Commercial rollout started 2026-09-02: hog restocking ahead; Peso record — USD/PHP 64.17 on 2026-10-27.')
     // A3: the open alerts above the regime, as the panel lists them — by severity, every one of this set whole
     const alerts = rows.findIndex((r) => r.startsWith('Alerts: '))
-    expect(rows[alerts]).toBe('Alerts: 8 open (5 breach, 2 watch, 1 info), as the panel lists them (most severe first; 5 of each before its "Show all"):')
+    expect(rows[alerts]).toBe('Alerts: 8 open in all — 5 breach (off policy), 2 watch, 1 info (watch and info are not breaches), as the panel lists them (most severe first; 5 of each before its "Show all"):')
     expect(rows[alerts + 1]).toBe(
       '- Breach (5): Corn Jan-2027: price-protected 51.5 % vs minimum 90 %; Corn Apr-2027: price-protected 14 % vs minimum 50 % — DEMO-APR-0001 (60 kt) awaits the CFO; Corn Jul-2027: price-protected 10 % vs minimum 25 % (P10 cap 25 % below the 30 % band minimum) (client plan: mill turnaround); Malt Dec-2026: price-protected 99.3 % above the P10 cap 95 %; Open book: probability of exceeding budget 56.8 % vs the 20 % limit (budgetAtRiskMax); corn drives it.',
     )
@@ -141,7 +141,7 @@ describe('procurement page summaries (pure)', () => {
     const v: ProcOverview = { ...overview, alerts: [...below, ...sbm, ...above], rows: overview.rows.map((r) => (r === barley ? { ...r, policyStatus: 'above_max', lines: r.lines.map((l) => ({ ...l, policyStatus: 'above_max' as const })) } : r)), provenance: { ...overview.provenance, note: mark } }
     const s = procurementOverviewSummary(v).summary
     const rows = s.split('\n')
-    expect(rows).toContain('Alerts: 16 open (13 breach, 3 watch), as the panel lists them (most severe first; 5 of each before its "Show all"):')
+    expect(rows).toContain('Alerts: 16 open in all — 13 breach (off policy), 3 watch (watch and info are not breaches), as the panel lists them (most severe first; 5 of each before its "Show all"):')
     const breach = rows.find((r) => r.startsWith('- Breach (13): '))!
     // five whole, then the rest by kind and line with their month spans
     expect(breach.split('; ').filter((x) => x.includes('5,629 t to fix'))).toHaveLength(5)
@@ -752,7 +752,7 @@ describe('procurement page summaries (pure)', () => {
     const f = procurementOverviewSummary({ ...overview, alerts: flood, regime: { ...overview.regime, flags }, provenance: { ...overview.provenance, note: LONG_NOTE } }).summary
     expect(f).not.toContain('[truncated]')
     expect(utf8(f)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.group - HEADROOM)
-    expect(f).toContain('Alerts: 300 open (100 breach, 100 watch, 100 info)')
+    expect(f).toContain('Alerts: 300 open in all — 100 breach (off policy), 100 watch, 100 info (watch and info are not breaches)')
     expect(f.split('\n').at(-1)).toMatch(/^Regime: /)
     for (const t of BOOK_TABS) {
       const s = bookSummary({ ...book, provenance: { ...book.provenance, note: LONG_NOTE } }, t.tab).summary

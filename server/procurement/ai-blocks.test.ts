@@ -494,7 +494,7 @@ describe('the other builders (pure)', () => {
     expect(held).toMatchObject({ present: true, asOf: '2026-11-11' })
     // G2: each count says the span it counts over — the whole ladder, then the next 12 months the status reads
     expect(held.text).toContain('Corn: below minimum, cover 80% / 45%, 5 breaching months on the 25-month ladder (4 in the next 12).')
-    expect(held.text).toContain('Open alerts (procurement.mark): 1 (1 breach, 0 watch, 0 info); the newest of each severity follow, one per row.')
+    expect(held.text).toContain('Open alerts, raised by the daily mark job: 1 in all — 1 breach (off policy), 0 watch, 0 info (watch and info are not breaches); the newest of each severity follow, one per row.')
     // the alert itself, a row with its severity and the day it was raised
     expect(bodyOf(held)).toContain('Yellow corn 2027-01: price-protected 51.5 % of P50 is below the 90.0 % minimum [breach, raised 2026-11-11].')
     // N10: the hard rules in one short row, the policy's own values, kept (never a detail the overflow rule drops)

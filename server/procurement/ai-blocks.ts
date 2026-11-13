@@ -801,7 +801,9 @@ export function policyStatusBlock(i: PolicyStatusInput): ContextBlock {
     `Policy v${i.policy.version} (set ${i.policy.setAt.slice(0, 10)} by ${i.policy.setBy}); each line's status over the next 12 months (a breach beats a binding P10 cap beats in band), its cover (price-protected % of P50, next 3 / 12 months) and its breaching months: ${i.lines.map(lineItem).join('; ')}.`,
     // N10: the hard rules in one short row, kept on every page (the policy's own values).
     `Hard rules: P10 cap${h.capAtP10 ? ' (never overridable)' : ' off'}; value buy ≤ ${h.valuePctBuy}th / restrict ≥ ${h.valuePctRestrict}th percentile; time trigger ${h.timeTriggerBizDays} business days; origin ≤ ${share(h.originMaxShare)}.`,
-    `Open alerts (${MARK_JOB}): ${i.alerts.length}${i.alerts.length ? ` (${counts}); the newest of each severity follow, one per row` : ''}.`,
+    // The total counts every severity, never breaches: say which count is off policy (a model read "57 (44 breach, …)"
+    // as "57 policy breaches").
+    `Open alerts, raised by the daily mark job: ${i.alerts.length}${i.alerts.length ? ` in all — ${counts.replace(/(\d+ breach)\b/, '$1 (off policy)')} (watch and info are not breaches); the newest of each severity follow, one per row` : ''}.`,
   ]
   const ranked = SEVERITY_ORDER.flatMap((s) => i.alerts.filter((a) => a.severity === s).sort(byRaisedDesc).slice(0, POLICY_ALERTS_PER_SEVERITY))
   const rowOf = (a: PolicyAlert): BlockLine => ({ text: stripEnd(oneLine(a.text)), tail: alertTail(a), keep: 'row' })

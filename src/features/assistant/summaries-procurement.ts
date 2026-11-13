@@ -420,7 +420,10 @@ function foldedAlerts(rest: readonly ProcAlert[]): string {
 function alertLines(alerts: readonly ProcAlert[], maxBytes: number): string[] {
   if (alerts.length === 0) return ['Alerts: none open.']
   const groups = alertGroups(alerts)
-  const head = `Alerts: ${alerts.length} open (${groups.map((g) => `${g.items.length} ${g.severity}`).join(', ')}), as the panel lists them (most severe first; ${ALERTS_SHOWN} of each before its "Show all"):`
+  // The total is alerts of every severity, never breaches: say which count is off policy (a model read "57 open
+  // (44 breach, …)" as "57 policy breaches").
+  const notBreach = groups.some((g) => g.severity !== 'breach') ? ' (watch and info are not breaches)' : ''
+  const head = `Alerts: ${alerts.length} open in all — ${groups.map((g) => `${g.items.length} ${g.severity}${g.severity === 'breach' ? ' (off policy)' : ''}`).join(', ')}${notBreach}, as the panel lists them (most severe first; ${ALERTS_SHOWN} of each before its "Show all"):`
   const groupLine = (g: AlertGroup, k: number) => {
     const rest = g.items.slice(k)
     const folded = rest.length ? `${k ? `+${rest.length} more` : `${rest.length}`} — ${foldedAlerts(rest)}` : ''

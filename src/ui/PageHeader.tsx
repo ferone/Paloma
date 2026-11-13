@@ -16,7 +16,8 @@ export function PageHeader({ eyebrow, title, description, actions }: PageHeaderP
         <h1 className="display text-[clamp(1.75rem,2.6vw,2.25rem)] font-normal leading-tight text-foreground">{title}</h1>
         {description && <p className="mt-2 text-sm leading-relaxed text-muted">{description}</p>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      {/* min-w-0 + max-w-full: on a narrow phone the actions shrink to the header's width (a wide control scrolls inside itself) instead of pushing the page sideways. */}
+      {actions && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{actions}</div>}
     </header>
   )
 }

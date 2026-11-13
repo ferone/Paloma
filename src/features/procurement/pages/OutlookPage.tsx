@@ -6,13 +6,14 @@ import { ModuleDisabledState } from '../../../app/ModuleGate'
 import { ChartEmpty, ChartLegend, TimeSeriesChart, monthLabel, type LegendItem, type TBand, type TRefLine, type TSeries, type TooltipRow } from '../../../charts'
 import { fmtDate, fmtNum, fmtPct, fmtPerTonne, fmtSigned } from '../../../design/format'
 import { ASSET_COLOR, PALETTE } from '../../../design/tokens'
-import { Chip, DataTable, EmptyState, ErrorNote, NotConfiguredState, Panel, PanelSkeleton, RouteTabs, Segmented, Stat, isNotConfigured, type Column } from '../../../ui'
+import { Chip, DataTable, EmptyState, ErrorNote, NotConfiguredState, Panel, PanelSkeleton, Segmented, Stat, isNotConfigured, type Column } from '../../../ui'
 import { useAssistantContext } from '../../assistant/context'
 import { outlookSummary } from '../../assistant/summaries-procurement'
 import { procErrorMessage, useOutlook } from '../api'
 import { FvaStairstep } from '../components/FvaStairstep'
 import { SkillHeatmap } from '../components/SkillHeatmap'
 import { useProcurementAsset } from '../hooks'
+import { ScrollTabs } from '../ProcurementLayout'
 import { OUTLOOK_TABS, tabItems, type OutlookTab } from '../tabs'
 import { provenanceNotes } from './book-helpers'
 import * as h from './outlook-helpers'
@@ -558,7 +559,7 @@ export default function OutlookPage({ tab }: { tab: OutlookTab }) {
 
   return (
     <div className="space-y-4">
-      <RouteTabs items={tabItems('/procurement/outlook', OUTLOOK_TABS)} />
+      <ScrollTabs items={tabItems('/procurement/outlook', OUTLOOK_TABS)} tight />
       {view && <OutlookStrip view={view} />}
       {body}
     </div>

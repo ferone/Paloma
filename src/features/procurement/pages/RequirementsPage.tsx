@@ -6,7 +6,7 @@ import { UNIVERSE } from '@shared/universe'
 import { ModuleDisabledState } from '../../../app/ModuleGate'
 import { monthLabel } from '../../../charts'
 import { fmtDateTime, fmtPctPoints } from '../../../design/format'
-import { DataTable, EmptyState, ErrorNote, NotConfiguredState, Panel, PanelSkeleton, RouteTabs, Segmented, isNotConfigured, type Column } from '../../../ui'
+import { DataTable, EmptyState, ErrorNote, NotConfiguredState, Panel, PanelSkeleton, Segmented, isNotConfigured, type Column } from '../../../ui'
 import { useAssistantContext } from '../../assistant/context'
 import { requirementsSummary } from '../../assistant/summaries-procurement'
 import { procErrorMessage, useRequirementsView } from '../api'
@@ -14,6 +14,7 @@ import { useDerivation } from '../components/derivation-context'
 import { FigureChip } from '../components/ModeledFigure'
 import { fmtByUnit } from '../components/units'
 import { useProcurementAsset } from '../hooks'
+import { ScrollTabs } from '../ProcurementLayout'
 import { REQUIREMENTS_TABS, tabItems, type RequirementsTab } from '../tabs'
 import { NationalSharePanel } from './NationalSharePanel'
 import { RequirementsDrivers } from './RequirementsDrivers'
@@ -187,7 +188,12 @@ function PlanTab({ view }: { view: RequirementsView }) {
       </Panel>
       <NationalSharePanel view={view} months={months} entry={entryTarget(rows, months)} />
       <Panel density="dense" title="Override log" eyebrow="Client figures entered over the model" provenance={{ source: 'proc_audit_log · persona-stamped overrides, no PIN', asOf: view.asOf, note: 'Personas are demo roles asserted by the X-Persona header, never authenticated; FVA is scored once actuals arrive' }}>
-        <DataTable dense columns={OVERRIDE_COLUMNS} rows={view.overrides} rowKey={(r) => String(r.id)} initialSort={{ key: 'at', dir: 'desc' }} caption="Override log" empty="No client figures yet — every number is modeled." />
+        {/* An empty log is a sentence in the panel, never a message centred across a table that scrolls sideways on a phone. */}
+        {view.overrides.length === 0 ? (
+          <p className="py-6 text-center text-sm text-muted">No client figures yet — every number is modeled.</p>
+        ) : (
+          <DataTable dense columns={OVERRIDE_COLUMNS} rows={view.overrides} rowKey={(r) => String(r.id)} initialSort={{ key: 'at', dir: 'desc' }} caption="Override log" />
+        )}
       </Panel>
     </>
   )
@@ -210,7 +216,7 @@ export default function RequirementsPage({ tab }: { tab: RequirementsTab }) {
 
   return (
     <div className="space-y-4">
-      <RouteTabs items={tabItems('/procurement/requirements', REQUIREMENTS_TABS)} />
+      <ScrollTabs items={tabItems('/procurement/requirements', REQUIREMENTS_TABS)} tight />
       {body}
     </div>
   )

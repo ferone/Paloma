@@ -1642,11 +1642,24 @@ const signedInt = (x: number): string => `${x < 0 ? '−' : ''}${Math.abs(Math.r
 const LADDER_MODEL = BACKTEST!.results.find((r) => r.strategy === 'ladder_model') ?? fail('the corn backtest has no ladder_model result')
 /** The horizon the served CFaR block states (the corn ladder's months): the one figure the sentence may quote. */
 const MC_HORIZON = CFAR?.horizonMonths ?? fail('the strategy view serves no CFaR block')
+/** The no-break space the report holds a methodology figure to its unit and comparator with (server/procurement/report.ts). */
+const NB = String.fromCharCode(0xa0)
+/** A DOA limit as the report prints it (server/procurement/report.ts pesoLimit): '₱320 M', '₱1.6 B', every peso where the compact form would round. */
+const pesoLimit = (x: number): string => {
+  for (const [scale, unit] of [
+    [1e9, 'B'],
+    [1e6, 'M'],
+  ] as const) {
+    const v = x / scale
+    if (Math.abs(x) >= scale && Math.abs(v * 1000 - Math.round(v * 1000)) < 1e-6) return `₱${Number(v.toFixed(3)).toLocaleString('en-US', { maximumFractionDigits: 3 })}${NB}${unit}`
+  }
+  return `₱${Math.round(x).toLocaleString('en-US')}`
+}
 const doaChain = (ladder: ApprovalLadder): string =>
   POLICY.doa.chains[ladder]
     .map((p) => {
       const limit = doaLimitPhp(POLICY.doa, ladder, p)
-      return `${PERSONA_LABEL[p]} (${limit == null ? 'unlimited' : `≤ ₱${limit.toLocaleString('en-US')}`})`
+      return `${PERSONA_LABEL[p]} (${limit == null ? 'unlimited' : `≤${NB}${pesoLimit(limit)}`})`
     })
     .join(' → ')
 /** The report's seven methodology sentences (server/procurement/report.ts): rules and this fixture's parameters, never a claim that a forecast passes. */
@@ -1657,7 +1670,8 @@ const REPORT_METHODOLOGY: string[] = [
   // (jobs.ts: the budget USD/t known at the mark, else the landed strip): every cell is centred on its landed cost, the budget only the comparison base.
   `Cost at risk: the group mark of ${ASOF} simulates ${N_PATHS.toLocaleString('en-US')} correlated lognormal paths (seed ${SEED}) over ${MC_HORIZON} months centred on each month's landed cost (corn's off the futures strip, a modeled one for the other lines), the budget only the comparison base; CFaR95 is the 95th-percentile cost less the expected cost, earnings-at-risk the 95 % quarterly MTM swing of the derivative book that is not hedge-accounted, from the same paths, and P(over budget) needs a budget for every requirement month of the horizon.`,
   `Forecasts: a model may move a decision only where its rRMSE against the futures strip is below 1, the Diebold–Mariano/HLN p is below 0.10 and at least ${MIN_SCORED_ORIGINS} origins are scored (expanding-window backtest); elsewhere the futures strip stands.`,
-  `Timing: the decision backtest of the policy ladder with the signal tilt against buying ratably (${shortMonth(BACKTEST!.period.from)} – ${shortMonth(BACKTEST!.period.to)}) saves Yellow corn ${signedInt(LADDER_MODEL.savingPhpPerT.mean)} PHP/t (95 % CI ${signedInt(LADDER_MODEL.savingPhpPerT.ciLo)} to ${signedInt(LADDER_MODEL.savingPhpPerT.ciHi)}, permutation p ${r2(LADDER_MODEL.permutation!.pValue)}); ${strategyBacktestStatus(BACKTEST) === 'passed' ? 'the saving is significant for Yellow corn' : "no line's saving clears zero with a permutation p below 0.1"}.`,
+  // A saving worded as the saving it is, its sign kept; what a negative one means is said once, as a rule, when one is shown (report.ts).
+  `Timing: the decision backtest of the policy ladder with the signal tilt against buying ratably (${shortMonth(BACKTEST!.period.from)} – ${shortMonth(BACKTEST!.period.to)}) puts the ladder's saving${LADDER_MODEL.savingPhpPerT.mean < 0 ? ' (a negative saving means the ladder cost more than buying ratably)' : ''} at ${signedInt(LADDER_MODEL.savingPhpPerT.mean)}${NB}PHP/t for Yellow corn (95 % CI ${signedInt(LADDER_MODEL.savingPhpPerT.ciLo)} to ${signedInt(LADDER_MODEL.savingPhpPerT.ciHi)}, permutation p ${r2(LADDER_MODEL.permutation!.pValue)}); ${strategyBacktestStatus(BACKTEST) === 'passed' ? 'the saving is significant for Yellow corn' : "no line's saving clears zero with a permutation p below 0.1"}.`,
   `Governance: physical purchases route ${doaChain('physical')}, derivatives ${doaChain('derivative')}, and a policy breach goes to the ${PERSONA_LABEL[POLICY.doa.breachRoutesTo]} whatever its size; ${decisionsShown(REPORT_PICK.committee, REPORT_PICK.filled)}, and the report is read-only (personas are asserted, never authenticated).`,
   "Landed vs budget and PPV: the landed cost (COGS view) of the next delivery month at each line's budget origin against that month's budget, weighted by the line's 12-month P50; the PPV counts the contracts delivered in the fiscal year against their month's budget, split price → basis → freight → FX → volume.",
 ]

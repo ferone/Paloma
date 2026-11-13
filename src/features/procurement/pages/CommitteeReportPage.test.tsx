@@ -547,15 +547,43 @@ describe('CommitteeReportPage', () => {
     expect(section).toHaveTextContent('3 m 45% · 12 m 45% · 12 below minimum of 12')
     // the charts keep the pixel width they measured on screen: each sits in a block no wider than an A4 column
     for (const t of titles) expect(t.parentElement!.parentElement).toHaveClass('max-w-[640px]', 'break-inside-avoid')
+    // one legend for the seven ladders, above the first, never one under each
+    for (const label of ['Inventory on hand', 'Fixed physical', 'Contracted, price open', 'Derivatives (delta)', 'Open to P50 (dashed)', 'P50 requirement', 'P10–P90 band', 'Policy corridor (effective, capped at P10)', 'Cap binding (P10 rule)']) {
+      expect(within(section).getAllByText(label)).toHaveLength(1)
+    }
+    expect(within(section).getByText('Inventory on hand').compareDocumentPosition(ladders[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // on paper every block before the ladders (heading, caption, the view's notes, the legend) keeps to the block after it,
+    // so the shared legend prints on the first ladder's page and the heading never ends a page alone
+    /** The section's blocks before its ladder grid: tag and whether it carries break-after: avoid. */
+    const chain = (sec: HTMLElement, firstLadder: Element) => {
+      const kids = [...sec.children]
+      return kids.slice(0, kids.findIndex((k) => k.contains(firstLadder))).map((k) => [k.tagName, k.classList.contains('break-after-avoid')])
+    }
+    expect(chain(section, ladders[0])).toEqual([
+      ['H2', true],
+      ['P', true],
+      ['DIV', true],
+    ])
+    expect(within(section).getByText('Inventory on hand').parentElement!.parentElement).toHaveClass('break-inside-avoid', 'break-after-avoid')
     cleanup()
     // the caption reads the twelve cells drawn, never the ladder's summary count (which spans the whole ladder past the window)
     const inBand = ladder('corn', 'corn', 1_080_000, 60)
-    serveReport = async () => ({ data: reportView({ ladders: [{ ...inBand, summary: { ...inBand.summary, breaches: 9 } }] }) })
+    const base = reportView()
+    const ethanol = 'Ethanol (bought-in, Ginebra) has no requirement in the window'
+    serveReport = async () => ({ data: reportView({ ladders: [{ ...inBand, summary: { ...inBand.summary, breaches: 9 } }], provenance: { ...base.provenance, note: `${base.provenance.note} · Ladders: ${ethanol}` } }) })
     renderReport()
     await masthead()
     const one = sectionOf('Coverage against policy')
     expect(one).toHaveTextContent('3 m 60% · 12 m 60% · no month off its corridor')
     expect(one).not.toHaveTextContent('breach')
+    // the view's ladder note joins the chain between the caption and the legend
+    expect(within(one).getByText(ethanol).closest('ul')).toHaveClass('break-after-avoid')
+    expect(chain(one, within(one).getByRole('img', { name: /^Coverage ladder/ }))).toEqual([
+      ['H2', true],
+      ['P', true],
+      ['UL', true],
+      ['DIV', true],
+    ])
   })
 
   it('the PPV bridge: the empty state keyed on a null PPV year to date, and a signed waterfall with its legs when contracts were delivered', async () => {
@@ -564,6 +592,8 @@ describe('CommitteeReportPage', () => {
     const empty = sectionOf('Purchase-price variance, year to date')
     expect(within(empty).getByText(`${PPV_EMPTY_SENTENCE}.`)).toBeInTheDocument()
     expect(within(empty).queryByRole('img')).toBeNull()
+    // on paper the section moves to the next page whole, never its heading alone at the foot of one
+    expect(empty).toHaveClass('break-inside-avoid')
     cleanup()
     const legs = [
       { key: 'price' as const, label: 'Futures price vs budget', phpT: -610_000_000, modeled: false, note: null },
@@ -575,6 +605,7 @@ describe('CommitteeReportPage', () => {
     renderReport()
     await masthead()
     const bridge = sectionOf('Purchase-price variance, year to date')
+    expect(bridge).toHaveClass('break-inside-avoid')
     // the chart's own label (Waterfall words its legs in compact pesos; the signed figures are in the table under it)
     expect(within(bridge).getByRole('img', { name: 'Purchase-price variance bridge, year to date: Futures price vs budget −₱610M, Basis vs budget ₱45M (modeled), Volume vs plan ₱153M (modeled); ppv year to date −₱412M.' })).toBeInTheDocument()
     const rows = within(within(bridge).getByRole('table')).getAllByRole('row')
@@ -663,6 +694,24 @@ describe('CommitteeReportPage', () => {
     expect(within(section).getAllByRole('listitem').map((li) => li.textContent)).toEqual(expect.arrayContaining(reportView().methodology))
     // the footer disclaimer closes the report
     expect(screen.getByText(/internal committee material, not an offer or a recommendation to trade/)).toBeInTheDocument()
+  })
+
+  it('names a seasonal-shape source of a derivation as the Data sources list does, never as a bare note', async () => {
+    const SHAPE = 'Sep–Dec +10 %, Q2 dip'
+    const LISTED = 'Analyst estimate (Feed seasonality (monthly index))'
+    serveReport = async () => ({
+      data: reportView({
+        derivations: [{ ...groupSum, sources: [...groupSum.sources, { name: SHAPE, url: null, date: null }] }],
+        sources: [...reportView().sources, { name: LISTED, url: null, date: null, note: SHAPE }],
+      }),
+    })
+    renderReport()
+    await masthead()
+    const section = sectionOf('Sources and methodology')
+    const derivation = within(section).getByRole('heading', { name: 'Group requirement, Nov 2026 – Oct 2027 (P50)' }).closest('article') as HTMLElement
+    const line = within(derivation).getByText(/^Sources:/)
+    expect(line).toHaveTextContent(`Sources: MODELED from public anchors (DEMO seed); ${LISTED}: ${SHAPE}`)
+    expect(line.textContent).not.toMatch(new RegExp(`(?:^Sources: |; )${SHAPE.replace(/[+]/g, '\\+')}`))
   })
 
   it('publishes the committee summary to the assistant registry', async () => {

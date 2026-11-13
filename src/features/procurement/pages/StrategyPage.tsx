@@ -9,7 +9,7 @@ import { ModuleDisabledState } from '../../../app/ModuleGate'
 import { ChartEmpty, ChartLegend, SeasonalPattern, TimeSeriesChart, Waterfall, monthLabel } from '../../../charts'
 import { fmtDate, fmtKt, fmtNum, fmtPct, fmtPerTonne, fmtPhp, fmtPhpCompact, fmtUsd } from '../../../design/format'
 import { ASSET_COLOR, PALETTE } from '../../../design/tokens'
-import { Button, Chip, DataTable, EmptyState, ErrorNote, Field, NotConfiguredState, Panel, PanelSkeleton, RouteTabs, Segmented, Stat, Textarea, isNotConfigured, type Column } from '../../../ui'
+import { Button, Chip, DataTable, EmptyState, ErrorNote, Field, NotConfiguredState, Panel, PanelSkeleton, Segmented, Stat, Textarea, isNotConfigured, type Column } from '../../../ui'
 import { useAssistantContext } from '../../assistant/context'
 import { strategySummary } from '../../assistant/summaries-procurement'
 import { procErrorMessage, useStrategy, useSubmitRecommendation, useTransition as useApprovalTransition } from '../api'
@@ -20,6 +20,7 @@ import { WindowCheck } from '../components/WindowCheck'
 import { useDerivation } from '../components/derivation-context'
 import { ACTION_LABEL } from '../components/units'
 import { usePersona, useProcurementAsset } from '../hooks'
+import { ScrollTabs } from '../ProcurementLayout'
 import { STRATEGY_TABS, tabItems, type StrategyTab } from '../tabs'
 import { provenanceNotes } from './book-helpers'
 import { chartDates, codeSpans, lineLabel } from './outlook-helpers'
@@ -477,7 +478,7 @@ function SeasonalPanel({ view }: { view: StrategyView }) {
   return (
     <Panel density="dense" title="Seasonal pattern" eyebrow={`${lineLabel(view.line)} · ${block.unit}`} provenance={{ source: block.provenance.source, asOf: block.provenance.asOf }}>
       {h.seasonalDrawable(block) ? (
-        <SeasonalPattern envelope={block.envelope} current={block.current} monthTicks={block.monthTicks} color={ASSET_COLOR[view.asset]} yFormat={(v) => fmtNum(v, 1)} height={220} />
+        <SeasonalPattern envelope={block.envelope} current={block.current} monthTicks={block.monthTicks} color={ASSET_COLOR[view.asset]} yFormat={(v) => fmtNum(v, 1)} height={220} smoothDays={7} />
       ) : (
         <ChartEmpty height={120}>
           <span className="block min-w-0 px-3 text-center">{h.sparseSeasonalText(block)}</span>
@@ -919,7 +920,7 @@ export default function StrategyPage({ tab }: { tab: StrategyTab }) {
   // Server text breaks anywhere rather than widen a phone screen; tables keep normal wrapping and scroll in their own box.
   return (
     <div className="min-w-0 space-y-4 wrap-anywhere [&_table]:wrap-normal">
-      <RouteTabs items={tabItems('/procurement/strategy', STRATEGY_TABS)} />
+      <ScrollTabs items={tabItems('/procurement/strategy', STRATEGY_TABS)} tight />
       {view && <StrategyStrip view={view} />}
       {body}
     </div>

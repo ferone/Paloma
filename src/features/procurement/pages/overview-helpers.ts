@@ -73,6 +73,13 @@ const BASIS_HINT: Record<ProcOverviewLine['priceBasis'], string | null> = {
   none: 'No reference price: volume cover only',
 }
 
+/**
+ * The basis caveat under a line's label: the regulated hint drops its reference clause there, because the
+ * line's own hedgeNote (shown right after it) already names what prices it — sugar's says ICE No. 11 is a
+ * world reference only — so the row never states it twice. The policy chip's title keeps the full hint.
+ */
+const ROW_BASIS_HINT: Record<ProcOverviewLine['priceBasis'], string | null> = { ...BASIS_HINT, regulated: 'SRA-regulated: physical cover only' }
+
 const CAPPED_NOTE = 'The P10 cap sits below the band minimum, so the hard cap wins and the floor is lowered to it'
 
 /**
@@ -83,7 +90,7 @@ const CAPPED_NOTE = 'The P10 cap sits below the band minimum, so the hard cap wi
  */
 export function lineNotes(line: ProcOverviewLine): string[] {
   const bare = line.priceBasis === 'none' && line.emptyReason != null
-  const notes = [line.emptyReason, line.policyStatus === 'capped' ? CAPPED_NOTE : null, bare ? null : BASIS_HINT[line.priceBasis], bare ? null : PROC_COMMODITIES[line.line].hedgeNote]
+  const notes = [line.emptyReason, line.policyStatus === 'capped' ? CAPPED_NOTE : null, bare ? null : ROW_BASIS_HINT[line.priceBasis], bare ? null : PROC_COMMODITIES[line.line].hedgeNote]
   return notes.filter((s): s is string => !!s)
 }
 
@@ -145,6 +152,31 @@ export function groupNote(t: ProcOverview['totals']): string {
 /** True when any requirement volume on the page is still a modeled figure. */
 export function volumesModeled(view: Pick<ProcOverview, 'rows'>): boolean {
   return view.rows.some((r) => r.lines.some((l) => l.p50T != null && l.state === 'modeled'))
+}
+
+// ── Presentation: unbroken figures and the cockpit's layout ──────────────────
+
+/**
+ * A formatted figure whose inner spaces never wrap ('₱21,400 /t', '903.7 kt', '63.611 ₱/$'): the number stays with its
+ * unit, while a line may still break between two figures ('₱21,400 /t → ₱21,968 /t' only after the arrow). The spaces
+ * become no-break spaces, which read and match as spaces.
+ */
+export function unbroken(figure: string): string {
+  return figure.replace(/ /g, ' ')
+}
+
+/**
+ * The narrowest panel (its content box, px) in which the cockpit's eight columns all show at their minimum width, the
+ * next-action sentence wrapping and no figure broken: the demo book's table needs 992 px with the two-line heads, 999 px
+ * once PPV is filled in (a signed figure never breaks after its sign), and the table's wrapper adds 8 px to the panel, so
+ * the panel needs 991 px. A 1366 px screen gives it 1,036 px (1,019 with a classic 17 px scrollbar). Narrower, each row
+ * reads as a card.
+ */
+export const COCKPIT_TABLE_MIN_PX = 1000
+
+/** The cockpit's layout for a panel width: the table, or one card per row when the columns would not fit. A width of 0 (not laid out yet, or jsdom) keeps the table. */
+export function cockpitLayout(width: number): 'table' | 'cards' {
+  return width > 0 && width < COCKPIT_TABLE_MIN_PX ? 'cards' : 'table'
 }
 
 // ── FX, regime, alerts ───────────────────────────────────────────────────────

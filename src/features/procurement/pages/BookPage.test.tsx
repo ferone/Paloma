@@ -129,6 +129,45 @@ describe('Book · Positions', () => {
     expect(container.innerHTML).not.toMatch(HEX)
   })
 
+  it('keeps ids, unit codes, figures and chips whole: the hedge register folds the instrument and side under the contract and the treatment under the status', async () => {
+    mount('positions')
+    const contracts = await screen.findByRole('table', { name: 'Physical contracts' })
+    const hedges = screen.getByRole('table', { name: 'Hedges' })
+    const heads = (t: HTMLElement) => within(t).getAllByRole('columnheader').map((th) => (th.textContent ?? '').replace(/[▲▼]/g, ''))
+    expect(heads(hedges)).toEqual(['Id', 'Line', 'Contract', 'Size', 'Strike', 'Entry → mark', 'MTM', 'Δ', 'Linked months', 'Status · treatment'])
+    expect(heads(contracts)).toEqual(['Id', 'Line · unit', 'Supplier', 'Origin', 'Incoterm', 'Price', 'Volume', 'Shipment → delivery', 'Status', 'Fixed', 'Value'])
+    // ids never break at their hyphens, nor a business-unit code; the server's price terms keep each number beside its unit
+    expect(within(contracts).getByText('DEMO-CT-0001')).toHaveClass('whitespace-nowrap')
+    expect(within(hedges).getByText('DEMO-HG-0001')).toHaveClass('whitespace-nowrap')
+    const ct1 = within(contracts).getByText('DEMO-CT-0001').closest('tr') as HTMLElement
+    expect(within(ct1).getByText('· B-MEG')).toHaveClass('whitespace-nowrap')
+    expect(within(ct1).getByText(/^ZCH27 \+/).textContent).toBe('ZCH27 + $50/t CFR, fixed 100 % at 455.25 ¢/bu')
+    // a hedge row: the contract over its instrument and side, each figure whole, the status then the treatment chips in one cell
+    const cells = within(within(hedges).getByText('DEMO-HG-0001').closest('tr') as HTMLElement).getAllByRole('cell')
+    expect(cells[2]).toHaveTextContent('ZCH27Futures · buy')
+    expect(cells[3].textContent).toBe('150 lots · 19.1 kt')
+    expect(cells[8].textContent).toBe('Feb ’27 100%')
+    expect(Array.from(cells[9].children[0].children, (c) => c.textContent)).toEqual(['open', 'via SMC', 'Not hedge-accounted'])
+    const fx = within(within(hedges).getByText('DEMO-HG-0004').closest('tr') as HTMLElement).getAllByRole('cell')
+    expect(fx[2]).toHaveTextContent('USD/PHP May ’27FX forward · buy')
+    // a line may break before the notional's figure, never inside it; the entry keeps its arrow (no arrow alone on a line)
+    expect(fx[3].textContent).toBe('notional $10M')
+    expect(fx[5].textContent).toBe('63.611 ₱/$ → —')
+  })
+
+  it('fits both registers to a 1280 px screen: long heads on two lines, ids a size smaller, the shipment window breaking only after its arrow', async () => {
+    mount('positions')
+    const contracts = await screen.findByRole('table', { name: 'Physical contracts' })
+    const hedges = screen.getByRole('table', { name: 'Hedges' })
+    const twoLine = (t: HTMLElement) => within(t).getAllByRole('columnheader').filter((th) => th.querySelector('br')).map((th) => (th.textContent ?? '').replace(/[▲▼]/g, ''))
+    expect(twoLine(contracts)).toEqual(['Line · unit', 'Shipment → delivery'])
+    expect(twoLine(hedges)).toEqual(['Entry → mark', 'Linked months', 'Status · treatment'])
+    expect(within(contracts).getByText('DEMO-CT-0001')).toHaveClass('whitespace-nowrap', 'text-xs')
+    expect(within(hedges).getByText('DEMO-HG-0001')).toHaveClass('whitespace-nowrap', 'text-xs')
+    const ship = within(within(contracts).getByText('DEMO-CT-0001').closest('tr') as HTMLElement).getAllByRole('cell')[7]
+    expect(Array.from(ship.querySelectorAll('.whitespace-nowrap'), (s) => s.textContent)).toEqual(['05 Nov 2026 →', '18 Nov 2026', '· Dec ’26'])
+  })
+
   it('titles the via chip per execution route and folds several server notes into a disclosure on every tab', async () => {
     const note = ['Demo book: a fictional book, never a statement about the client positions', `${MOLASSES} MTM not served: no budget row for 2026-11`, 'KE–ZW basis: no Yahoo KE=F / ZW=F history stored — run npm run data:yahoo'].join(' · ')
     served = async () => ({ data: { ...book, provenance: { ...book.provenance, note }, hedges: book.hedges.map((h, i) => (i === 0 ? { ...h, executedVia: 'broker' } : h)) } })
@@ -342,6 +381,8 @@ describe('Book · Audit & policy', () => {
   it('lists the hash-chained timeline newest first with the chain chip, and the read-only policy with its DOA ladders', async () => {
     mount('governance')
     expect(await screen.findByText('Audit trail')).toBeInTheDocument()
+    // each panel takes its own height: the audit trail never stretches to the policy's
+    expect(screen.getByText('Audit trail').closest('section')!.parentElement).toHaveClass('items-start')
     expect(screen.getByText('Chain verified · head …e99f2c')).toBeInTheDocument()
     const items = screen.getAllByRole('listitem')
     expect(items.length).toBeGreaterThanOrEqual(book.audit.rows.length)

@@ -148,10 +148,16 @@ const COEFFICIENT_COLUMNS: Column<CoefficientView>[] = [
     key: 'value',
     header: 'Value',
     numeric: true,
-    cell: (c) => <ModeledFigure value={c.profile ? `${c.profile.length}-point index` : fmtByUnit(c.value, c.unit)} state={c.state} derivationId={`coef:${c.id}`} />,
+    // The same shape on every row: the value over its chip, both right-aligned, the value never broken. The parent's
+    // child variants restack ModeledFigure's own row (they outrank its classes), so its button and chip are unchanged.
+    cell: (c) => (
+      <span className="inline-block whitespace-nowrap [&>span]:flex-col [&>span]:items-end [&>span]:gap-1">
+        <ModeledFigure value={c.profile ? `${c.profile.length}-point index` : fmtByUnit(c.value, c.unit)} state={c.state} derivationId={`coef:${c.id}`} />
+      </span>
+    ),
     sortValue: (c) => c.value,
   },
-  { key: 'range', header: 'Range', numeric: true, cell: (c) => (c.range ? `${fmtByUnit(c.range[0], c.unit)} – ${fmtByUnit(c.range[1], c.unit)}` : '—') },
+  { key: 'range', header: 'Range', numeric: true, cell: (c) => (c.range ? <span className="whitespace-nowrap">{`${fmtByUnit(c.range[0], c.unit)} – ${fmtByUnit(c.range[1], c.unit)}`}</span> : '—') },
   { key: 'tier', header: 'Tier', cell: (c) => <TierChip tier={c.tier} />, sortValue: (c) => c.tier },
   { key: 'source', header: 'Source', cell: (c) => <SourceLine s={c.source} /> },
 ]

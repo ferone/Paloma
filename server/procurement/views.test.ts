@@ -96,6 +96,7 @@ import {
   ensoPhase,
   fxBudgetDerivation,
   insidePolicyText,
+  instantText,
   lineStatus,
   nothingToSubmit,
   outlookView,
@@ -117,6 +118,8 @@ const ANCHOR = 'req:corn:bmeg:2027-03'
 
 const desk = (asOf = AS_OF) => ({ asOf, persona: 'desk' as const })
 const cfo = (asOf = AS_OF) => ({ asOf, persona: 'cfo' as const })
+/** An instant as the page reads it (instantText): '10 Nov 2026 17:00 UTC', the date and the time with its zone each held by no-break spaces. */
+const at = (date: string, time: string): string => `${date.replace(/ /g, '\u00a0')} ${time}\u00a0UTC`
 /** What loads a driver series, and the corn line's sentence while none of its six is stored (shared/procurement/drivers.ts). */
 const DRIVER_FIX = 'run npm run proc:data (Data Center → Jobs → procurement.data.refresh)'
 const CORN_NOT_LOADED = `Not loaded yet: PH swine inventory, total; PH swine inventory, commercial; PH broiler inventory; PH layer inventory; PH yellow corn farmgate; ENSO ONI — ${DRIVER_FIX}`
@@ -213,6 +216,20 @@ describe('empty database', () => {
     expect(alertRoute('budget_at_risk', null)).toBe('/procurement/book/coverage')
     expect(alertRoute('policy_event', null)).toBe('/procurement')
     expect(alertRoute('data_stale', null)).toBe('/data')
+  })
+
+  it('an instant on the page reads as a date, time and zone (UTC, the day zero-padded, seconds only when set); anything else is shown as stored', () => {
+    // A line may break between the date and the time, never inside the date or between the time and its zone.
+    expect(instantText('2026-11-10T17:00:00Z')).toBe('10\u00a0Nov\u00a02026 17:00\u00a0UTC')
+    expect(instantText('2026-11-10T17:00:00Z').replace(/\u00a0/g, ' ')).toBe('10 Nov 2026 17:00 UTC')
+    expect(instantText('2026-10-09T16:00:00Z')).toBe(at('09 Oct 2026', '16:00'))
+    expect(instantText('2026-11-16T20:30:00Z')).toBe(at('16 Nov 2026', '20:30'))
+    expect(instantText('2026-11-10T17:00:30Z')).toBe(at('10 Nov 2026', '17:00:30'))
+    expect(instantText('2026-11-10T17:00:00.250Z')).toBe(at('10 Nov 2026', '17:00'))
+    // An offset is read into UTC (01:00 in Manila on the 11th is 17:00 UTC on the 10th).
+    expect(instantText('2026-11-11T01:00:00+08:00')).toBe(at('10 Nov 2026', '17:00'))
+    // Never guessed: a bare date, an instant without a zone and a sentence stay as they are.
+    for (const raw of ['2026-11-10', '2026-11-10T17:00:00', 'no release scheduled', '2026-02-30T17:00:00Z']) expect(instantText(raw)).toBe(raw)
   })
 })
 
@@ -1172,7 +1189,8 @@ describe('outlookView (Stage 8)', () => {
     // Regime: the ENSO season usable on the as-of, the stocks-to-use tercile, the release states, the ensemble's error by phase.
     expect(v.regime.enso).toBe('El Niño · very strong (ONI +2.5, RONI +1.97, ASO 2026)')
     expect(v.regime.stocksToUseTercile).toBe('high') // 0.18 tops the five visible new-crop vintages; the later 0.05 is not visible
-    expect(v.regime.flags).toEqual(['WASDE: WASDE-677 out 2026-11-10T17:00:00Z; next WASDE-678 2026-12-10T17:00:00Z', 'COT: no earlier release in the calendar; next COT (positions as of 10-Nov-2026) 2026-11-16T20:30:00Z'])
+    // Each release instant reads as a date, time and zone on the page, never a raw ISO instant.
+    expect(v.regime.flags).toEqual([`WASDE: WASDE-677 out ${at('10 Nov 2026', '17:00')}; next WASDE-678 ${at('10 Dec 2026', '17:00')}`, `COT: no earlier release in the calendar; next COT (positions as of 10-Nov-2026) ${at('16 Nov 2026', '20:30')}`])
     expect(v.regime.errorByRegime).toEqual([
       { regime: 'El Niño', mae: 9.1, n: 120 },
       { regime: 'La Niña', mae: 7.2, n: 90 },
@@ -1421,7 +1439,7 @@ describe('outlookView (Stage 8)', () => {
     expect(v.emptyReason).toBe('needs 96 months of contract history; 95 available')
     expect(v.provenance.note!.split(' · ')).toContain('Sugar: ICE No. 11 is a world reference only; the domestic price is set by SRA allocation')
     expect(v.regime.stocksToUseTercile).toBeNull() // WASDE carries no sugar table in the stored selection
-    expect(v.regime.flags).toEqual(['COT: no earlier release in the calendar; next COT (positions as of 10-Nov-2026) 2026-11-16T20:30:00Z'])
+    expect(v.regime.flags).toEqual([`COT: no earlier release in the calendar; next COT (positions as of 10-Nov-2026) ${at('16 Nov 2026', '20:30')}`])
   })
 
   it('sugar with a run (once its history reaches 96 months): the ICE No. 11 USD/t fan, but no landed fan — its budget origin is the domestic SRA route', () => {
@@ -1442,19 +1460,19 @@ describe('outlookView (Stage 8)', () => {
 
   it('on a release day the WASDE is still next until it is out, with its blackout: a pinned as-of reads the calendar at the start of its day', () => {
     const v = outlookView('corn', deskO('2026-11-10'))
-    expect(v.regime.flags).toEqual(['WASDE: no earlier release in the calendar; next WASDE-677 2026-11-10T17:00:00Z — within 24 h (blackout)', 'COT: no earlier release in the calendar; next COT (positions as of 10-Nov-2026) 2026-11-16T20:30:00Z'])
-    expect(outlookView('corn', deskO('2026-11-11')).regime.flags[0]).toBe('WASDE: WASDE-677 out 2026-11-10T17:00:00Z; next WASDE-678 2026-12-10T17:00:00Z')
+    expect(v.regime.flags).toEqual([`WASDE: no earlier release in the calendar; next WASDE-677 ${at('10 Nov 2026', '17:00')} — within 24 h (blackout)`, `COT: no earlier release in the calendar; next COT (positions as of 10-Nov-2026) ${at('16 Nov 2026', '20:30')}`])
+    expect(outlookView('corn', deskO('2026-11-11')).regime.flags[0]).toBe(`WASDE: WASDE-677 out ${at('10 Nov 2026', '17:00')}; next WASDE-678 ${at('10 Dec 2026', '17:00')}`)
   })
 
   it('the stocks-to-use tercile reads the instant the release flags read: on a pinned release day the day\'s vintage is not counted while the flags still call it next', () => {
     seedRegime()
     upsertReleases([wasdeStu('677', '2026-11-10T17:00:00Z', '2025-09-01', 0.3), wasdeStu('677', '2026-11-10T17:00:00Z', '2026-09-01', 0.02)])
     const day = outlookView('corn', deskO('2026-11-10'))
-    expect(day.regime.flags[0]).toBe('WASDE: no earlier release in the calendar; next WASDE-677 2026-11-10T17:00:00Z — within 24 h (blackout)')
+    expect(day.regime.flags[0]).toBe(`WASDE: no earlier release in the calendar; next WASDE-677 ${at('10 Nov 2026', '17:00')} — within 24 h (blackout)`)
     expect(day.regime.stocksToUseTercile).toBe('high') // 0.18 still tops the five vintages out before the day
     expect(day.provenance.note).toContain('stocks-to-use: US 0.18 in the vintage of 2026-08-12, the high tercile of 5 visible vintages')
     const after = outlookView('corn', deskO('2026-11-11'))
-    expect(after.regime.flags[0]).toBe('WASDE: WASDE-677 out 2026-11-10T17:00:00Z; next WASDE-678 2026-12-10T17:00:00Z')
+    expect(after.regime.flags[0]).toBe(`WASDE: WASDE-677 out ${at('10 Nov 2026', '17:00')}; next WASDE-678 ${at('10 Dec 2026', '17:00')}`)
     expect(after.regime.stocksToUseTercile).toBe('low')
     expect(after.provenance.note).toContain('stocks-to-use: US 0.02 in the vintage of 2026-11-10, the low tercile of 6 visible vintages')
   })
@@ -1743,6 +1761,11 @@ describe('strategyView, the seam and the next action (Stage 9)', () => {
     upsertContractBars(rows)
     upsertMacro(monthRange('2021-01', 70).map((m) => ({ seriesId: 'CPIAUCSL', date: `${m}-01`, value: 300, source: 'fred' })))
     upsertMacro([{ seriesId: 'USDPHP_BSP', date: '2026-11-11', value: 63.04, source: 'bsp' }])
+    // proc_policy_versions.set_at is stamped by SQLite's own clock, which the fake Date does not reach: version 1 is pinned to
+    // the as-of day, so the budget set a second after it is known at the as-of whatever the real date of the run (unpinned,
+    // the case passed only while the real UTC date was on or before S_AS_OF).
+    listPolicyVersions()
+    getDb().prepare('UPDATE proc_policy_versions SET set_at = ? WHERE version = 1').run(`${S_AS_OF}T00:00:00Z`)
     const setAt = new Date(Date.parse(`${listPolicyVersions()[0].setAt.replace(' ', 'T').replace(/Z?$/, 'Z')}`) + 1_000).toISOString().replace(/\.\d{3}Z$/, 'Z')
     upsertBudgets([{ id: 'BUD-TEST-corn-2027-03', fiscalYear: 2027, version: 1, commodity: 'corn', month: '2027-03', budgetUsdT: 300, budgetPhpT: 300 * 63.65, fxAssumption: 63.65, components: { route: 'import', steps: [{ key: 'contract_price', usdT: 290 }], fobUsdT: 290 } as never, setAt, setBy: 'test', tag: 'live' }])
     await runStrategy(S_NOOP, { asOf: S_AS_OF, today: S_AS_OF, line: 'corn', paths: 200 })

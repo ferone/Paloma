@@ -7,6 +7,7 @@ import type { CommitteeReportView, SkillCell } from '@shared/procurement-views'
 import { useThemeOverride } from '../../../app/theme'
 import { ModuleDisabledState } from '../../../app/ModuleGate'
 import { CoverageLadder, Waterfall, monthLabel } from '../../../charts'
+import { CoverageLadderLegend } from '../../../charts/CoverageLadder'
 import { fmtDate, fmtNum, fmtPct, fmtPhpCompactSigned } from '../../../design/format'
 import { signColor } from '../../../design/tokens'
 import { useSettings } from '../../../store/settings-context'
@@ -200,7 +201,8 @@ function Masthead({ v }: { v: CommitteeReportView }) {
           <div className="label">Commodity Procurement · {v.period}</div>
           <h1 className="display mt-2 text-[2rem] font-light leading-none text-foreground sm:text-[2.5rem]">Procurement committee report</h1>
         </div>
-        <div className="text-xs text-muted sm:text-right">
+        {/* sm:ml-auto: when the title leaves no room and this block wraps under it, it still ends at the page's right edge with its right-aligned lines. */}
+        <div className="text-xs text-muted sm:ml-auto sm:text-right">
           <div>
             Data as of <span className="num text-foreground">{fmtDate(v.asOf)}</span>
           </div>
@@ -372,33 +374,41 @@ function Decisions({ v }: { v: CommitteeReportView }) {
 const pct0 = (v: number | null | undefined) => fmtPct(v == null ? null : v / 100, 0)
 
 function Ladders({ v, from }: { v: CommitteeReportView; from: string | null }) {
+  // On paper the heading, the caption, the notes and the shared legend never break from what follows them, so the legend
+  // prints on the page of the first ladder and the heading never sits alone at the foot of a page.
   return (
     <section aria-labelledby="coverage" className="border-t border-border py-6">
-      <h2 id="coverage" className="display mb-1 text-xl text-foreground">
+      <h2 id="coverage" className="display mb-1 break-after-avoid text-xl text-foreground">
         Coverage against policy
       </h2>
-      <p className="mb-4 max-w-[68ch] text-xs text-muted">
+      <p className="mb-4 max-w-[68ch] break-after-avoid text-xs text-muted">
         Price-protected cover per line as a percentage of the P50 requirement over the twelve delivery months{from ? ` from ${monthLabel(from)}` : ''}; the shaded band is the policy corridor, capped at the P10 requirement.
       </p>
-      <NoteList notes={afterReason(v, 'ladders')} className="-mt-2 mb-4" />
+      <NoteList notes={afterReason(v, 'ladders')} className="-mt-2 mb-4 break-after-avoid" />
       {v.ladders.length === 0 ? (
         <p className="text-sm text-muted">
           No line has a requirement in the twelve delivery months: load the demo book (<code className="num">{SEED_COMMAND}</code>) or enter the client’s tonnage in Requirements.
         </p>
       ) : (
-        <div className="grid gap-6 md:grid-cols-2 print:grid-cols-1">
-          {v.ladders.map((l) => (
-            <div key={l.commodity} className={clsx('min-w-0 break-inside-avoid', PAPER)}>
-              <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-3">
-                <h3 className="text-sm font-medium text-foreground">{PROC_COMMODITIES[l.commodity]?.label ?? l.commodity}</h3>
-                <span className="num text-2xs text-muted">
-                  3 m {pct0(l.summary.next3mPriceProtectedPct)} · 12 m {pct0(l.summary.next12mPriceProtectedPct)} · {ladderOffCorridor(l) ?? 'no month off its corridor'}
-                </span>
+        <>
+          {/* one legend for every ladder of the section (they share their layers, lines and bands) */}
+          <div className="mb-4 break-inside-avoid break-after-avoid">
+            <CoverageLadderLegend />
+          </div>
+          <div className="grid gap-6 md:grid-cols-2 print:grid-cols-1">
+            {v.ladders.map((l) => (
+              <div key={l.commodity} className={clsx('min-w-0 break-inside-avoid', PAPER)}>
+                <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-3">
+                  <h3 className="text-sm font-medium text-foreground">{PROC_COMMODITIES[l.commodity]?.label ?? l.commodity}</h3>
+                  <span className="num text-2xs text-muted">
+                    3 m {pct0(l.summary.next3mPriceProtectedPct)} · 12 m {pct0(l.summary.next12mPriceProtectedPct)} · {ladderOffCorridor(l) ?? 'no month off its corridor'}
+                  </span>
+                </div>
+                <CoverageLadder months={l.cells} unit="pct" height={180} legend={false} />
               </div>
-              <CoverageLadder months={l.cells} unit="pct" height={180} />
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        </>
       )}
     </section>
   )
@@ -406,8 +416,9 @@ function Ladders({ v, from }: { v: CommitteeReportView; from: string | null }) {
 
 function PpvBridge({ v }: { v: CommitteeReportView }) {
   const b = v.ppvBridge
+  // break-inside-avoid: on paper the section moves to the next page whole rather than leave its heading at a page foot
   return (
-    <section aria-labelledby="ppv" className="border-t border-border py-6">
+    <section aria-labelledby="ppv" className="break-inside-avoid border-t border-border py-6">
       <h2 id="ppv" className="display mb-1 text-xl text-foreground">
         Purchase-price variance, year to date
       </h2>
@@ -605,7 +616,7 @@ function SourceText({ s }: { s: SourceRef }) {
  * (84 line-months for the group requirement) sit in a collapsed list on screen and print as their count, so the
  * appendix stays a few pages.
  */
-function DerivationEntry({ d }: { d: Derivation }) {
+function DerivationEntry({ d, listedAs }: { d: Derivation; listedAs: ReadonlyMap<string, string> }) {
   const shown = d.override?.value ?? d.value
   return (
     <article className="break-inside-avoid border-b border-border/60 py-3 last:border-0">
@@ -644,7 +655,14 @@ function DerivationEntry({ d }: { d: Derivation }) {
           </p>
         </>
       )}
-      {d.sources.length > 0 && <p className="mt-1.5 text-2xs text-muted">Sources: {d.sources.map((s) => `${s.name}${s.date ? ` (${fmtDate(s.date)})` : ''}`).join('; ')}</p>}
+      {d.sources.length > 0 && (
+        <p className="mt-1.5 text-2xs text-muted">
+          Sources:{' '}
+          {d.sources
+            .map((s) => `${listedAs.has(s.name) ? `${listedAs.get(s.name)}: ${s.name}` : s.name}${s.date ? ` (${fmtDate(s.date)})` : ''}`)
+            .join('; ')}
+        </p>
+      )}
       {d.askSmc && <p className="mt-1 text-2xs text-muted">Ask SMC: {d.askSmcQuestion ?? 'the client can replace this estimate with its own figure.'}</p>}
       {d.override && (
         <p className="mt-1 text-2xs text-muted">
@@ -657,6 +675,9 @@ function DerivationEntry({ d }: { d: Derivation }) {
 }
 
 function SourcesAndMethodology({ v }: { v: CommitteeReportView }) {
+  // A derivation source that is a listed source's note (a seasonal shape such as 'Sep–Dec +10 %, Q2 dip') prints
+  // under that source's name, as the Data sources list above names it, never as a bare note.
+  const listedAs = new Map(v.sources.filter((s) => s.note != null).map((s) => [s.note as string, s.name] as const))
   return (
     <section aria-labelledby="sources-methodology" className="mt-10 break-before-page border-t-2 border-foreground pt-6">
       <h2 id="sources-methodology" className="display mb-4 text-2xl text-foreground">
@@ -680,7 +701,7 @@ function SourcesAndMethodology({ v }: { v: CommitteeReportView }) {
       ) : (
         <div>
           {v.derivations.map((d) => (
-            <DerivationEntry key={d.id} d={d} />
+            <DerivationEntry key={d.id} d={d} listedAs={listedAs} />
           ))}
         </div>
       )}

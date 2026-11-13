@@ -57,12 +57,16 @@
 //   no succeeded backtest or no ensemble score.
 // - Derivations: the group sum, the per-line sums of the ladders' lines and fx_budget_rate, through
 //   derivationView. Sources: those derivations' own sources plus the stored rows the other figures read
-//   (the spot, the group mark, the scored backtests, the decisions' strategy runs, the WASDE vintage),
-//   deduplicated. Methodology: seven sentences of the engines' rules with the parameters the stores
-//   record (the mark's paths, seed and horizon, its paths centred on the reference curve as
-//   jobs.ts/risk.ts build them; the stored gates by their promoted method and the decision backtests;
-//   the policy's ladder and breach route; what the decisions shown are: committee cards or next
-//   actions) — never a result the stores do not hold.
+//   (the spot, the group mark, the scored backtests, the decisions' strategy runs, the WASDE vintage, its
+//   instant read as a date, time and zone), deduplicated, and sources only: a seasonal profile's shape
+//   note, which the stored derivations carry as a source, is listed as the analyst estimate it is with
+//   the note beside it (sourceList; the derivations themselves stay as the drawer serves them).
+//   Methodology: seven sentences of the engines' rules with the parameters the stores record (the
+//   mark's paths, seed and horizon, its paths centred on the reference curve as jobs.ts/risk.ts build
+//   them; the stored gates by their promoted method and the decision backtests, a saving worded as
+//   one with its sign; the policy's ladder, its limits as the Book prints them (pesoLimit), and breach
+//   route; what the decisions shown are: committee cards or next actions) — never a result the stores
+//   do not hold.
 // - The frozen contract types exposure.cfar95Php and exposure.openPhp as number: without a group mark,
 //   or without a BSP rate, the JSON carries null (as the Strategy view's notional does), never an
 //   invented 0; the Demo-book sentence opens the note when the book holds DEMO rows (the Book's rule).
@@ -74,6 +78,7 @@ import {
   commoditiesForAsset,
   doaLimitPhp,
   monthOf,
+  type Coefficient,
   type CoverageCell,
   type CoverageLadder,
   type Derivation,
@@ -105,6 +110,7 @@ import {
   groupMarkAsOf,
   grp,
   hasDeliveries,
+  instantText,
   lineFigures,
   lineRequirement,
   monthLabel,
@@ -182,7 +188,41 @@ const label = (c: ProcCommodityId): string => PROC_COMMODITIES[c].label
 const assetOf = (c: ProcCommodityId): AssetId => PROC_COMMODITIES[c].asset
 /** 'Yellow corn, Milling wheat and Soybean meal' */
 const listOf = (xs: readonly string[]): string => (xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`)
-const peso = (x: number): string => `₱${grp(x)}`
+/** A no-break space: in a methodology sentence a figure stays on one line with its unit and its comparator ('≤ ₱320 M', '−82 PHP/t'). */
+const NB = String.fromCharCode(0xa0)
+/**
+ * A DOA limit in a sentence as the Book's governance sentences print one ('₱320 M', '₱1.6 B'; governance.ts, the unit
+ * held to its number by a no-break space), never rounded: a limit the compact form cannot state exactly (to three
+ * decimals of its unit) keeps every peso. PURE.
+ */
+export function pesoLimit(x: number): string {
+  for (const [scale, unit] of [
+    [1e9, 'B'],
+    [1e6, 'M'],
+  ] as const) {
+    const v = x / scale
+    if (Math.abs(x) >= scale && Math.abs(v * 1000 - Math.round(v * 1000)) < 1e-6) return `₱${num(v, 3)}${NB}${unit}`
+  }
+  return `₱${grp(x)}`
+}
+
+/**
+ * The Data sources name sources only (header). The stored requirement derivations carry a seasonal index's `source`
+ * text as a source, and for a tier-C profile that text describes the profile's shape ('Sep–Dec +10 %, Q2 dip'), not
+ * where it comes from: such an entry is listed as what it is, 'Analyst estimate (<label>)' — the name a coefficient
+ * without a source text already gets (requirements.ts coefSource) — with the text kept as its note. Matched on the
+ * coefficients passed (the stored ones): a seasonal index (a profile) of tier C whose source text, without a link,
+ * names the entry and no other kind of coefficient; every other entry is listed as served. PURE.
+ */
+export function sourceList(refs: readonly SourceRef[], coefficients: readonly Coefficient[]): SourceRef[] {
+  const plain = new Set(coefficients.filter((c) => c.profile == null).map((c) => c.source))
+  const shapes = new Map<string, Coefficient>()
+  for (const c of coefficients) if (c.profile != null && c.tier === 'C' && c.source != null && c.sourceUrl == null && !plain.has(c.source)) shapes.set(c.source, c)
+  return refs.map((s) => {
+    const c = s.url == null ? shapes.get(s.name) : undefined
+    return c ? { name: `Analyst estimate (${c.label})`, url: null, date: s.date, note: s.name } : s
+  })
+}
 
 /** The lines in cockpit order: the procurement assets, then each asset's lines (malt last). PURE. */
 export function cockpitLines(): ProcCommodityId[] {
@@ -460,18 +500,21 @@ function methodologyOf(a: {
     const periods = new Set(reads.map(({ r }) => periodText(r.period)))
     const shared = periods.size === 1 ? [...periods][0] : null
     const each = reads.map(
-      ({ line, r }) => `${label(line)} ${num(r.saving!.mean, 0)} PHP/t (95 % CI ${num(r.saving!.ciLo, 0)} to ${num(r.saving!.ciHi, 0)}${r.pValue == null ? ', permutation not run' : `, permutation p ${num(r.pValue, 2)}`}${shared == null ? `, ${periodText(r.period)}` : ''})`,
+      ({ line, r }) => `${num(r.saving!.mean, 0)}${NB}PHP/t for ${label(line)} (95 % CI ${num(r.saving!.ciLo, 0)} to ${num(r.saving!.ciHi, 0)}${r.pValue == null ? ', permutation not run' : `, permutation p ${num(r.pValue, 2)}`}${shared == null ? `, ${periodText(r.period)}` : ''})`,
     )
     const passed = reads.filter(({ r }) => r.status === 'passed').map(({ line }) => label(line))
+    // A saving is worded as the saving it is, its sign kept; what a negative one means is said once, as a rule (the list
+    // may mix signs), when one is shown.
+    const negative = reads.some(({ r }) => r.saving!.mean < 0)
     out.push(
-      `Timing: the decision backtest of the policy ladder with the signal tilt against buying ratably${shared ? ` (${shared})` : ''} saves ${listOf(each)}; ${passed.length ? `the saving is significant for ${listOf(passed)}` : `no line's saving clears zero with a permutation p below ${num(BACKTEST_P_MAX, 2)}`}.`,
+      `Timing: the decision backtest of the policy ladder with the signal tilt against buying ratably${shared ? ` (${shared})` : ''} puts the ladder's saving${negative ? ' (a negative saving means the ladder cost more than buying ratably)' : ''} at ${listOf(each)}; ${passed.length ? `the saving is significant for ${listOf(passed)}` : `no line's saving clears zero with a permutation p below ${num(BACKTEST_P_MAX, 2)}`}.`,
     )
   }
   const chain = (ladder: 'physical' | 'derivative'): string =>
     doa.chains[ladder]
       .map((p) => {
         const limit = doaLimitPhp(doa, ladder, p)
-        return `${PERSONA_LABEL[p]} (${limit == null ? 'unlimited' : `≤ ${peso(limit)}`})`
+        return `${PERSONA_LABEL[p]} (${limit == null ? 'unlimited' : `≤${NB}${pesoLimit(limit)}`})`
       })
       .join(' → ')
   out.push(
@@ -503,7 +546,7 @@ export function reportView(opts: ViewOptions): CommitteeReportView {
   const cut = opts.asOf == null ? new Date().toISOString() : asOf
   const wasde = latestWasdeVintage(cut)
   const period = wasde ? `${monthTitle(asOfMonth)} · WASDE-${wasde.number} cycle` : monthTitle(asOfMonth)
-  if (wasde) sources.push({ name: `USDA WASDE-${wasde.number} (proc_releases, public from ${wasde.pubTimestamp})`, url: wasdeFileUrl(wasde.releaseDate.slice(0, 7), 'pdf'), date: wasde.releaseDate })
+  if (wasde) sources.push({ name: `USDA WASDE-${wasde.number} (proc_releases, public from ${instantText(wasde.pubTimestamp)})`, url: wasdeFileUrl(wasde.releaseDate.slice(0, 7), 'pdf'), date: wasde.releaseDate })
   else notes.push(`${N.period}: no WASDE vintage published ${opts.asOf == null ? 'by now' : `before ${asOf}`} is stored — ${WASDE_FIX}`)
 
   // FX: the Overview's tile.
@@ -656,7 +699,7 @@ export function reportView(opts: ViewOptions): CommitteeReportView {
   // Derivations of the figures on the report, and their sources.
   const ids = [requirement12mT.derivationId, ...reportLines.map((line) => reqs.get(line)!.derivationId), fx.tile.budgetDerivationId].filter((id): id is string => id != null)
   const derivations = [...new Set(ids)].map((id) => derivationView(id, asOf)).filter((x): x is Derivation => x != null)
-  const allSources = dedupeSources([...derivations.flatMap((x) => x.sources), ...sources])
+  const allSources = dedupeSources(sourceList([...derivations.flatMap((x) => x.sources), ...sources], repo.listCoefficients()))
 
   const methodology = methodologyOf({
     from,

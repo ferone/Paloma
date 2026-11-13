@@ -28,7 +28,8 @@ export function NationalSharePanel({ view, months, entry }: { view: Requirements
       key: 'prior',
       header: 'Scale prior · a year',
       numeric: true,
-      cell: (r) => (r.scalePrior ? <span title={r.scalePrior.note}>{`${fmtKt(r.scalePrior.low)} – ${fmtKt(r.scalePrior.high)}`}</span> : '—'),
+      // One line: a range never breaks inside a figure ('kt' alone on a line).
+      cell: (r) => (r.scalePrior ? <span title={r.scalePrior.note} className="whitespace-nowrap">{`${fmtKt(r.scalePrior.low)} – ${fmtKt(r.scalePrior.high)}`}</span> : '—'),
     },
     {
       key: 'national',

@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { DEFAULT_POLICY, monthRange, type Contract, type Fixation, type ResolvedRequirement } from '@shared/procurement'
+import { DEFAULT_POLICY, monthRange, type Contract, type CoverageStatus, type Fixation, type ResolvedRequirement } from '@shared/procurement'
 import { coverageLadder } from '@shared/procurement/coverage'
 import type { BridgeLeg, LadderMonth, WaterfallLeg } from '@shared/procurement-views'
 import { CoverageLadder, Waterfall, coverageStatus, effectiveCorridor } from './index'
-import { ladderStacks, monthLabel, waterfallCumulative, waterfallTie } from './procurement-util'
+import { CoverageLadderLegend } from './CoverageLadder'
+import { AXIS_CHAR_PX, LABEL_GAP, MARKER_CHAR_PX, columnLabels, ladderStacks, monthLabel, statusRuns, waterfallCumulative, waterfallTie, wrapWords } from './procurement-util'
 import fixture from '../features/procurement/__fixtures__/smc-demo.json'
 
 // JSON modules widen literal unions to string, so the fixture is cast to the view types it was generated from.
@@ -15,6 +16,83 @@ const total = fixture['/views/strategy?asset=corn'].landed!.totalPhpT
 const bridge = fixture['/views/report'].ppvBridge as unknown as { legs: BridgeLeg[]; totalPhp: number }
 // 3- to 8-digit hex (#fff, #ffffff, #ffffff80): colours come from CSS variables only
 const HEX = /#[0-9a-f]{3,8}\b/i
+
+// Label layout at a phone's width and at the desktop's. jsdom has no ResizeObserver and measures no text: the charts get
+// their width from a stub observer (the FVA stair test's), and every line of text is boxed from its anchor point at the
+// advance the charts estimate (6.2 px a character for the 10 px mono axis font, 5.6 px for the 9 px status markers) and a
+// glyph box around its baseline. Widths: the drawing of the Strategy page's landed-cost panel at 1366 and 1440 px desktops
+// (1036, 1110) and on 412 and 320 px phones (354, 262), as measured on the demo database. The Book's ladder panel draws
+// 8 px narrower on those phones (346, 254), so the ladder cases run at both pairs, 254 px the narrowest.
+const WIDTHS = [1036, 1110, 354, 262]
+const realObserver = globalThis.ResizeObserver
+afterEach(() => {
+  globalThis.ResizeObserver = realObserver
+})
+
+/** useChartWidth measures its container with a ResizeObserver: this one reports `width` as soon as it observes. */
+function chartWidth(width: number): void {
+  class Reporting {
+    private readonly cb: ResizeObserverCallback
+    constructor(cb: ResizeObserverCallback) {
+      this.cb = cb
+    }
+    observe(target: Element) {
+      this.cb([{ target, contentRect: { width } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver)
+    }
+    unobserve() {}
+    disconnect() {}
+  }
+  globalThis.ResizeObserver = Reporting as unknown as typeof ResizeObserver
+}
+
+/** The drawn text of a <text>: its own text nodes (never its <title>), or its tspans joined by a space. */
+function drawnText(t: Element): string {
+  const spans = [...t.querySelectorAll('tspan')]
+  if (spans.length) return spans.map((s) => s.textContent ?? '').join(' ')
+  return [...t.childNodes].filter((c) => c.nodeType === 3).map((c) => c.textContent ?? '').join('')
+}
+const drawnNames = (svg: Element): string[] => [...svg.querySelectorAll('text')].map(drawnText)
+
+interface TextBox {
+  text: string
+  left: number
+  right: number
+  top: number
+  bottom: number
+}
+
+/** Every line of text in the svg (a <text>, or each <tspan>), boxed as the header says. */
+function textBoxes(svg: Element): TextBox[] {
+  return [...svg.querySelectorAll('text')].flatMap((t) => {
+    const anchor = t.getAttribute('text-anchor') ?? 'start'
+    const small = (t as SVGElement).style.fontSize === '9px'
+    const charPx = small ? MARKER_CHAR_PX : AXIS_CHAR_PX
+    const spans = [...t.querySelectorAll('tspan')]
+    const lines = spans.length ? spans.map((s) => ({ text: s.textContent ?? '', x: Number(s.getAttribute('x')), y: Number(s.getAttribute('y')) })) : [{ text: drawnText(t), x: Number(t.getAttribute('x')), y: Number(t.getAttribute('y')) }]
+    return lines.map((l) => {
+      const w = l.text.length * charPx
+      const left = anchor === 'middle' ? l.x - w / 2 : anchor === 'end' ? l.x - w : l.x
+      return { text: l.text, left, right: left + w, top: l.y - (small ? 8 : 9), bottom: l.y + 3 }
+    })
+  })
+}
+
+/** Every pair of boxes that intersect, and every box that runs past the drawing. */
+function labelFaults(svg: Element): { overlaps: string[]; outside: string[] } {
+  const boxes = textBoxes(svg)
+  const w = Number(svg.getAttribute('width'))
+  const h = Number(svg.getAttribute('height'))
+  const overlaps: string[] = []
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i]
+      const b = boxes[j]
+      if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5) overlaps.push(`${a.text} × ${b.text}`)
+    }
+  }
+  const outside = boxes.filter((b) => b.left < -0.5 || b.right > w + 0.5 || b.top < -0.5 || b.bottom > h + 0.5).map((b) => b.text)
+  return { overlaps, outside }
+}
 
 // A counted corn contract with every hub field, for a synthetic run of the real engine.
 const contract = (o: Pick<Contract, 'id' | 'deliveryMonth' | 'quantityT' | 'priceType'> & Partial<Contract>): Contract => ({
@@ -206,9 +284,13 @@ describe('Waterfall', () => {
     expect(hatched[0].querySelector('title')?.textContent).toBe('Ocean freight (Modeled)')
     expect(screen.getByText('Budget ₱21,400')).toBeTruthy()
     expect(container.innerHTML).not.toMatch(HEX)
-    // the total bar is labelled on the axis and in the legend; narrow bands rotate and truncate the leg labels, the full text stays in the <title>
+    // the total bar is labelled beside its bar and in the legend; sixteen bars do not fit 640 px as columns, so the legs are
+    // drawn as rows, each name in full (never cut with an ellipsis), the full text also in its <title>
     expect(screen.getAllByText('Landed (DDP mill)')).toHaveLength(2)
     expect(screen.getByText('Contract price (FOB)', { selector: 'title' })).toBeTruthy()
+    expect(svg.getAttribute('data-layout')).toBe('rows')
+    expect(drawnNames(svg)).toEqual(expect.arrayContaining([...legs.map((l) => l.label), 'Landed (DDP mill)']))
+    expect(svg.textContent).not.toContain('…')
   })
 
   it('totals the quoted USD legs in the USD view instead of printing the peso total as dollars', () => {
@@ -276,5 +358,214 @@ describe('Waterfall', () => {
     render(<Waterfall legs={[]} total={0} currency="USD" />)
     expect(screen.getByText('No cost legs to show.')).toBeTruthy()
     expect(screen.queryByRole('img')).toBeNull()
+  })
+})
+
+describe('label layout (PURE): names wrap, never cut', () => {
+  it('wraps at spaces and never cuts a word; a waterfall draws columns only while every name fits its band on three lines', () => {
+    expect(wrapWords('Import VAT 12% (exempt)', 14)).toEqual(['Import VAT 12%', '(exempt)'])
+    expect(wrapWords('Demurrage (expected)', 6)).toEqual(['Demurrage', '(expected)'])
+    expect(wrapWords('Landed', 3)).toEqual(['Landed'])
+    // a 94 px band: 14 characters a line, three lines at most
+    expect(columnLabels(['Volume and other landed legs', 'PPV YTD'], 94)).toEqual([['Volume and', 'other landed', 'legs'], ['PPV YTD']])
+    // a word wider than its band, or a fourth line, sends the chart to rows
+    expect(columnLabels(['Demurrage (expected)'], 60)).toBeNull()
+    expect(columnLabels(['a b c d e f g h'], 12)).toBeNull()
+    expect(columnLabels(['x'], 3)).toBeNull()
+  })
+})
+
+describe('Waterfall at phone and desktop widths: every leg name in full, no label over another', () => {
+  const total = fixture['/views/strategy?asset=corn'].landed!.totalPhpT
+  const split = [
+    { key: 'price', label: 'Price', phpT: 1_200_000, modeled: true },
+    { key: 'basis', label: 'Basis', phpT: 0, modeled: true },
+    { key: 'freight', label: 'Freight', phpT: -300_000, modeled: true },
+    { key: 'fx', label: 'FX vs budget', phpT: 450_000, modeled: true },
+    { key: 'volume', label: 'Volume', phpT: -80_000, modeled: true },
+  ]
+
+  it.each(WIDTHS)('the fifteen-leg landed cost at %i px is drawn as rows: names, bars and values side by side, nothing overlaps or runs past the drawing', (width) => {
+    chartWidth(width)
+    render(<Waterfall legs={legs} total={total} currency="PHP" refLine={{ label: 'Budget', value: 21_400 }} totalLabel="Landed PHP/t" />)
+    const svg = screen.getByRole('img', { name: /^Cost waterfall: Contract price \(FOB\)/ })
+    expect(svg.getAttribute('width')).toBe(String(width))
+    expect(svg.getAttribute('data-layout')).toBe('rows')
+    expect(labelFaults(svg)).toEqual({ overlaps: [], outside: [] })
+    expect(drawnNames(svg)).toEqual(expect.arrayContaining([...legs.map((l) => l.label), 'Landed PHP/t', 'Budget ₱21,400']))
+    expect(svg.textContent).not.toContain('…')
+    // each row prints its leg's value beside the bar
+    expect(drawnNames(svg)).toEqual(expect.arrayContaining(['₱14,132', '₱5,531', '₱21,968']))
+  })
+
+  it('a few legs stand as columns while their names fit (wrapped under the bars), and turn to rows on a phone', () => {
+    chartWidth(1036)
+    const { unmount } = render(<Waterfall legs={split} total={1_270_000} currency="PHP" signed totalLabel="Physical variance" />)
+    const wide = screen.getByRole('img')
+    expect(wide.getAttribute('data-layout')).toBe('columns')
+    expect(labelFaults(wide)).toEqual({ overlaps: [], outside: [] })
+    expect(drawnNames(wide)).toEqual(expect.arrayContaining(['Price', 'FX vs budget', 'Physical variance']))
+    unmount()
+    for (const width of [354, 262]) {
+      chartWidth(width)
+      const { unmount: off } = render(<Waterfall legs={split} total={1_270_000} currency="PHP" signed totalLabel="Physical variance" />)
+      const narrow = screen.getByRole('img')
+      expect(narrow.getAttribute('data-layout')).toBe('rows')
+      expect(labelFaults(narrow)).toEqual({ overlaps: [], outside: [] })
+      expect(drawnNames(narrow)).toEqual(expect.arrayContaining(['Price', 'FX vs budget', 'Physical variance']))
+      off()
+    }
+    // the report's bridge at its 640 px paper width: columns, the long name on three lines under its bar
+    chartWidth(640)
+    render(<Waterfall legs={bridge.legs} total={bridge.totalPhp} currency="PHP" signed totalLabel="PPV YTD" />)
+    const ppv = screen.getByRole('img', { name: /Price vs budget/ })
+    expect(ppv.getAttribute('data-layout')).toBe('columns')
+    expect(labelFaults(ppv)).toEqual({ overlaps: [], outside: [] })
+    expect(drawnNames(ppv)).toEqual(expect.arrayContaining(bridge.legs.map((l) => l.label)))
+  })
+
+  it('as rows, a leg is one target across the whole row, so a ₱0 leg (no bar) still opens its derivation', () => {
+    chartWidth(354)
+    const onSelectLeg = vi.fn()
+    // the served FX leg is ₱0 at the budget rate; give it the derivation the hub serves there
+    const zeroFx = legs.map((l) => (l.key === 'fx' ? { ...l, phpT: 0, derivationId: 'fx_budget_rate' } : l))
+    const { container } = render(<Waterfall legs={zeroFx} total={total} currency="PHP" onSelectLeg={onSelectLeg} />)
+    const fx = screen.getByRole('button', { name: /^FX to pesos: ₱0 — show derivation$/ })
+    const hit = fx.querySelector('rect')!
+    expect([hit.getAttribute('x'), hit.getAttribute('width'), hit.getAttribute('fill')]).toEqual(['0', '354', 'transparent'])
+    fireEvent.click(hit)
+    expect(onSelectLeg).toHaveBeenCalledWith('fx', expect.objectContaining({ derivationId: 'fx_budget_rate' }))
+    expect(container.querySelector('svg')!.getAttribute('role')).toBe('group')
+  })
+})
+
+describe('CoverageLadder status labels: one per run of months, never over one another', () => {
+  /** A ladder of `statuses.length` months from Nov ’26: the corn cells, recycled, each with the status given. */
+  const ladderOf = (statuses: CoverageStatus[]): LadderMonth[] => monthRange('2026-11', statuses.length).map((month, i) => ({ ...corn[i % corn.length], month, status: statuses[i] }))
+  /**
+   * A synthetic 25-month ladder, the demo book's corn with its two-month run a month earlier: below min in Jan, Apr, Sep and
+   * Oct ’27, capped in Jul ’27, so the capped month has a single clear month on its right (the harder case).
+   */
+  const demo25: CoverageStatus[] = Array.from({ length: 25 }, (_, i) => ([2, 5, 10, 11].includes(i) ? 'below_min' : i === 8 ? 'capped' : 'in_band'))
+  /** The demo database's Book ladders, 25 months from Nov ’26: corn below min in Jan, Apr, Oct and Nov ’27 and capped in Jul ’27; malt capped Nov ’26 – Jan ’27, then below min Feb – Nov ’27. */
+  const bookCorn: CoverageStatus[] = Array.from({ length: 25 }, (_, i) => ([2, 5, 11, 12].includes(i) ? 'below_min' : i === 8 ? 'capped' : 'in_band'))
+  const bookMalt: CoverageStatus[] = Array.from({ length: 25 }, (_, i) => (i < 3 ? 'capped' : i < 13 ? 'below_min' : 'in_band'))
+  const alternating: CoverageStatus[] = Array.from({ length: 25 }, (_, i) => (i % 2 ? 'capped' : 'below_min'))
+  const geometry = (width: number, n: number) => ({ x0: 56, bandW: (width - 68) / n, plotLeft: 56, plotRight: width - 12 })
+  /** Labels of the same row closer than the clear space, or outside the plot. */
+  const crowded = (runs: ReturnType<typeof statusRuns>, g: ReturnType<typeof geometry>): string[] => {
+    const out: string[] = []
+    const box = (r: (typeof runs)[number]) => ({ l: r.cx - (r.text.length * MARKER_CHAR_PX) / 2, r: r.cx + (r.text.length * MARKER_CHAR_PX) / 2 })
+    runs.forEach((a, i) => {
+      const ba = box(a)
+      if (ba.l < g.plotLeft - 0.01 || ba.r > g.plotRight + 0.01) out.push(`${a.text} outside`)
+      for (const b of runs.slice(i + 1)) if (b.row === a.row && box(b).l < ba.r + LABEL_GAP - 0.01) out.push(`${a.text} × ${b.text}`)
+    })
+    return out
+  }
+
+  it('merges a run of months into one label over a rule, picks one wording per ladder and keeps each label over its run (PURE)', () => {
+    // the corn ladder at the 640 px fallback: three isolated months, the long words
+    const wide = statusRuns(corn.map((c) => c.status), geometry(640, corn.length))
+    expect(wide.map((r) => [r.text, r.first, r.last])).toEqual([
+      ['below min', 2, 2],
+      ['below min', 5, 5],
+      ['capped', 8, 8],
+    ])
+    // words where they fit: on a 262 or 254 px drawing this ladder's lone capped month, between two others, leaves no room for 'CAP'
+    for (const [width, cap] of [
+      [354, 'CAP'],
+      [346, 'CAP'],
+      [262, 'C'],
+      [254, 'C'],
+    ] as const) {
+      const g = geometry(width, 25)
+      const runs = statusRuns(demo25, g)
+      // Sep and Oct ’27 make one run, one label
+      expect(runs.map((r) => [r.first, r.last])).toEqual([
+        [2, 2],
+        [5, 5],
+        [8, 8],
+        [10, 11],
+      ])
+      expect(runs.map((r) => r.text)).toEqual(['LOW', 'LOW', cap, 'LOW'])
+      expect(crowded(runs, g)).toEqual([])
+      // every label covers the centre of its own run
+      for (const r of runs) {
+        const centre = g.x0 + ((r.first + r.last + 1) / 2) * g.bandW
+        expect(Math.abs(r.cx - centre)).toBeLessThanOrEqual((r.text.length * MARKER_CHAR_PX) / 2)
+      }
+    }
+    // the demo database's Book ladders at the panel's own phone widths (346 and 254 px): corn's capped month, two clear months
+    // on each side, keeps 'CAP'; malt reads one label per run
+    for (const width of [346, 254]) {
+      const g = geometry(width, 25)
+      for (const [statuses, texts] of [
+        [bookCorn, ['LOW', 'LOW', 'CAP', 'LOW']],
+        [bookMalt, ['CAP', 'LOW']],
+      ] as const) {
+        const runs = statusRuns(statuses, g)
+        expect(runs.map((r) => r.text)).toEqual(texts)
+        expect(crowded(runs, g)).toEqual([])
+        for (const r of runs) expect(Math.abs(r.cx - (g.x0 + ((r.first + r.last + 1) / 2) * g.bandW))).toBeLessThanOrEqual((r.text.length * MARKER_CHAR_PX) / 2)
+      }
+    }
+    // words are never mixed: on a 12-month ladder 280 px wide 'capped' has room but one 'below min' has not, so every label is short
+    expect(statusRuns(demo25.slice(0, 12), geometry(280, 12)).map((r) => r.text)).toEqual(['LOW', 'LOW', 'CAP', 'LOW'])
+    // a status change every month on a 262 or 254 px drawing: letters, alternating between two rows, none crowded
+    for (const width of [262, 254]) {
+      const g = geometry(width, 25)
+      const tight = statusRuns(alternating, g)
+      expect(tight).toHaveLength(25)
+      expect(tight.every((r) => r.form === 'letter')).toBe(true)
+      expect(tight.map((r) => r.text).slice(0, 4)).toEqual(['L', 'C', 'L', 'C'])
+      expect(tight.some((r) => r.row === 1)).toBe(true)
+      expect(crowded(tight, g)).toEqual([])
+    }
+  })
+
+  it.each([
+    [354, null],
+    [346, null],
+    [262, 'Status letters: C capped by the P10 rule.'],
+    [254, 'Status letters: C capped by the P10 rule.'],
+  ])('draws the 25-month ladder at %i px with its status strip above the plot: no label over another, every month still a button', (width, key) => {
+    chartWidth(width)
+    const onSelect = vi.fn()
+    const months = ladderOf(demo25)
+    const { container } = render(<CoverageLadder months={months} unit="tonnes" onSelect={onSelect} />)
+    const svg = screen.getByRole('group', { name: /^Coverage ladder, 25 months Nov ’26 to Nov ’28/ })
+    expect(labelFaults(svg)).toEqual({ overlaps: [], outside: [] })
+    // four runs, four labels, one wording; the months keep their button names
+    const strip = [...svg.querySelectorAll('text')].filter((t) => (t as SVGElement).style.fontSize === '9px')
+    expect(strip.map(drawnText)).toHaveLength(4)
+    expect(new Set(strip.map(drawnText)).size).toBeLessThanOrEqual(2)
+    expect(screen.getAllByRole('button')).toHaveLength(25)
+    expect(screen.getByRole('button', { name: 'Jul ’27: capped' })).toBeTruthy()
+    // the strip sits above the plot, outside every month's click target
+    const top = Math.min(...[...svg.querySelectorAll('g[role="button"] > rect')].map((r) => Number(r.getAttribute('y'))))
+    for (const t of strip) expect(Number(t.getAttribute('y')) + 3).toBeLessThanOrEqual(top)
+    // the run of two months carries one label over a rule spanning both bars; the title names the months
+    expect(container.querySelector('title')?.textContent).toMatch(/Policy max capped at P10\/P50/)
+    expect([...svg.querySelectorAll('text > title')].map((t) => t.textContent)).toContain('Price-protected cover below the effective minimum: Sep ’27 – Oct ’27')
+    // a letter is keyed under the drawing; words need no key
+    if (key) expect(screen.getByText(key)).toBeTruthy()
+    else expect(screen.queryByText(/^Status letters/)).toBeNull()
+  })
+
+  it('keys the status letters under the drawing when only letters fit, and drops the legend for a page that draws one for all its ladders', () => {
+    chartWidth(262)
+    const { container, unmount } = render(<CoverageLadder months={ladderOf(alternating)} unit="pct" legend={false} />)
+    const svg = screen.getByRole('img', { name: /^Coverage ladder, 25 months/ })
+    expect(labelFaults(svg)).toEqual({ overlaps: [], outside: [] })
+    expect(screen.getByText('Status letters: L below the effective minimum · C capped by the P10 rule.')).toBeTruthy()
+    expect(screen.queryByText('Inventory on hand')).toBeNull()
+    expect(container.querySelectorAll('figure > div').length).toBe(1)
+    unmount()
+    // the shared legend: the nine items of a ladder's own legend, once
+    render(<CoverageLadderLegend />)
+    for (const label of ['Inventory on hand', 'Fixed physical', 'Contracted, price open', 'Derivatives (delta)', 'Open to P50 (dashed)', 'P50 requirement', 'P10–P90 band', 'Policy corridor (effective, capped at P10)', 'Cap binding (P10 rule)']) {
+      expect(screen.getAllByText(label)).toHaveLength(1)
+    }
   })
 })

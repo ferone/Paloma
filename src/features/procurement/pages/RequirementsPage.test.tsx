@@ -376,6 +376,16 @@ describe('RequirementsPage · Plan', () => {
     expect(within(row).getByText('Imports will carry 35 % with the El Niño harvest')).toBeInTheDocument()
   })
 
+  it('says an empty override log in the panel, outside any table, and keeps the scale prior on one line', async () => {
+    view = { ...base, overrides: [] }
+    renderPage('plan')
+    const log = (await screen.findByRole('heading', { name: 'Override log' })).closest('section')!
+    // a table that scrolls sideways on a phone would centre (and cut) the sentence across its width
+    expect(within(log).getByText('No client figures yet — every number is modeled.').closest('table')).toBeNull()
+    expect(within(log).queryByRole('table')).toBeNull()
+    expect(within(await sharePanel()).getByText('760.0 kt – 1,490.0 kt')).toHaveClass('whitespace-nowrap')
+  })
+
   it('shows the honest states: no rows names the seed command, a bought-in line is an explicit row, the module off and a not-configured body', async () => {
     view = { ...base, cells: [], overrides: [], nationalShare: [] }
     renderPage('plan')
@@ -445,6 +455,22 @@ describe('RequirementsPage · Drivers', () => {
     expect(screen.queryByRole('table', { name: 'Demand forecast scorecard' })).toBeNull()
     expect(document.body.innerHTML).not.toMatch(HEX)
     expect(document.body.textContent).not.toMatch(STAGE)
+  })
+
+  it('gives every coefficient the same shape: the value over its chip in one right-aligned stack, never broken, and the range on one line', async () => {
+    renderPage('drivers')
+    const table = await screen.findByRole('table', { name: 'Technical coefficients' })
+    const rows = within(table).getAllByRole('row').slice(1)
+    expect(rows.length).toBeGreaterThan(0)
+    for (const row of rows) {
+      const stack = within(row).getAllByRole('cell')[1].firstElementChild as HTMLElement
+      // the child variants restack ModeledFigure's own row: a column, right-aligned (they outrank its items-baseline)
+      expect(stack).toHaveClass('whitespace-nowrap', '[&>span]:flex-col', '[&>span]:items-end')
+      const figure = stack.firstElementChild as HTMLElement
+      expect(stack.children).toHaveLength(1)
+      expect(figure.lastElementChild).toHaveTextContent(/^(Modeled|Client figure|Actual)$/)
+    }
+    expect(within(table).getByText('0.360 share – 0.450 share')).toHaveClass('whitespace-nowrap')
   })
 
   it('says nothing under the grid once every mapped series is served', async () => {

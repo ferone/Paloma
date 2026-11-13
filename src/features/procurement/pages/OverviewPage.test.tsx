@@ -162,7 +162,9 @@ describe('OverviewPage · cockpit', () => {
     const table = await cockpit()
     const rows = bodyRows(table)
     // price basis and proxy notes under the line labels
-    expect(screen.getAllByText(/SRA-regulated: physical cover only; ICE No\. 11 is the world reference, never the price paid/)).toHaveLength(2)
+    // sugar and molasses: the basis hint without its reference clause (each line's own note names what prices it), never the ICE sentence twice
+    expect(screen.getAllByText(/^SRA-regulated: physical cover only · /)).toHaveLength(2)
+    expect(screen.queryByText(/ICE No\. 11 is the world reference, never the price paid/)).toBeNull()
     expect(within(rows[3]).getByText('CBOT ZW is a directional proxy; Australian feed wheat has no liquid futures')).toBeInTheDocument()
     expect(within(rows[2]).getByText(/Priced off CBOT SRW \(ZW\) with a KC HRW \(KE\) strip/)).toBeInTheDocument()
     // the binding cap and the crop-year rule on the merged barley row
@@ -355,7 +357,111 @@ describe('OverviewPage · honest states', () => {
   })
 })
 
+describe('OverviewPage · layout', () => {
+  /** The value beside a head on a cockpit card (its dt's dd); a label is its head's lines, each in a span of its own. */
+  const pair = (row: HTMLElement, head: string) => within(row).getByText((_, el) => el?.tagName === 'DT' && el.textContent === head).nextElementSibling as HTMLElement
+  const heads = (row: HTMLElement) => Array.from(row.querySelectorAll('dt'), (dt) => dt.textContent)
+  /** The parts of a card label that never break (its head's lines). */
+  const unbreakable = (row: HTMLElement, head: string) => Array.from(within(row).getByText((_, el) => el?.tagName === 'DT' && el.textContent === head).querySelectorAll('.whitespace-nowrap'), (s) => s.textContent)
+
+  it('keeps the eight columns in the table on a wide panel: long heads on two lines with their text whole, figures that break only between them', async () => {
+    renderPage()
+    const table = await cockpit()
+    const columns = within(table).getAllByRole('columnheader')
+    expect(columns.map((th) => th.textContent)).toEqual(['Commodity', 'Requirement 12 m', 'Price-protected 3 m · 12 m', 'Policy', 'Budget → landed ₱/t', 'PPV YTD', 'CFaR 95', 'Next action'])
+    expect(columns.filter((th) => th.querySelector('br'))).toHaveLength(3)
+    const corn = bodyRows(table)[0]
+    // no-break spaces inside each figure: the pair breaks only after its arrow, the band only around its dash
+    expect(within(corn).getByText('₱21,400 /t → ₱21,968 /t').textContent).toBe('₱21,400 /t → ₱21,968 /t')
+    expect(within(corn).getByText('P10–P90 903.7 kt – 1,201.9 kt').textContent).toBe('P10–P90 903.7 kt – 1,201.9 kt')
+    // the 12-month figure never breaks and sits right with its chip
+    expect(within(corn).getByRole('button', { name: '1,080.0 kt' }).parentElement).toHaveClass('whitespace-nowrap', 'justify-end')
+    // a signed figure never breaks after its sign ('+' / '₱12.5M' once PPV is filled in), nor a compact one; the group's neither
+    expect(within(corn).getByText('−₱238M')).toHaveClass('whitespace-nowrap')
+    expect(within(corn).getByText('₱3.3B')).toHaveClass('whitespace-nowrap')
+    const foot = table.querySelector('tfoot tr') as HTMLElement
+    for (const figure of ['3,160.0 kt', '−₱412M', '₱3.3B']) expect(within(foot).getByText(figure)).toHaveClass('whitespace-nowrap')
+  })
+
+  it('reads each row as a card on a panel too narrow for the eight columns: every figure the row carries beside its head, once, inside the same captioned table', async () => {
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(362)
+    try {
+      renderPage()
+      const table = await cockpit()
+      expect(within(table).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Commodity'])
+      const rows = bodyRows(table)
+      expect(rows).toHaveLength(10)
+      // corn, one line merged into the asset row: all six figures, then the next action with its link
+      const corn = rows[0]
+      expect(heads(corn)).toEqual(['Requirement 12 m', 'Price-protected 3 m · 12 m', 'Policy', 'Budget → landed ₱/t', 'PPV YTD', 'CFaR 95'])
+      expect(pair(corn, 'Requirement 12 m')).toHaveTextContent('1,080.0 ktModeledP10–P90 903.7 kt – 1,201.9 kt')
+      expect(within(pair(corn, 'Requirement 12 m')).getByRole('button', { name: '1,080.0 kt' })).toHaveAttribute('aria-haspopup', 'dialog')
+      expect(pair(corn, 'Price-protected 3 m · 12 m')).toHaveTextContent('80% · 49%30 days of stock')
+      expect(pair(corn, 'Policy')).toHaveTextContent('Below min')
+      expect(pair(corn, 'Budget → landed ₱/t')).toHaveTextContent('₱21,400 /t → ₱21,968 /tModeled+2.7%9 modeled legs')
+      expect(pair(corn, 'PPV YTD')).toHaveTextContent('−₱238M')
+      expect(pair(corn, 'CFaR 95')).toHaveTextContent('₱3.3B')
+      expect(within(corn).getByText('Next action').parentElement).toHaveTextContent(/^Next actionLayer 12,000 t for Mar-2027/)
+      expect(within(corn).getByRole('link', { name: /^Open Layer 12,000 t for Mar-2027/ })).toHaveAttribute('href', '/procurement/strategy#rec-101')
+      // wheat: the asset's aggregate figures; its lines carry cover, policy and landed cost, never the asset's PPV, CFaR or next action
+      expect(heads(rows[1])).toEqual(['Requirement 12 m', 'Policy', 'PPV YTD', 'CFaR 95'])
+      expect(heads(rows[2])).toEqual(['Requirement 12 m', 'Price-protected 3 m · 12 m', 'Policy', 'Budget → landed ₱/t'])
+      expect(within(rows[2]).queryByText('Next action')).toBeNull()
+      // the group totals as a card in the footer, the note in the contract's words
+      const group = table.querySelector('tfoot') as HTMLElement
+      expect(pair(group, 'Requirement 12 m')).toHaveTextContent('3,160.0 kt')
+      expect(pair(group, 'PPV YTD')).toHaveTextContent('−₱412M')
+      expect(pair(group, 'CFaR 95')).toHaveTextContent('₱3.3B')
+      expect(group).toHaveTextContent('Expected 12-month spend ₱73B · earnings at risk ₱101.7M (95% quarterly MTM swing of the non-designated hedges)')
+      // a label breaks only where the table's head does, between its lines: a unit never splits, nor 'Price-protected' at its hyphen
+      expect(unbreakable(corn, 'Requirement 12 m')).toEqual(['Requirement', '12 m'])
+      expect(unbreakable(corn, 'Price-protected 3 m · 12 m')).toEqual(['Price-protected', '3 m · 12 m'])
+      expect(unbreakable(corn, 'Budget → landed ₱/t')).toEqual(['Budget → landed', '₱/t'])
+      expect(unbreakable(group, 'CFaR 95')).toEqual(['CFaR 95'])
+      // and a figure never breaks inside: the PPV after its sign, the group's figures
+      expect(within(pair(corn, 'PPV YTD')).getByText('−₱238M')).toHaveClass('whitespace-nowrap')
+      for (const [head, figure] of [['Requirement 12 m', '3,160.0 kt'], ['PPV YTD', '−₱412M'], ['CFaR 95', '₱3.3B']]) expect(within(pair(group, head)).getByText(figure)).toHaveClass('whitespace-nowrap')
+      // a card wraps its text (phone table cells are nowrap in index.css) and a figure is in the DOM once
+      expect(corn.querySelector('td > div')).toHaveClass('whitespace-normal')
+      expect(screen.getAllByText('1,080.0 kt')).toHaveLength(1)
+    } finally {
+      width.mockRestore()
+    }
+  })
+
+  it('lets each panel under the cockpit take its own height: FX over the regime strip in one column, the alerts beside them', async () => {
+    renderPage()
+    await cockpit()
+    const fx = panelOf('USD/PHP')
+    const regime = panelOf('ENSO and policy flags')
+    const alerts = panelOf('Open alerts')
+    expect(fx.parentElement).toBe(regime.parentElement)
+    expect(alerts.parentElement).not.toBe(fx.parentElement)
+    const grid = fx.parentElement!.parentElement!
+    expect(alerts.parentElement!.parentElement).toBe(grid)
+    expect(grid).toHaveClass('items-start')
+  })
+})
+
 describe('overview helpers (PURE)', () => {
+  it('keeps a figure whole and picks the cockpit layout from its panel width', () => {
+    expect(h.unbroken('₱21,400 /t')).toBe('₱21,400 /t')
+    expect(h.unbroken('1,201.9 kt')).toBe('1,201.9 kt')
+    expect(h.unbroken('—')).toBe('—')
+    // re-measured with every figure unbroken: the table needs a 991 px panel once PPV is filled in (999 px of table less the
+    // wrapper's 8), and a 1366 px screen gives the panel 1,036 px, 1,019 with a classic scrollbar; the constant sits between
+    expect(h.COCKPIT_TABLE_MIN_PX).toBe(1000)
+    expect(h.COCKPIT_TABLE_MIN_PX).toBeGreaterThanOrEqual(991)
+    expect(h.COCKPIT_TABLE_MIN_PX).toBeLessThanOrEqual(1019)
+    // no layout yet (or jsdom) keeps the table
+    expect(h.cockpitLayout(0)).toBe('table')
+    expect(h.cockpitLayout(1036)).toBe('table')
+    expect(h.cockpitLayout(1019)).toBe('table')
+    expect(h.cockpitLayout(1000)).toBe('table')
+    expect(h.cockpitLayout(999)).toBe('cards')
+    expect(h.cockpitLayout(362)).toBe('cards')
+  })
+
   it('flattens the view into one row per asset plus sub-rows for a multi-line asset, and knows which rows carry a figure', () => {
     const rows = h.cockpitRows(base)
     expect(rows.map((r) => r.key)).toEqual(['corn', 'wheat', 'wheat:milling_wheat', 'wheat:feed_wheat', 'soymeal', 'sugar', 'sugar:sugar', 'sugar:molasses', 'sugar:ethanol', 'barley'])
@@ -390,9 +496,11 @@ describe('overview helpers (PURE)', () => {
       'No listed futures; the barley series is US feed barley (IMF via FRED), never a malt price',
     ])
     expect(h.lineNotes(line('sugar'))).toEqual([
-      'SRA-regulated: physical cover only; ICE No. 11 is the world reference, never the price paid',
+      'SRA-regulated: physical cover only',
       'ICE No. 11 is a world reference only; the domestic price is set by SRA allocation',
     ])
+    // the policy chip's title keeps the full regulated hint
+    expect(h.policyTitle(line('sugar'))).toMatch(/^SRA-regulated: physical cover only; ICE No\. 11 is the world reference, never the price paid/)
     expect(h.lineNotes(line('ethanol'))).toEqual(['Bought-in alcohol: no free price series and no listed reference — ask GSMI for volumes'])
     expect(h.lineNotes({ ...line('ethanol'), emptyReason: null })).toEqual(['No reference price: volume cover only', 'No free price series and no listed reference: explicit empty state'])
     expect(h.lineNotes(unseeded(base.rows[0]).lines[0])).toEqual(['No requirements for Yellow corn: run DB_PATH=data/demo.db npm run proc:seed-demo or enter plan volumes'])

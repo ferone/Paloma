@@ -715,6 +715,9 @@ describe('StrategyPage · Windows & actions', () => {
     expect(fold.querySelector('#rec-303')).not.toBeNull()
     // the daily envelope is drawn; the seasonal table lists five distinct windows of eight, every one failed, and the note says what feeds the signal
     expect(screen.getByRole('img', { name: 'Seasonal envelope with the current season overlaid' })).toBeInTheDocument()
+    // the envelope is drawn as centred 7-day averages (each calendar day pools a different set of seasons) and the panel says so
+    expect(screen.getByText('mean (7-day)')).toBeInTheDocument()
+    expect(screen.getByText(/^Bands, mean and median are centred 7-day averages of the daily envelope: each calendar day pools only the seasons that traded that day/)).toBeInTheDocument()
     const windows = screen.getByRole('table', { name: 'Seasonal windows of the series' })
     expect(within(windows).getAllByRole('row')).toHaveLength(6)
     expect(screen.getByText(/1 more window not listed\. .*Instrument walk-forward \(seasonal-window strategy\): failed — a window feeds the seasonal signal only when it passed\./)).toBeInTheDocument()
@@ -821,9 +824,12 @@ describe('StrategyPage · Windows & actions', () => {
     expect(policyLines(301)).toEqual({ 'In approval': expect.stringContaining(`Awaiting approval: ${LONG}`), Margin: LONG })
     for (const el of hits) expect(canWrap(el), el.outerHTML.slice(0, 80)).toBe(true)
     expect(screen.getByRole('table', { name: /Purchase-window scores/ }).closest('.overflow-x-auto')).not.toBeNull()
-    // the page root carries the rule; tables opt out so their numbers never break mid-figure
-    const root = screen.getByRole('navigation', { name: 'Section' }).parentElement!
+    // the page root (the box around the tab bar and the body) carries the rule; tables opt out so their numbers never
+    // break mid-figure
+    const root = screen.getByRole('navigation', { name: 'Section' }).closest('.wrap-anywhere')
+    expect(root).not.toBeNull()
     expect(root).toHaveClass('min-w-0', 'wrap-anywhere', '[&_table]:wrap-normal')
+    expect(root).toContainElement(screen.getByRole('table', { name: /Purchase-window scores/ }))
   })
 })
 

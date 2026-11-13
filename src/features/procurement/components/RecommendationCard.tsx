@@ -1,4 +1,5 @@
 import clsx from 'clsx'
+import type { ReactNode } from 'react'
 import { LADDER_LABEL, PERSONA_LABEL, PROC_COMMODITIES, type ProcAction } from '@shared/procurement'
 import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL, type EvidenceChip } from '@shared/procurement/strategy'
 import type { RecommendationView } from '@shared/procurement-views'
@@ -19,9 +20,69 @@ import { ACTION_LABEL, STANCE_TONE, agreementTone, pickEvidence } from './units'
 // buttons only report the action — the page owns the mutation and its errors. The "ask the AI
 // analyst" link appears only inside the assistant provider (never in print or tests). Without
 // `onAction` the card is read-only (the committee report): no action button and no "ask" link,
-// whatever the server allows.
+// whatever the server allows. A figure never breaks inside ('−₱9.2M', '44.7 kt', '12 Nov 2026',
+// '63.65 PHP/USD': a sign and a currency, a number and its unit, a date stay on one line): the
+// card's own figures, and those inside the server's four sentences — the card text, an evidence
+// row's value, a clip's reason and the counter-argument (Figures) — whose words still wrap as
+// text. The term list is sized by the card, never by the viewport (the card is a size container:
+// the assistant panel or a narrow column narrows the card, not the screen): its columns are never
+// narrower than 11rem — one below 24rem, two from 24rem, three from 36rem — so a range
+// ('[−₱18.9M, +₱513.2K]', '(42.9 kt – 44.7 kt)') fits its term and stays one unit, moved whole to
+// the next line rather than split, on screen and on paper.
 
 const VALIDATION_LABEL = { passed: 'Validated', failed: 'Not validated', untested: 'Untested' } as const
+
+/** A figure that never breaks inside; the line may break only around it. */
+function Fig({ children }: { children: ReactNode }) {
+  return <span className="whitespace-nowrap">{children}</span>
+}
+
+/** A figure's range or equivalent, muted and atomic: whole on the figure's line or the next, never split (a range wider than its term would wrap between its figures, never overflow). */
+function Range({ children }: { children: ReactNode }) {
+  return <span className="inline-block text-muted">{children}</span>
+}
+
+const NUM = String.raw`\d+(?:,\d{3})*(?:\.\d+)?`
+const MONTH = '(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)'
+/**
+ * The figures inside the server's sentences, each held on one line: a currency pair and its rate ('USD/PHP 63.040',
+ * '63.65 PHP/USD'), an amount ('−PHP 486/t', '₱320.0 M', '+$3.4/t'), an interval ('−225…+17'), a number and its unit
+ * ('176.47 USD/t', '42,870 t', '18.8 %', '7 days', '16 y'), an ISO date ('2026-11-03'), a month or a day ('Nov-22',
+ * '10-Nov-2026', '11-Nov', 'Nov ’26'), a policy band ('M3-4') and a time with its zone ('01:00 PHT'). Explicit and
+ * bounded, with no lookbehind (older Safari cannot parse one); a match longer than MAX_FIGURE stays plain text, so a
+ * no-break run never outgrows a phone's card.
+ */
+const FIGURE = new RegExp(
+  [
+    String.raw`(?:USD\/PHP|PHP\/USD)\s${NUM}`,
+    String.raw`${NUM}\s(?:USD\/PHP|PHP\/USD)`,
+    String.raw`[+−-]?(?:PHP|USD)\s${NUM}(?:\/t)?`,
+    String.raw`[+−-]?[₱$][+−-]?${NUM}(?:\s?[KMB](?![A-Za-z]))?(?:\s?\/t)?`,
+    String.raw`[+−-]?${NUM}…[+−-]?${NUM}`,
+    String.raw`[+−-]?${NUM}\s(?:%|(?:USD\/t|PHP\/t|kt|t|d|days?|months?|years?|tranches?|y)(?![\w/]))`,
+    String.raw`\d{4}-\d{2}-\d{2}`,
+    String.raw`\b\d{1,2}-${MONTH}(?:-\d{2}(?:\d{2})?)?(?!\w)`,
+    String.raw`\b${MONTH}(?:-\d{2}(?:\d{2})?|\s’\d{2})(?!\d)`,
+    String.raw`\bM\d{1,2}-\d{1,2}\b`,
+    String.raw`\b\d{1,2}:\d{2}(?::\d{2})?\s(?:UTC|PHT)\b`,
+  ].join('|'),
+  'g',
+)
+const MAX_FIGURE = 18
+
+/** One of the server's sentences with each figure in it held on one line (Fig); the words between wrap as text. */
+function Figures({ text }: { text: string }) {
+  const parts: ReactNode[] = []
+  let at = 0
+  for (const m of text.matchAll(FIGURE)) {
+    if (m[0].length > MAX_FIGURE) continue
+    if (m.index > at) parts.push(text.slice(at, m.index))
+    parts.push(<Fig key={m.index}>{m[0]}</Fig>)
+    at = m.index + m[0].length
+  }
+  if (at < text.length) parts.push(text.slice(at))
+  return <>{parts}</>
+}
 
 function EvidenceList({ items }: { items: EvidenceChip[] }) {
   if (items.length === 0) return <p className="text-xs text-muted">No evidence attached to this recommendation.</p>
@@ -32,8 +93,12 @@ function EvidenceList({ items }: { items: EvidenceChip[] }) {
         <li key={`${e.kind}-${e.label}`} className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs" title={e.source}>
           <Chip tone={STANCE_TONE[e.stance]}>{e.stance}</Chip>
           <span className="text-muted">{e.label}:</span>
-          <span className="num text-foreground">{e.value}</span>
-          <span className="text-faint">· {fmtDate(e.asOf)}</span>
+          <span className="num text-foreground">
+            <Figures text={e.value} />
+          </span>
+          <span className="text-faint">
+            · <Fig>{fmtDate(e.asOf)}</Fig>
+          </span>
           {e.modeled && <Chip tone="modeled">Modeled</Chip>}
         </li>
       ))}
@@ -55,7 +120,7 @@ export function RecommendationCard({ recommendation: r, onAction, pending = fals
   const agreement = agreementTone(r.agreementScore)
   const saving = r.expectedSavingVsRatablePhp
   return (
-    <article className="rounded-lg border border-border bg-surface p-4" aria-label={`${RECOMMENDATION_ACTION_LABEL[r.action]} ${fmtKt(r.sizeT)} ${PROC_COMMODITIES[r.line].short} ${monthLabel(r.deliveryMonth)}`}>
+    <article className="@container rounded-lg border border-border bg-surface p-4" aria-label={`${RECOMMENDATION_ACTION_LABEL[r.action]} ${fmtKt(r.sizeT)} ${PROC_COMMODITIES[r.line].short} ${monthLabel(r.deliveryMonth)}`}>
       <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="min-w-0">
           <div className="label">
@@ -66,7 +131,7 @@ export function RecommendationCard({ recommendation: r, onAction, pending = fals
             {r.sizeT > 0 && (
               <>
                 {' '}
-                <span className="num">{fmtKt(r.sizeT)}</span>
+                <span className="num whitespace-nowrap">{fmtKt(r.sizeT)}</span>
               </>
             )}
             {r.instrument !== 'none' && <span className="text-muted"> · {STRATEGY_INSTRUMENT_LABEL[r.instrument]}</span>}
@@ -79,52 +144,68 @@ export function RecommendationCard({ recommendation: r, onAction, pending = fals
         </div>
       </header>
 
-      <p className="mt-3 text-sm leading-relaxed text-foreground/90">{r.text}</p>
+      <p className="mt-3 text-sm leading-relaxed text-foreground/90">
+        <Figures text={r.text} />
+      </p>
 
-      <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-3">
+      <dl className="mt-3 grid grid-cols-1 gap-x-6 gap-y-2 text-sm @sm:grid-cols-2 @xl:grid-cols-3">
         <div>
           <dt className="label">Size</dt>
           <dd className="num text-foreground">
-            {fmtKt(r.sizeT)} <span className="text-muted">({fmtKt(r.sizeRangeT[0])} – {fmtKt(r.sizeRangeT[1])})</span>
+            <Fig>{fmtKt(r.sizeT)}</Fig>{' '}
+            <Range>
+              (<Fig>{fmtKt(r.sizeRangeT[0])}</Fig> – <Fig>{fmtKt(r.sizeRangeT[1])}</Fig>)
+            </Range>
           </dd>
         </div>
         <div>
           <dt className="label">Window</dt>
           <dd className="num text-foreground">
-            {fmtDate(r.window.from)} → {fmtDate(r.window.to)}
+            <Fig>{fmtDate(r.window.from)}</Fig> → <Fig>{fmtDate(r.window.to)}</Fig>
           </dd>
           {r.tranches.count > 1 && (
             <dd className="text-2xs text-muted">
-              {r.tranches.count} tranches every {r.tranches.cadenceDays} d, complete by {fmtDate(r.tranches.completeBy)}
+              {r.tranches.count} tranches every <Fig>{r.tranches.cadenceDays} d</Fig>, complete by <Fig>{fmtDate(r.tranches.completeBy)}</Fig>
             </dd>
           )}
         </div>
         <div>
           <dt className="label">Notional</dt>
           <dd className="num text-foreground">
-            {fmtPhpCompact(r.notionalPhp)} <span className="text-muted">({fmtUsdCompact(r.notionalUsd)} at {fmtNum(r.fxRate, 2)})</span>
+            <Fig>{fmtPhpCompact(r.notionalPhp)}</Fig>{' '}
+            <Range>
+              (<Fig>{fmtUsdCompact(r.notionalUsd)}</Fig> at <Fig>{fmtNum(r.fxRate, 2)}</Fig>)
+            </Range>
           </dd>
         </div>
         <div>
           <dt className="label">Expected saving vs ratable</dt>
           <dd className="num text-foreground">
-            {fmtPhpCompactSigned(saving.value)}
+            <Fig>{fmtPhpCompactSigned(saving.value)}</Fig>
             {saving.ciLow != null && saving.ciHigh != null && (
-              <span className="text-muted">
+              <>
                 {' '}
-                [{fmtPhpCompactSigned(saving.ciLow)}, {fmtPhpCompactSigned(saving.ciHigh)}]
-              </span>
+                <Range>
+                  [<Fig>{fmtPhpCompactSigned(saving.ciLow)}</Fig>, <Fig>{fmtPhpCompactSigned(saving.ciHigh)}</Fig>]
+                </Range>
+              </>
             )}
           </dd>
-          <dd className="text-2xs text-muted">worst case {fmtPhpCompactSigned(r.worstCasePhp)}</dd>
+          <dd className="text-2xs text-muted">
+            worst case <Fig>{fmtPhpCompactSigned(r.worstCasePhp)}</Fig>
+          </dd>
         </div>
         <div>
           <dt className="label">Coverage</dt>
           <dd className="num text-foreground">
-            {fmtNum(r.coverage.current, 1)}% → target {fmtNum(r.coverage.target, 0)}%
+            <Fig>{fmtNum(r.coverage.current, 1)}%</Fig> → target <Fig>{fmtNum(r.coverage.target, 0)}%</Fig>
           </dd>
           <dd className="text-2xs text-muted">
-            corridor {fmtNum(r.coverage.min, 0)}–{fmtNum(r.coverage.max, 0)}% · P10 cap {fmtNum(r.coverage.p10Cap, 0)}%
+            corridor{' '}
+            <Fig>
+              {fmtNum(r.coverage.min, 0)}–{fmtNum(r.coverage.max, 0)}%
+            </Fig>{' '}
+            · P10 cap <Fig>{fmtNum(r.coverage.p10Cap, 0)}%</Fig>
           </dd>
         </div>
         <div>
@@ -142,7 +223,7 @@ export function RecommendationCard({ recommendation: r, onAction, pending = fals
 
       <p className="mt-3 text-sm leading-relaxed text-muted">
         <span className="label mr-1.5">Against</span>
-        {r.counterArgument}
+        <Figures text={r.counterArgument} />
       </p>
       {assistant && (
         <button
@@ -158,7 +239,7 @@ export function RecommendationCard({ recommendation: r, onAction, pending = fals
         <ul className="mt-2 space-y-0.5 text-2xs text-muted">
           {r.clips.map((c) => (
             <li key={c.rule}>
-              Clipped by {c.rule.replace('_', ' ')}: <span className="num">{fmtKt(c.before)}</span> → <span className="num">{fmtKt(c.after)}</span> — {c.reason}
+              Clipped by {c.rule.replace('_', ' ')}: <span className="num whitespace-nowrap">{fmtKt(c.before)}</span> → <span className="num whitespace-nowrap">{fmtKt(c.after)}</span> — <Figures text={c.reason} />
             </li>
           ))}
         </ul>

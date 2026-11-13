@@ -13,7 +13,7 @@ import { useTestDb } from '../db/client.js'
 import { writeArtifact } from '../db/repo.js'
 import { upsertMacro } from '../db/shared-repo.js'
 import { ARTIFACTS, type ProcurementStrategyLite } from '../../shared/artifacts.js'
-import { PROC_COMMODITIES, monthOf, monthRange, monthsAhead, type BudgetRow, type ForecastMethodId, type MetricId, type ProcCommodityId, type RequirementLine, type SourceRef } from '../../shared/procurement.js'
+import { DEFAULT_COEFFICIENTS, PROC_COMMODITIES, monthOf, monthRange, monthsAhead, type BudgetRow, type Coefficient, type ForecastMethodId, type MetricId, type ProcCommodityId, type RequirementLine, type SourceRef } from '../../shared/procurement.js'
 import type { CommitteeReportView, ProcOverview } from '../../shared/procurement-views.js'
 import { HORIZONS, MIN_SCORED_ORIGINS, horizonBucketOf, type ForecastParams, type ForecastScore, type InputManifest } from '../../shared/procurement/forecast.js'
 import type { ReleaseRow } from '../../shared/procurement/releases.js'
@@ -31,8 +31,10 @@ import {
   dedupeSources,
   isCommitteeCard,
   monthTitle,
+  pesoLimit,
   pickDecisions,
   reportView,
+  sourceList,
   type DecisionCandidate,
 } from './report.js'
 import { seedDemo } from './seed-demo.js'
@@ -47,6 +49,10 @@ const desk = (asOf = AS_OF) => ({ asOf, persona: 'desk' as const })
 const notesOf = (r: CommitteeReportView): string[] => (r.provenance.note ?? '').split(' · ')
 const label = (c: ProcCommodityId): string => PROC_COMMODITIES[c].label
 const governanceOf = (r: CommitteeReportView): string => r.methodology.find((m) => m.startsWith('Governance:'))!
+/** The no-break space a methodology figure is held to its unit and comparator by ('≤ ₱320 M', '−82 PHP/t'). */
+const NB = String.fromCharCode(0xa0)
+/** A limit as the Governance sentence prints it: '≤ ₱320 M' held together. */
+const lim = (s: string): string => s.replace(/ /g, NB)
 const PLAN_UNIT: Partial<Record<ProcCommodityId, RequirementLine['entityId']>> = { corn: 'bmeg', milling_wheat: 'smmi', soymeal: 'bmeg', sugar: 'smb' }
 /** Plan rows of a line over twelve months from `from` (the client's figures: no model behind them). */
 const plan = (line: ProcCommodityId, p50: number, from = '2026-11'): RequirementLine[] =>
@@ -218,8 +224,8 @@ function nextActions(byAsset: Partial<Record<'corn' | 'wheat' | 'soymeal' | 'sug
   writeArtifact(ARTIFACTS.procurementStrategy, art)
 }
 
-/** A ladder_model decision backtest of a line (saving −82 PHP/t, CI −225…+17, permutation p 0.906: the demo database's corn). */
-function decisionBacktest(line: ProcCommodityId): void {
+/** A ladder_model decision backtest of a line (by default saving −82 PHP/t, CI −225…+17, permutation p 0.906: the demo database's corn). */
+function decisionBacktest(line: ProcCommodityId, saving: StrategyBacktestResult['savingPhpPerT'] = { mean: -82.39, ciLo: -224.8, ciHi: 16.6 }): void {
   const row: StrategyBacktestResult = {
     commodity: line,
     strategy: 'ladder_model',
@@ -227,7 +233,7 @@ function decisionBacktest(line: ProcCommodityId): void {
     periodTo: '2026-11',
     achievedPhpPerT: 19_180,
     ratablePhpPerT: 19_098,
-    savingPhpPerT: { mean: -82.39, ciLo: -224.8, ciHi: 16.6 },
+    savingPhpPerT: saving,
     pBeatRatable: 0.4,
     worst12m: -1_300,
     cfar95: null,
@@ -295,6 +301,40 @@ describe('the PURE rules', () => {
     expect(monthTitle('2027-01')).toBe('January 2027')
     const a: SourceRef = { name: 'A', url: null, date: '2026-11-06' }
     expect(dedupeSources([a, { ...a }, { ...a, date: '2026-11-07' }, { name: 'A', url: 'https://x', date: '2026-11-06' }])).toHaveLength(3)
+  })
+
+  it('a DOA limit prints as the Book prints it (₱320 M, ₱1.6 B, the unit held to its number) and is never rounded: a limit the compact form cannot hold keeps every peso', () => {
+    expect(pesoLimit(320_000_000)).toBe(`₱320${NB}M`)
+    expect(pesoLimit(1_600_000_000)).toBe(`₱1.6${NB}B`)
+    expect(pesoLimit(1_250_000_000)).toBe(`₱1.25${NB}B`)
+    expect(pesoLimit(320_500_000)).toBe(`₱320.5${NB}M`)
+    expect(pesoLimit(1_234_500_000)).toBe(`₱1,234.5${NB}M`)
+    expect(pesoLimit(320_123_456)).toBe('₱320,123,456')
+    expect(pesoLimit(999_999_999)).toBe('₱999,999,999')
+    expect(pesoLimit(500_000)).toBe('₱500,000')
+  })
+
+  it('the Data sources list names sources only: a tier-C seasonal profile’s shape note is listed as its analyst estimate, the note beside it', () => {
+    const shape = (c: Coefficient): SourceRef => ({ name: c.source!, url: c.sourceUrl, date: c.asOf })
+    const coef = (id: string) => DEFAULT_COEFFICIENTS.find((c) => c.id === id)!
+    const [feed, sugar, flour, malt] = [coef('feed_season'), coef('sugar_season'), coef('flour_season'), coef('malt_season')]
+    const fallback: SourceRef = { name: `Analyst estimate (${malt.label})`, url: null, date: null } // a profile without a source text (requirements.ts coefSource)
+    const listed = sourceList([shape(feed), shape(sugar), fallback, shape(flour), { name: 'FXEmpire indicative mids (indicative)', url: null, date: '2026-11-06' }], DEFAULT_COEFFICIENTS)
+    expect(listed).toEqual([
+      { name: 'Analyst estimate (Feed seasonality (monthly index))', url: null, date: null, note: 'Sep–Dec +10 %, Q2 dip' },
+      { name: 'Analyst estimate (Sugar seasonality (monthly index))', url: null, date: null, note: 'Peaks Mar–May and Nov–Dec' },
+      fallback,
+      { name: 'Analyst estimate (Flour seasonality (monthly index))', url: null, date: null, note: 'Sep–Dec +5 %, Jun–Aug +3 %' },
+      { name: 'FXEmpire indicative mids (indicative)', url: null, date: '2026-11-06' },
+    ])
+    // Listed as served: a source that carries a link, a profile with a link of its own or of a better tier, and a text
+    // that a coefficient without a profile also gives as its source.
+    const linked: Coefficient = { ...feed, id: 'linked_season', source: 'Mill dispatch index', sourceUrl: 'https://example.org/dispatch' }
+    const verified: Coefficient = { ...feed, id: 'verified_season', tier: 'A', source: 'Client dispatch records 2023–2025' }
+    const sharedText: Coefficient = { ...feed, id: 'shared_season', source: 'GAIN table 10' }
+    const plain: Coefficient = { ...coef('corn_share_feed'), source: 'GAIN table 10' }
+    const kept: SourceRef[] = [{ name: 'Sep–Dec +10 %, Q2 dip', url: 'https://example.org/x', date: null }, shape(linked), shape(verified), shape(sharedText)]
+    expect(sourceList(kept, [feed, linked, verified, sharedText, plain])).toEqual(kept)
   })
 })
 
@@ -405,7 +445,10 @@ describe('the seeded demo book: every figure tied to the view it must agree with
     expect(reportView(desk('2026-11-10')).period).toBe('November 2026 · WASDE-676 cycle')
     expect(reportView(desk('2026-11-11')).period).toBe('November 2026 · WASDE-677 cycle')
     expect(reportView({ persona: 'cfo' })).toMatchObject({ persona: 'cfo', preparedBy: 'cfo', authenticated: false })
-    expect(r.sources.find((s) => s.name.startsWith('USDA WASDE-676'))).toMatchObject({ url: 'https://www.usda.gov/oce/commodity/wasde/wasde1026.pdf', date: '2026-10-09' })
+    // Its publication instant reads as a date, time and zone, never a raw ISO instant.
+    // (the date and the time with its zone each held by no-break spaces: a line never splits them)
+    expect(r.sources.find((s) => s.name.startsWith('USDA WASDE-676'))).toEqual({ name: 'USDA WASDE-676 (proc_releases, public from 09\u00a0Oct\u00a02026 16:00\u00a0UTC)', url: 'https://www.usda.gov/oce/commodity/wasde/wasde1026.pdf', date: '2026-10-09' })
+    for (const s of r.sources) expect(s.name, s.name).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/)
   })
 
   it('the requirement is the Overview total with the group state, and its group window sum is the figure the drawer opens', () => {
@@ -551,7 +594,7 @@ describe('the seeded demo book: every figure tied to the view it must agree with
     expect(forecasts).toContain('in the stored backtests no model passes at any horizon for Yellow corn and Milling wheat, so the futures strip stands')
     expect(forecasts).toContain('Soybean meal, Sugar (domestic, SRA-regulated) and Barley malt have no scored backtest')
     expect(r.methodology.find((m) => m.startsWith('Timing:'))).toBe(
-      "Timing: the decision backtest of the policy ladder with the signal tilt against buying ratably (Jun-2015 – Nov-2026) saves Yellow corn −82 PHP/t (95 % CI −225 to 17, permutation p 0.91); no line's saving clears zero with a permutation p below 0.1.",
+      `Timing: the decision backtest of the policy ladder with the signal tilt against buying ratably (Jun-2015 – Nov-2026) puts the ladder's saving (a negative saving means the ladder cost more than buying ratably) at −82${NB}PHP/t for Yellow corn (95 % CI −225 to 17, permutation p 0.91); no line's saving clears zero with a permutation p below 0.1.`,
     )
   })
 
@@ -560,9 +603,21 @@ describe('the seeded demo book: every figure tied to the view it must agree with
     for (const d of r.derivations) expect(d).toEqual(derivationView(d.id, AS_OF))
     const keys = r.sources.map((s) => `${s.name}|${s.url}|${s.date}`)
     expect(new Set(keys).size).toBe(keys.length)
-    for (const d of r.derivations) for (const s of d.sources) expect(r.sources).toContainEqual(s)
+    // Every derivation source is listed: as served, or — the shape note a seeded seasonal profile carries as its source text —
+    // as the analyst estimate it is, the note beside it; no shape note is itself a listed source (the derivations keep them).
+    const SHAPES: Record<string, string> = {
+      'Sep–Dec +10 %, Q2 dip': 'Analyst estimate (Feed seasonality (monthly index))',
+      'Peaks Mar–May and Nov–Dec': 'Analyst estimate (Sugar seasonality (monthly index))',
+      'Sep–Dec +5 %, Jun–Aug +3 %': 'Analyst estimate (Flour seasonality (monthly index))',
+    }
+    const derived = r.derivations.flatMap((d) => d.sources)
+    for (const note of Object.keys(SHAPES)) expect(derived.some((s) => s.name === note), note).toBe(true)
+    for (const s of derived) expect(r.sources).toContainEqual(SHAPES[s.name] ? { name: SHAPES[s.name], url: null, date: s.date, note: s.name } : s)
+    for (const note of Object.keys(SHAPES)) expect(r.sources.some((s) => s.name === note), note).toBe(false)
+    expect(r.sources).toContainEqual({ name: 'Analyst estimate (Malt seasonality (beer index led by one month))', url: null, date: null })
     const stored = /^(USD\/PHP spot: |proc_marks_group: |proc_forecast_scores: backtest #|proc_strategy_runs #|USDA WASDE-)/
-    for (const s of r.sources) expect(r.derivations.some((d) => d.sources.some((x) => x.name === s.name && x.date === s.date)) || stored.test(s.name), s.name).toBe(true)
+    for (const s of r.sources)
+      expect(derived.some((x) => x.name === s.name && x.date === s.date) || stored.test(s.name) || (s.note != null && SHAPES[s.note] === s.name && derived.some((x) => x.name === s.note)), s.name).toBe(true)
     expect(r.sources.filter((s) => s.name.startsWith('proc_forecast_scores'))).toEqual([
       { name: `proc_forecast_scores: backtest #${ids.cornBt} of Yellow corn (expanding window)`, url: null, date: '2026-10-30' },
       { name: `proc_forecast_scores: backtest #${ids.wheatBt} of Milling wheat (expanding window)`, url: null, date: '2026-10-30' },
@@ -575,7 +630,7 @@ describe('the seeded demo book: every figure tied to the view it must agree with
       "Window: the 12 delivery months Nov-2026 – Oct-2027 from the as-of month; a month's price-protected tonnes are the stock on hand, fixed-price physical (a basis contract once its futures are fixed) and delta-adjusted derivatives, read against its P50 requirement on the coverage ladder of policy v1.",
     )
     expect(r.methodology.find((m) => m.startsWith('Governance:'))).toBe(
-      'Governance: physical purchases route Head of Procurement (≤ ₱320,000,000) → CFO (≤ ₱1,600,000,000) → Risk Committee (unlimited), derivatives Treasury (≤ ₱320,000,000) → CFO (≤ ₱1,600,000,000) → Risk Committee (unlimited), and a policy breach goes to the Risk Committee whatever its size; the decisions shown are the cards that need the CFO or the Risk Committee, and the report is read-only (personas are asserted, never authenticated).',
+      `Governance: physical purchases route Head of Procurement (${lim('≤ ₱320 M')}) → CFO (${lim('≤ ₱1.6 B')}) → Risk Committee (unlimited), derivatives Treasury (${lim('≤ ₱320 M')}) → CFO (${lim('≤ ₱1.6 B')}) → Risk Committee (unlimited), and a policy breach goes to the Risk Committee whatever its size; the decisions shown are the cards that need the CFO or the Risk Committee, and the report is read-only (personas are asserted, never authenticated).`,
     )
     expect(notesOf(r)[0]).toBe(DEMO_BOOK_NOTE)
     expect(book.provenance.note!.startsWith(DEMO_BOOK_NOTE)).toBe(true)
@@ -769,5 +824,25 @@ describe('requirement rows only outside the window: the empty window is said, ne
     expect(r.sixNumbers.requirement12mT).toEqual({ value: 0, state: 'modeled', derivationId: null })
     expect(notesOf(r)).toContain('Requirement: no line has a requirement month in the window Jan-2030 – Dec-2030')
     expect(notesOf(r)).not.toContain(`Requirement: ${EMPTY_REQUIREMENTS_NOTE}`)
+  })
+})
+
+describe('the Timing sentence words each saving as the saving it is, its sign kept', () => {
+  it('a positive saving reads without a gloss; once a negative one is shown, the sentence says once, as a rule, what a negative saving means (the list may mix signs)', () => {
+    useTestDb()
+    upsertRequirements([...plan('corn', 50_000), ...plan('milling_wheat', 40_000)])
+    const timing = (): string => reportView(desk()).methodology.find((m) => m.startsWith('Timing:'))!
+    decisionBacktest('corn', { mean: 48.2, ciLo: -153.1, ciHi: 229.4 })
+    expect(timing()).toBe(
+      `Timing: the decision backtest of the policy ladder with the signal tilt against buying ratably (Jun-2015 – Nov-2026) puts the ladder's saving at 48${NB}PHP/t for Yellow corn (95 % CI −153 to 229, permutation p 0.91); no line's saving clears zero with a permutation p below 0.1.`,
+    )
+    decisionBacktest('milling_wheat')
+    expect(timing()).toBe(
+      `Timing: the decision backtest of the policy ladder with the signal tilt against buying ratably (Jun-2015 – Nov-2026) puts the ladder's saving (a negative saving means the ladder cost more than buying ratably) at 48${NB}PHP/t for Yellow corn (95 % CI −153 to 229, permutation p 0.91) and −82${NB}PHP/t for Milling wheat (95 % CI −225 to 17, permutation p 0.91); no line's saving clears zero with a permutation p below 0.1.`,
+    )
+    expect(timing()).not.toMatch(/\bsaves\b/)
+    // the rule is said once, never a claim that every listed saving is negative
+    expect(timing().match(/negative/g)).toHaveLength(1)
+    expect(timing()).not.toContain('(negative:')
   })
 })

@@ -58,6 +58,7 @@ import {
   windowText,
   type ApprovalFilter,
 } from './book-helpers'
+import { unbroken } from './overview-helpers'
 
 // The four tabs of the Book page, each a pure function of the book view (and the asset in focus
 // or the persona where the tab needs it). Decisions a reader should know: the coverage ladder is
@@ -75,19 +76,45 @@ import {
 const pctText = (v: number | null) => fmtPct(v == null ? null : v / 100, 0)
 const demoNote = (view: Pick<BookView, 'demo'>) => (view.demo.seeded ? 'Demo rows (tag DEMO): a fictional book' : undefined)
 
+/** A long column head on two lines, left-aligned (a sort button centres its text); the space before the break keeps the head's text whole. */
+function TwoLine({ top, bottom }: { top: string; bottom: string }) {
+  return (
+    <span className="inline-block text-left">
+      {top} <br />
+      {bottom}
+    </span>
+  )
+}
+
+/** A list of figures joined by `separator`, each kept whole: a line breaks only between them ('150 lots · 19.1 kt', 'Apr ’27 50%, May ’27 50%'). */
+const unbrokenList = (text: string, separator: string) => text.split(separator).map(unbroken).join(separator)
+
+/**
+ * A size with each number kept beside the word after it and the separator at the end of its line ('150 lots ·' / '19.1 kt');
+ * a line may still break before a figure ('notional' / '$10M').
+ */
+const sizeText = (h: HedgeRow) => hedgeSizeText(h).replace(/(\d) (?=\S)/g, '$1 ').replace(/ · /g, ' · ')
+
+/** The server's price terms with each number kept beside its unit ('100 %', '455.25 ¢/bu'); the wording is untouched. */
+const keepUnits = (text: string) => text.replace(/(\d) (?=[%¢])/g, '$1 ')
+
 // ---------------------------------------------------------------------------
 // Positions
 // ---------------------------------------------------------------------------
 
+// Ids, business-unit codes and chips never break; both registers fit a 1280 px screen (958 px of table width in its 950 px
+// panel: the contracts need 952 px, the hedges 936 px). The hedge register folds the instrument and side under the contract and the treatment under
+// the status, so its chips are never cut at the panel edge; long heads sit on two lines and ids are set a size smaller.
+
 const CONTRACT_COLUMNS: Column<ContractRow>[] = [
-  { key: 'id', header: 'Id', cell: (c) => <span className="num text-foreground">{c.id}</span>, sortValue: (c) => c.id },
+  { key: 'id', header: 'Id', cell: (c) => <span className="num whitespace-nowrap text-xs text-foreground">{c.id}</span>, sortValue: (c) => c.id },
   {
     key: 'line',
-    header: 'Line · unit',
+    header: <TwoLine top="Line ·" bottom="unit" />,
     cell: (c) => (
       <span>
-        {PROC_COMMODITIES[c.line].short}
-        <span className="text-muted"> · {businessUnit(c.entityId).short}</span>
+        {PROC_COMMODITIES[c.line].short}{' '}
+        <span className="whitespace-nowrap text-muted">· {businessUnit(c.entityId).short}</span>
       </span>
     ),
     sortValue: (c) => c.line,
@@ -101,18 +128,18 @@ const CONTRACT_COLUMNS: Column<ContractRow>[] = [
     cell: (c) => (
       <span className="inline-flex flex-wrap items-center gap-1.5">
         <Chip tone="neutral">{c.priceType}</Chip>
-        <span className="num text-xs">{c.priceDetail}</span>
+        <span className="num text-xs">{keepUnits(c.priceDetail)}</span>
       </span>
     ),
   },
-  { key: 'volume', header: 'Volume', numeric: true, cell: (c) => fmtKt(c.volumeT), sortValue: (c) => c.volumeT },
+  { key: 'volume', header: 'Volume', numeric: true, className: 'whitespace-nowrap', cell: (c) => fmtKt(c.volumeT), sortValue: (c) => c.volumeT },
   {
     key: 'ship',
-    header: 'Shipment → delivery',
+    header: <TwoLine top="Shipment →" bottom="delivery" />,
     cell: (c) => (
       <span className="num text-xs">
-        {fmtDate(c.shipFrom)} → {fmtDate(c.shipTo)}
-        <span className="text-muted"> · {monthLabel(c.deliveryMonth)}</span>
+        <span className="whitespace-nowrap">{fmtDate(c.shipFrom)} →</span> <span className="whitespace-nowrap">{fmtDate(c.shipTo)}</span>{' '}
+        <span className="whitespace-nowrap text-muted">· {monthLabel(c.deliveryMonth)}</span>
       </span>
     ),
     sortValue: (c) => c.shipFrom,
@@ -158,20 +185,31 @@ function ContractsPanel({ view }: { view: BookView }) {
 }
 
 const HEDGE_COLUMNS: Column<HedgeRow>[] = [
-  { key: 'id', header: 'Id', cell: (h) => <span className="num text-foreground">{h.id}</span>, sortValue: (h) => h.id },
+  { key: 'id', header: 'Id', cell: (h) => <span className="num whitespace-nowrap text-xs text-foreground">{h.id}</span>, sortValue: (h) => h.id },
   { key: 'line', header: 'Line', cell: (h) => PROC_COMMODITIES[h.line].short, sortValue: (h) => h.line },
-  { key: 'instrument', header: 'Instrument', cell: (h) => INSTRUMENT_LABEL[h.instrument], sortValue: (h) => h.instrument },
-  { key: 'contract', header: 'Contract', cell: (h) => <span className="num">{contractSymbol(h.root, h.contractMonth)}</span>, sortValue: (h) => `${h.root}-${h.contractMonth}` },
-  { key: 'side', header: 'Side', cell: (h) => h.side, sortValue: (h) => h.side },
-  { key: 'size', header: 'Size', numeric: true, cell: (h) => hedgeSizeText(h), sortValue: (h) => h.tonnes ?? h.notionalUsd },
-  { key: 'strike', header: 'Strike', numeric: true, cell: (h) => (h.strike == null ? '—' : fmtHedgePrice(h.strike, h.root)), sortValue: (h) => h.strike },
+  {
+    key: 'contract',
+    header: 'Contract',
+    cell: (h) => (
+      <span className="block">
+        <span className="num block text-foreground">{contractSymbol(h.root, h.contractMonth)}</span>
+        <span className="block text-2xs text-muted">
+          {INSTRUMENT_LABEL[h.instrument]} · {h.side}
+        </span>
+      </span>
+    ),
+    sortValue: (h) => `${h.root}-${h.contractMonth}`,
+  },
+  { key: 'size', header: 'Size', numeric: true, cell: (h) => sizeText(h), sortValue: (h) => h.tonnes ?? h.notionalUsd },
+  { key: 'strike', header: 'Strike', numeric: true, cell: (h) => (h.strike == null ? '—' : unbroken(fmtHedgePrice(h.strike, h.root))), sortValue: (h) => h.strike },
   {
     key: 'mark',
-    header: 'Entry → mark',
+    header: <TwoLine top="Entry →" bottom="mark" />,
     numeric: true,
     cell: (h) => (
       <span>
-        {fmtHedgePrice(h.entry, h.root)} → {fmtHedgePrice(h.mark, h.root)}
+        {/* The arrow stays with the entry (never alone on a line); a line breaks only after it. */}
+        {`${unbroken(fmtHedgePrice(h.entry, h.root))}\u00a0→ ${unbroken(fmtHedgePrice(h.mark, h.root))}`}
         {h.premium != null && <span className="block text-2xs text-muted">premium basis</span>}
       </span>
     ),
@@ -190,20 +228,21 @@ const HEDGE_COLUMNS: Column<HedgeRow>[] = [
     sortValue: (h) => h.mtmUsd,
   },
   { key: 'delta', header: 'Δ', numeric: true, cell: (h) => <span title={`delta source: ${h.deltaSource}`}>{fmtNum(h.delta, 2)}</span>, sortValue: (h) => h.delta },
-  { key: 'linked', header: 'Linked months', cell: (h) => <span className="num text-xs">{linkedMonthsText(h.linkedMonths)}</span> },
+  { key: 'linked', header: <TwoLine top="Linked" bottom="months" />, cell: (h) => <span className="num text-xs">{unbrokenList(linkedMonthsText(h.linkedMonths), ', ')}</span> },
   {
-    key: 'treatment',
-    header: 'Treatment',
+    key: 'status',
+    header: <TwoLine top="Status ·" bottom="treatment" />,
     cell: (h) => (
-      <span className="inline-flex flex-wrap gap-1">
+      <span className="flex flex-col items-start gap-1">
+        <Chip tone={HEDGE_STATUS_TONE[h.status]}>{h.status}</Chip>
         <Chip tone="neutral" title={EXECUTED_VIA_TITLE[h.executedVia]}>
           via {h.executedVia}
         </Chip>
         {h.hedgeAccounted ? <Chip tone="neutral">Hedge-accounted</Chip> : <Chip tone="watch">Not hedge-accounted</Chip>}
       </span>
     ),
+    sortValue: (h) => h.status,
   },
-  { key: 'status', header: 'Status', cell: (h) => <Chip tone={HEDGE_STATUS_TONE[h.status]}>{h.status}</Chip>, sortValue: (h) => h.status },
 ]
 
 function HedgesPanel({ view }: { view: BookView }) {
@@ -1130,8 +1169,9 @@ function PolicyPanel({ view, asset }: { view: BookView; asset: AssetId }) {
 }
 
 export function GovernanceTab({ view, asset }: { view: BookView; asset: AssetId }) {
+  // items-start: each panel takes its own height (the audit trail no longer stretches to the policy's).
   return (
-    <div className="grid gap-6 xl:grid-cols-2">
+    <div className="grid items-start gap-6 xl:grid-cols-2">
       <AuditPanel view={view} />
       <PolicyPanel view={view} asset={asset} />
     </div>

@@ -3,9 +3,10 @@ import { isModuleDisabled } from '@shared/api'
 import type { BookView } from '@shared/procurement-views'
 import { ModuleDisabledState } from '../../../app/ModuleGate'
 import { fmtDate } from '../../../design/format'
-import { Chip, EmptyState, ErrorNote, NotConfiguredState, Panel, PanelSkeleton, RouteTabs, isNotConfigured } from '../../../ui'
+import { Chip, EmptyState, ErrorNote, NotConfiguredState, Panel, PanelSkeleton, isNotConfigured } from '../../../ui'
 import { useAssistantContext } from '../../assistant/context'
 import { bookSummary } from '../../assistant/summaries-procurement'
+import { ScrollTabs } from '../ProcurementLayout'
 import { procErrorMessage, useBook } from '../api'
 import { usePersona, useProcurementAsset } from '../hooks'
 import { BOOK_TABS, tabItems, type BookTab } from '../tabs'
@@ -90,7 +91,8 @@ export default function BookPage({ tab }: { tab: BookTab }) {
 
   return (
     <>
-      <RouteTabs items={tabItems('/procurement/book', BOOK_TABS)} />
+      {/* Four tabs overflow a 320 px phone: the bar fades and shows a chevron where a tab is hidden, and keeps the active one in view. */}
+      <ScrollTabs items={tabItems('/procurement/book', BOOK_TABS)} tight />
       {view && <BookStrip view={view} />}
       {body}
     </>

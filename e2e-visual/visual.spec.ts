@@ -217,8 +217,7 @@ test('the forecast value added stair', async ({ page }, testInfo) => {
 // estimates them), once, on the phone project, and saved as data/visual/phone<width>-dark-fva_stairstep.png. The viewport is
 // set before the page opens and the stair must be drawn at its container's measured width, so its labels are never read off
 // a layout left over from a wider screen. These two check the stair, the theme, the chart names, the API answers, the error
-// notes and the console, but not the document's sideways scroll: the pages' reflow below the Pixel 7 lies outside this run's
-// devices (desktop and Pixel 7) and outside the stair, so it is measured and printed with the stair's width, not checked.
+// notes, the console and the document's sideways scroll (none, down to 320 px, since the section header wraps).
 for (const width of [360, 320]) {
   test(`the forecast value added stair on a ${width} px phone`, async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== 'pixel7', 'measured once, on the phone project')
@@ -242,8 +241,8 @@ for (const width of [360, 320]) {
     const labels = await stairLabels(stair)
     expect.soft(labels.overlaps, `${what}: overlapping labels in the stair`).toEqual([])
     expect.soft(labels.outside, `${what}: labels past the drawing`).toEqual([])
-    const overflow = await checkLayout(page, errors, failed, what, { sideways: false })
+    const overflow = await checkLayout(page, errors, failed, what)
     testInfo.annotations.push({ type: 'stair width', description: `${drawn.width} px on a ${width} px screen; the document scrolls sideways by ${overflow} px` })
-    console.log(`[visual] ${what}: the stair is drawn ${drawn.width} px wide; the document scrolls sideways by ${overflow} px (measured, not checked below the Pixel 7)`)
+    console.log(`[visual] ${what}: the stair is drawn ${drawn.width} px wide; the document scrolls sideways by ${overflow} px`)
   })
 }

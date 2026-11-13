@@ -198,7 +198,7 @@ import { readArtifact, readDailyBars } from '../db/repo.js'
 import { readMacro } from '../db/shared-repo.js'
 import { bookTag } from './alerts.js'
 import { coverageFor } from './coverage.js'
-import { releaseLine, trackedReleaseState, type ReleaseState } from './data/calendar.js'
+import { trackedReleaseState, type ReleaseState } from './data/calendar.js'
 import { driversView } from './data/drivers.js'
 import { SEASON_CENTRE_MONTH, ensoState } from './data/enso.js'
 import { readReleases, readSeries } from './data/repo.js'
@@ -1848,10 +1848,37 @@ function outlookStocksToUse(asset: AssetId, cut: string, when: string): { tercil
   return { tercile, note: `stocks-to-use: US ${num(latest.value, 4)} in the vintage of ${latest.ds}, the ${tercile} tercile of ${rows.length} visible vintages` }
 }
 
-/** One release flag: the last release, the next one (a placeholder says tentative) and the blackout. */
+/**
+ * An instant in a sentence the page shows: '10 Nov 2026 17:00 UTC' — the day zero-padded as the client's fmtDate prints
+ * dates, the seconds only when not :00, the date and the time with its zone each held together by no-break spaces (a
+ * line breaks only between them, never inside a date or between a time and its zone). A value that is not an ISO
+ * instant with a zone, or names a day or time that does not exist (Date.parse would roll 30 February into March), is
+ * returned as stored, never hidden or guessed. PURE.
+ */
+export function instantText(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/.exec(iso)
+  if (!m) return iso
+  const [y, mo, day, h, min, s] = [m[1], m[2], m[3], m[4], m[5], m[6] ?? '0'].map(Number)
+  const date = new Date(Date.UTC(y, mo - 1, day))
+  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== day || h > 23 || min > 59 || s > 59) return iso
+  const t = Date.parse(iso)
+  if (Number.isNaN(t)) return iso
+  const d = new Date(t)
+  const two = (n: number): string => String(n).padStart(2, '0')
+  const sec = d.getUTCSeconds()
+  const nb = '\u00a0'
+  return `${two(d.getUTCDate())}${nb}${MONTH_NAMES[d.getUTCMonth()]}${nb}${d.getUTCFullYear()} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}${sec ? `:${two(sec)}` : ''}${nb}UTC`
+}
+
+/**
+ * One release flag: the last release, the next one (a placeholder says tentative) and the blackout, in the words
+ * calendar.ts releaseLine gives a summary line, each instant read as a date, time and zone (instantText).
+ */
 function releaseFlagOf(name: string, s: ReleaseState): string {
-  const last = s.last ? `${s.last.label} out ${s.last.releaseAt}${s.last.tentative ? ' (tentative)' : ''}` : 'no earlier release in the calendar'
-  return `${name}: ${last}; ${releaseLine(s)}${s.inBlackout ? ' — within 24 h (blackout)' : ''}`
+  const when = (r: NonNullable<ReleaseState['next']>): string => `${instantText(r.releaseAt)}${r.tentative ? ' (tentative)' : ''}`
+  const last = s.last ? `${s.last.label} out ${when(s.last)}` : 'no earlier release in the calendar'
+  const next = s.next ? `next ${s.next.label} ${when(s.next)}` : 'no release scheduled'
+  return `${name}: ${last}; ${next}${s.inBlackout ? ' — within 24 h (blackout)' : ''}`
 }
 
 /** The WASDE and COT states at `now` (the current instant, or the start of a pinned as-of day) for an asset with a WASDE table / a COT market. */

@@ -24,6 +24,18 @@ const fva = outlook.fva as unknown as FvaStep[]
 const cfar = strategy.cfar!
 // 3- to 8-digit hex (#fff, #ffffff, #ffffff80): colours come from CSS variables only
 const HEX = /#[0-9a-f]{3,8}\b/i
+/** Matches the innermost element whose whole text (its children's included) is `text`: a term whose figures sit in spans of their own. */
+const wholeText =
+  (text: string) =>
+  (_: string, el: Element | null): boolean =>
+    el != null && el.textContent === text && [...el.children].every((c) => c.textContent !== text)
+/** Matches the innermost element whose whole text matches `re`: a server sentence whose figures sit in spans of their own. */
+const textMatching =
+  (re: RegExp) =>
+  (_: string, el: Element | null): boolean =>
+    el != null && re.test(el.textContent ?? '') && [...el.children].every((c) => !re.test(c.textContent ?? ''))
+/** The figure spans (a no-break span and nothing else) under an element, in reading order. */
+const figuresIn = (el: Element): string[] => [...el.querySelectorAll('span[class="whitespace-nowrap"]')].map((s) => s.textContent ?? '')
 
 describe('units (PURE)', () => {
   it('formats a derivation value in its own unit and ranks evidence with the contradicting chip first', () => {
@@ -175,26 +187,111 @@ describe('RecommendationCard', () => {
     expect(rows[2]).toHaveTextContent(/supports.*Nov → Mar seasonal move/)
     expect(rows[2]).not.toHaveTextContent('Modeled')
     expect(rows[3]).toHaveTextContent('+2 more')
-    // only the short stance word (and a Modeled flag) is a non-wrapping chip: the label, value and date wrap as text on a phone
-    for (const chip of evidence.querySelectorAll('.whitespace-nowrap')) expect(chip.textContent!.length).toBeLessThanOrEqual(12)
-    expect(screen.getByText(/The curve carries \$3\.4\/t to May/)).toBeInTheDocument()
+    // only a short stance chip, a Modeled flag and a figure (a date, an amount, a number with its unit) never wrap: the
+    // label and the value's words wrap as text on a phone, and no no-break run is longer than a figure may be (18)
+    for (const chip of evidence.querySelectorAll('.whitespace-nowrap')) expect(chip.textContent!.length).toBeLessThanOrEqual(18)
+    expect(screen.getByText(textMatching(/^AgainstThe curve carries \$3\.4\/t to May/))).toBeInTheDocument()
     expect(screen.getByText('80%')).toBeInTheDocument()
     expect(screen.getByText('strong agreement')).toBeInTheDocument()
     expect(screen.getByText('Validated')).toBeInTheDocument()
     // the card's Modeled chip plus one per modeled evidence row shown (carry, value)
     expect(screen.getAllByText('Modeled')).toHaveLength(3)
     expect(screen.getByText(/Requires Head of Procurement · Physical procurement authority · policy v1/)).toBeInTheDocument()
-    expect(screen.getByText('11 Nov 2026 → 15 Dec 2026')).toBeInTheDocument()
-    expect(screen.getByText(/3 tranches every 10 d, complete by 15 Dec 2026/)).toBeInTheDocument()
+    // the figures sit in no-break spans, so a term reads as one text across its elements
+    expect(screen.getByText(wholeText('11 Nov 2026 → 15 Dec 2026'))).toBeInTheDocument()
+    expect(screen.getByText(wholeText('3 tranches every 10 d, complete by 15 Dec 2026'))).toBeInTheDocument()
     // one signed compact format for the saving, its interval and the worst case
     expect(screen.getByText(/^\+₱9\.6M/)).toBeInTheDocument()
-    expect(screen.getByText('[−₱4.8M, +₱24M]')).toBeInTheDocument()
-    expect(screen.getByText('worst case −₱31.2M')).toBeInTheDocument()
+    expect(screen.getByText(wholeText('[−₱4.8M, +₱24M]'))).toBeInTheDocument()
+    expect(screen.getByText(wholeText('worst case −₱31.2M'))).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Send to committee' }))
     expect(onAction).toHaveBeenCalledWith('submit')
     // outside the assistant provider (print, tests) there is no "ask" link
     expect(screen.queryByRole('button', { name: /Ask the AI analyst/ })).toBeNull()
+  })
+
+  it('never breaks a figure inside: every figure of the term list is a no-break span, each range one atomic unit, the columns sized by the card (never narrower than 11rem)', () => {
+    render(<RecommendationCard recommendation={layer} onAction={vi.fn()} />)
+    const card = screen.getByRole('article')
+    const terms = card.querySelector(':scope > dl')!
+    // (a chip is a no-wrap span too: the figure spans carry that one class only)
+    const figures = figuresIn(terms)
+    // a sign and its currency, a number and its unit, a date: each one span (on paper '+₱513.2K' once broke after its sign)
+    expect(figures).toEqual(['12.0 kt', '8.0 kt', '16.0 kt', '11 Nov 2026', '15 Dec 2026', '10 d', '15 Dec 2026', '₱237.9M', '$3.7M', '63.65', '+₱9.6M', '−₱4.8M', '+₱24M', '−₱31.2M', '71.8%', '85%', '70–91%', '91%'])
+    // The columns follow the card, never the viewport: the card is a size container (the assistant panel or a narrow
+    // column narrows the card, not the screen) and its term list takes one column below 24rem, two from 24rem and three
+    // from 36rem — never one narrower than 11rem, the widest range — where viewport columns once overlapped the next term.
+    expect(card.className.split(' ')).toContain('@container')
+    expect(terms.className.split(' ')).toEqual(expect.arrayContaining(['grid', 'grid-cols-1', '@sm:grid-cols-2', '@xl:grid-cols-3']))
+    expect(terms.className).not.toMatch(/(^|\s)(sm|md|lg|xl):grid-cols-/)
+    // the ranges: muted and atomic (an inline block), so a range moves whole to the next line instead of splitting, on
+    // screen and on paper; never a no-wrap run that could outgrow its term
+    const ranges = [...terms.querySelectorAll('span.inline-block')]
+    expect(ranges.map((s) => s.textContent)).toEqual(['(8.0 kt – 16.0 kt)', '($3.7M at 63.65)', '[−₱4.8M, +₱24M]'])
+    for (const s of ranges) expect(s.className.split(' ').sort()).toEqual(['inline-block', 'text-muted'])
+    // the terms read exactly as before: only the markup changed
+    expect([...terms.querySelectorAll('dd')].map((d) => d.textContent)).toEqual([
+      '12.0 kt (8.0 kt – 16.0 kt)',
+      '11 Nov 2026 → 15 Dec 2026',
+      '3 tranches every 10 d, complete by 15 Dec 2026',
+      '₱237.9M ($3.7M at 63.65)',
+      '+₱9.6M [−₱4.8M, +₱24M]',
+      'worst case −₱31.2M',
+      '71.8% → target 85%',
+      'corridor 70–91% · P10 cap 91%',
+      '80%strong agreement',
+    ])
+    // the heading's tonnes and each evidence row's date hold together too, and so do the figures of each row's value
+    // (the server's sentence: '+$3.4/t', '63 %', '16 y'); the labels are left as served
+    expect(card.querySelector('h3 .num')!.className.split(' ')).toContain('whitespace-nowrap')
+    expect(card.querySelector('h3 .num')!.textContent).toBe('12.0 kt')
+    const evidence = within(card).getByRole('list', { name: 'Evidence' })
+    expect(figuresIn(evidence)).toEqual(['+$3.4/t', '$4.9/t', '06 Nov 2026', '06 Nov 2026', '+4.1 %', '63 %', '16 y', '06 Nov 2026'])
+  })
+
+  it('holds every figure inside the server’s four sentences on one line, each sentence reading exactly as served, its words wrapping as text', () => {
+    // the demo database's own sentences (milling wheat's committee card, Jan-27), the ones that broke mid-figure on paper
+    const served: RecommendationView = {
+      ...layer,
+      text: 'Layer in 47,226 t of Jan-27 milling wheat (M+2) at a fixed price (physical) in 2 tranches over 14 days; confidence low; expected saving vs ratable −PHP 196/t (CI −400…+11, n=138); worst case −PHP 986/t.',
+      counterArgument: 'ZCZ26 → ZCH27 spread vs physical carry — +5.12 USD/t over 3 months vs physical carry 12.43 USD/t (4.14 a month at USD/PHP 63.040): buy deferred paper',
+      evidence: [{ ...layer.evidence[0], label: 'Managed-money net position (SOYMEAL)', value: 'crowded long: net long 18.8 % of open interest, 81st percentile of 3 years (report 2026-11-03, published 2026-11-06)' }],
+      clips: [{ rule: 'authority', before: 47_226, after: 47_226, reason: '₱1.15 B notional (47,226 t × 383.34 USD/t, the budget known at the as-of, × 63.65 PHP/USD) needs the CFO: above the Head of Procurement’s ₱320.0 M limit; the M0-2 band names the Desk (buyer)' }],
+      allowedActions: [],
+      blockedReason: 'Barley malt has no listed future: no reference settle to price a draft (it is priced by supplier contract) — 2026-11-03',
+    }
+    render(<RecommendationCard recommendation={served} onAction={vi.fn()} />)
+    const card = screen.getByRole('article')
+    const text = screen.getByText(wholeText(served.text))
+    expect(figuresIn(text)).toEqual(['47,226 t', 'Jan-27', '2 tranches', '14 days', '−PHP 196/t', '−400…+11', '−PHP 986/t'])
+    const against = screen.getByText(wholeText(`Against${served.counterArgument}`))
+    expect(figuresIn(against)).toEqual(['+5.12 USD/t', '3 months', '12.43 USD/t', 'USD/PHP 63.040'])
+    const value = screen.getByText(wholeText(served.evidence[0].value))
+    expect(figuresIn(value)).toEqual(['18.8 %', '3 years', '2026-11-03', '2026-11-06'])
+    const clip = screen.getByText(wholeText(`Clipped by authority: 47.2 kt → 47.2 kt — ${served.clips[0].reason}`))
+    expect(figuresIn(clip)).toEqual(['₱1.15 B', '47,226 t', '383.34 USD/t', '63.65 PHP/USD', '₱320.0 M', 'M0-2'])
+    // every no-break run is a figure: short, never a phrase (the words between still wrap)
+    for (const s of figuresIn(card)) expect(s.length, s).toBeLessThanOrEqual(18)
+    // the label and the blocked reason are left as served: one text each, no spans
+    expect(screen.getByText('Managed-money net position (SOYMEAL):').children).toHaveLength(0)
+    expect(screen.getByText(served.blockedReason!).children).toHaveLength(0)
+  })
+
+  it('leaves a sentence without figures, a long unbroken string and an over-long match as plain text', () => {
+    const LONG = `proc_strategy_runs_7_${'ZCH27ZCK27ZCN27'.repeat(14)}_end`
+    render(<RecommendationCard recommendation={{ ...layer, text: `Layer in ${LONG}`, counterArgument: 'Hold: 1,234,567,890,123.5 USD/t is no figure to hold whole', evidence: [{ ...layer.evidence[0], value: LONG }], clips: [] }} />)
+    expect(screen.getByText(`Layer in ${LONG}`).children).toHaveLength(0)
+    expect(screen.getByText(LONG).children).toHaveLength(0)
+    // a match past 18 characters stays plain text, so a no-break run never outgrows a phone's card
+    expect(figuresIn(screen.getByText(wholeText('AgainstHold: 1,234,567,890,123.5 USD/t is no figure to hold whole')))).toEqual([])
+  })
+
+  it('holds a clip’s tonnes on one line, its reason (the server’s sentence) wrapping as text around its figures', () => {
+    const clipped = strategy.recommendations.find((r) => r.clips.length > 0) as unknown as RecommendationView
+    render(<RecommendationCard recommendation={clipped} onAction={vi.fn()} />)
+    const clip = screen.getByText(wholeText('Clipped by liquidity: 15.0 kt → 15.0 kt — not judged: no margin facility recorded'))
+    expect([...clip.querySelectorAll('span.whitespace-nowrap')].map((s) => s.textContent)).toEqual(['15.0 kt', '15.0 kt'])
   })
 
   it('says so instead of rendering an empty list when a recommendation carries no evidence', () => {

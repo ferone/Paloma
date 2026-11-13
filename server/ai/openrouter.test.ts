@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { chat, extractCitations, extractJson, httpErrorText } from './openrouter.js'
+import { chat, chatStream, extractCitations, extractJson, httpErrorText } from './openrouter.js'
 
 const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
 
@@ -56,6 +56,32 @@ describe('OpenRouter chat()', () => {
     const sent = JSON.parse(String((f.mock.calls[0] as unknown as [string, RequestInit])[1].body))
     expect(sent.max_tokens).toBe(16000)
     expect(sent.reasoning).toEqual({ max_tokens: 6400, exclude: true })
+  })
+
+  it('sends an Anthropic model no reasoning setting: OpenRouter would turn it into extended thinking with a 1,024-token floor and cut the reply', async () => {
+    const f = vi.fn(async () => ok({ choices: [{ message: { content: '{}' } }] }))
+    await chat([], { apiKey: 'k', model: 'anthropic/claude-sonnet-4.6', maxTokens: 1200, fetchImpl: f as unknown as typeof fetch })
+    const sent = JSON.parse(String((f.mock.calls[0] as unknown as [string, RequestInit])[1].body))
+    expect(sent.max_tokens).toBe(1200)
+    expect(sent).not.toHaveProperty('reasoning')
+    // the fallback model (Gemini thinks by default) keeps its cap
+    await chat([], { apiKey: 'k', model: 'google/gemini-2.5-flash', maxTokens: 1200, fetchImpl: f as unknown as typeof fetch })
+    const fallback = JSON.parse(String((f.mock.calls[1] as unknown as [string, RequestInit])[1].body))
+    expect(fallback.reasoning).toEqual({ max_tokens: 480, exclude: true })
+  })
+
+  it('streams to an Anthropic model without a reasoning setting too', async () => {
+    const body = new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'))
+        c.close()
+      },
+    })
+    const f = vi.fn(async () => new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }))
+    for await (const ev of chatStream([], { apiKey: 'k', model: 'anthropic/claude-sonnet-4.6', fetchImpl: f as unknown as typeof fetch })) void ev
+    const sent = JSON.parse(String((f.mock.calls[0] as unknown as [string, RequestInit])[1].body))
+    expect(sent).not.toHaveProperty('reasoning')
+    expect(sent.stream).toBe(true)
   })
 
   it('returns null without a key and never calls fetch', async () => {

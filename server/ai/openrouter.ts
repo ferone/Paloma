@@ -11,8 +11,12 @@ export const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models'
 /**
  * Reasoning ("thinking") models spend part of max_tokens before they write the
  * answer; uncapped, a long think can exhaust the budget and truncate the reply.
- * OpenRouter's unified `reasoning` setting caps the thinking share; models
- * without reasoning ignore it.
+ * OpenRouter's unified `reasoning` setting caps the thinking share. An
+ * Anthropic model does not think unless asked, and for it OpenRouter turns
+ * any reasoning budget into extended thinking with a floor of 1,024 tokens:
+ * inside the analyst's 1,200-token reading that left no room for the JSON
+ * (a paid reading cut off, 2026-11-14). So an anthropic/* model is sent no
+ * reasoning setting (sendsReasoning); every other model gets the cap.
  */
 export function reasoningBudget(maxTokens: number): { max_tokens: number; exclude: boolean } {
   return { max_tokens: Math.floor(maxTokens * 0.4), exclude: true }
@@ -122,7 +126,7 @@ export async function chat(messages: ChatMessage[], opts: ChatOpts): Promise<Cha
     messages,
     temperature: opts.temperature ?? 0.2,
     max_tokens: opts.maxTokens ?? 2000,
-    reasoning: reasoningBudget(opts.maxTokens ?? 2000),
+    ...(/^anthropic\//i.test(opts.model) ? {} : { reasoning: reasoningBudget(opts.maxTokens ?? 2000) }),
     // Ask OpenRouter to report the request's cost in usage.cost.
     usage: { include: true },
     ...(online ? { plugins: [{ id: 'web', max_results: opts.webResults ?? 3 }] } : {}),
@@ -204,7 +208,7 @@ export async function* chatStream(messages: ChatMessage[], opts: StreamOpts): As
     messages,
     temperature: opts.temperature ?? 0.2,
     max_tokens: opts.maxTokens ?? 1500,
-    reasoning: reasoningBudget(opts.maxTokens ?? 1500),
+    ...(/^anthropic\//i.test(opts.model) ? {} : { reasoning: reasoningBudget(opts.maxTokens ?? 1500) }),
     stream: true,
     usage: { include: true },
     ...(online ? { plugins: [{ id: 'web', max_results: opts.webResults ?? 3 }] } : {}),

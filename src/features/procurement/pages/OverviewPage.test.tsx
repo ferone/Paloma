@@ -281,6 +281,18 @@ describe('OverviewPage · panels', () => {
     expect(panel).toHaveTextContent('Alerts')
     expect(provenance(panel)).toBe('proc_alerts')
   })
+
+  it('says an operator remedy in the cockpit’s notes as where the fix lives, never an API path, a command or a series id', async () => {
+    const note =
+      'Sugar (domestic, SRA-regulated): no budget row for 2026-12 set on or before 2026-11-06 — POST /api/procurement/budgets/from-strip · Sugar (domestic, SRA-regulated) PH 2026-12: landed cost missing millsite, domestic — no SRA millsite point (PH_SUGAR_MILLSITE_COMPOSITE) on or before 2026-11-06 — run npm run proc:data'
+    serve = async () => ({ data: { ...base, provenance: { ...base.provenance, note } } })
+    renderPage()
+    const table = await cockpit()
+    const text = provenance(table.closest('section')!)
+    expect(text).toContain('no budget row for 2026-12 set on or before 2026-11-06 — build the budget in Settings › Procurement policy › Budgets from the strip')
+    expect(text).toContain('no SRA millsite point on or before 2026-11-06 — refresh the procurement data (Data Center › Jobs)')
+    expect(text).not.toMatch(/\/api\/|npm run|PH_SUGAR_MILLSITE_COMPOSITE/)
+  })
 })
 
 describe('OverviewPage · honest states', () => {

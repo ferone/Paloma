@@ -1,7 +1,7 @@
 import clsx from 'clsx'
 import type { ReactNode } from 'react'
 import { LADDER_LABEL, PERSONA_LABEL, PROC_COMMODITIES, type ProcAction } from '@shared/procurement'
-import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL, type EvidenceChip } from '@shared/procurement/strategy'
+import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL, reachableCoverage, type EvidenceChip } from '@shared/procurement/strategy'
 import type { RecommendationView } from '@shared/procurement-views'
 import { Button, Chip } from '../../../ui'
 import { VALIDATION_CHIP } from '../../../design/tokens'
@@ -118,6 +118,8 @@ export function RecommendationCard({ recommendation: r, onAction, pending = fals
   // Read-only without a handler: the "ask" link and the action buttons are both part of acting on the card.
   const assistant = onAction ? ctx : null
   const agreement = agreementTone(r.agreementScore)
+  // The corridor the engine applies: the stored coverage holds the band's own target and floor, which can sit above the cap.
+  const cover = reachableCoverage(r.coverage)
   const saving = r.expectedSavingVsRatablePhp
   return (
     <article className="@container rounded-lg border border-border bg-surface p-4" aria-label={`${RECOMMENDATION_ACTION_LABEL[r.action]} ${fmtKt(r.sizeT)} ${PROC_COMMODITIES[r.line].short} ${monthLabel(r.deliveryMonth)}`}>
@@ -198,14 +200,14 @@ export function RecommendationCard({ recommendation: r, onAction, pending = fals
         <div>
           <dt className="label">Coverage</dt>
           <dd className="num text-foreground">
-            <Fig>{fmtNum(r.coverage.current, 1)}%</Fig> → target <Fig>{fmtNum(r.coverage.target, 0)}%</Fig>
+            <Fig>{fmtNum(cover.current, 1)}%</Fig> → target <Fig>{fmtNum(cover.target, 0)}%</Fig>
           </dd>
           <dd className="text-2xs text-muted">
             corridor{' '}
             <Fig>
-              {fmtNum(r.coverage.min, 0)}–{fmtNum(r.coverage.max, 0)}%
+              {fmtNum(cover.min, 0)}–{fmtNum(cover.max, 0)}%
             </Fig>{' '}
-            · P10 cap <Fig>{fmtNum(r.coverage.p10Cap, 0)}%</Fig>
+            · P10 cap <Fig>{fmtNum(cover.p10Cap, 0)}%</Fig>
           </dd>
         </div>
         <div>

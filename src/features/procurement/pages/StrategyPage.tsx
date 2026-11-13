@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useState, type FormEvent, type ReactNode 
 import { useLocation } from 'react-router-dom'
 import { isModuleDisabled } from '@shared/api'
 import { PERSONA_LABEL, type Origin, type ProcAction, type ProcCommodityId } from '@shared/procurement'
-import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL, type StrategyBacktestResult } from '@shared/procurement/strategy'
+import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL, reachableCoverage, type StrategyBacktestResult } from '@shared/procurement/strategy'
 import type { ApprovalRow, CfarSide, CoverageGapRow, FxMode, LandedCostView, OriginComparisonRow, RecommendationView, StrategyView } from '@shared/procurement-views'
 import type { AssetId } from '@shared/universe'
 import { ModuleDisabledState } from '../../../app/ModuleGate'
@@ -267,7 +267,7 @@ function FoldedRow({ r }: { r: RecommendationView }) {
         <span className="num text-foreground">{monthLabel(r.deliveryMonth)}</span>
         <span className="font-medium text-foreground">{RECOMMENDATION_ACTION_LABEL[r.action]}</span>
         <span className="text-muted">
-          cover {h.pctText(r.coverage.current)} · target {h.pctText(r.coverage.target, 0)} · corridor {h.pctText(r.coverage.min, 0)}–{h.pctText(r.coverage.max, 0)}
+          cover {h.pctText(r.coverage.current)} · target {h.pctText(reachableCoverage(r.coverage).target, 0)} · corridor {h.pctText(reachableCoverage(r.coverage).min, 0)}–{h.pctText(r.coverage.max, 0)}
         </span>
       </div>
       {awaiting && (

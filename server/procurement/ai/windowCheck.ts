@@ -53,7 +53,7 @@
 import { createHash } from 'node:crypto'
 import type { AiModelsResponse } from '../../../shared/ai.js'
 import { PROC_COMMODITIES, commoditiesForAsset, monthOf, type ProcCommodityId } from '../../../shared/procurement.js'
-import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL, type EvidenceChip, type PolicyClip, type RecommendationAction } from '../../../shared/procurement/strategy.js'
+import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL, reachableCoverage, type EvidenceChip, type PolicyClip, type RecommendationAction } from '../../../shared/procurement/strategy.js'
 import {
   WINDOW_CHECK_CONFIDENCES,
   WINDOW_CHECK_INELIGIBLE,
@@ -192,7 +192,8 @@ const clipText = (c: PolicyClip): string => `- ${c.rule.replace(/_/g, ' ')}: ${t
 export function proposalText(rec: StoredRecommendation, focusLine: ProcCommodityId): string {
   const line = PROC_COMMODITIES[rec.commodity]
   const [lo, hi] = rec.tonnesRange
-  const cv = rec.coverage
+  // The corridor the engine applies (the stored coverage holds the band's own target and floor beside the capped max).
+  const cv = reachableCoverage(rec.coverage)
   const lines: string[] = [
     `${line.label}, delivery ${rec.deliveryMonth} (lead ${num(rec.lead, 0)} month${rec.lead === 1 ? '' : 's'} from the as-of month): the card of the strategy run as of ${rec.asOf}, inside policy v${rec.policyVersion}. MODELED: the rule engine's recommendation.`,
     rec.tag === 'DEMO' ? 'Book: DEMO book (fictional): the run sized the demo book, not a client book.' : 'Book: live book.',

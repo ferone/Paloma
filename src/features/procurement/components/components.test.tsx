@@ -211,6 +211,13 @@ describe('RecommendationCard', () => {
     expect(screen.queryByRole('button', { name: /Ask the AI analyst/ })).toBeNull()
   })
 
+  it('reads a capped month at its reachable target: the band target of 100 % over a 94 % P10 cap shows as target 94 %', () => {
+    render(<RecommendationCard recommendation={{ ...layer, coverage: { current: 0, target: 100, min: 90, max: 94, p10Cap: 94 } }} />)
+    expect(screen.getByText(wholeText('0.0% → target 94%'))).toBeInTheDocument()
+    expect(screen.getByText(wholeText('corridor 90–94% · P10 cap 94%'))).toBeInTheDocument()
+    expect(screen.queryByText(/target 100%/)).toBeNull()
+  })
+
   it('never breaks a figure inside: every figure of the term list is a no-break span, each range one atomic unit, the columns sized by the card (never narrower than 11rem)', () => {
     render(<RecommendationCard recommendation={layer} onAction={vi.fn()} />)
     const card = screen.getByRole('article')

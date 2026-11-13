@@ -144,6 +144,8 @@ export function coverageGapAt(cell: CoverageCell, protectedT: number, awaitingT 
     gapToTargetT: gapToTarget * cell.r50,
     gapToMaxT: gapToMax * cell.r50,
     minTopUpT: minTopUp * cell.r50,
+    // The band's own target and min beside the effective max: the coverage chip quotes them and says when the cap holds
+    // them; a reader that shows one corridor shows the reachable one (reachableCoverage in shared/procurement/strategy).
     pct: { current: current * 100, target: cell.band.targetPct, min: cell.band.minPct, max: cell.effectiveMaxPct, p10Cap: cell.p10CapPct },
   }
 }

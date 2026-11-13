@@ -1,7 +1,8 @@
 import { ANALYST_LIMITS } from '@shared/analyst'
 import { BUSINESS_UNITS, FIGURE_STATE_LABEL, PERSONA_LABEL, PROC_COMMODITIES, isPersona, type Actor, type BusinessUnitId, type CoverageBreach, type CoverageStatus, type FigureState, type Persona, type ProcCommodityId } from '@shared/procurement'
 import { FVA_STEPS, MIN_SCORED_ORIGINS, OUTLOOK_HEADLINE_BUCKET, priceRunLine, validationStatus, type LeaderboardRow, type ValidationStatus } from '@shared/procurement/forecast'
-import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL } from '@shared/procurement/strategy'
+import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL, reachableCoverage } from '@shared/procurement/strategy'
+import { plainRemedies } from '../procurement/remedies'
 import type {
   ApprovalRow,
   AssetId,
@@ -844,7 +845,7 @@ function strategyCardText(r: RecommendationView, backtest: StrategyView['backtes
     `- ${monthLabel(r.deliveryMonth)}: ${RECOMMENDATION_ACTION_LABEL[r.action]}${r.sizeT > 0 ? ` ${fmtKt(r.sizeT)} (${fmtKt(r.sizeRangeT[0])} – ${fmtKt(r.sizeRangeT[1])})` : ''}${r.instrument !== 'none' ? `, ${STRATEGY_INSTRUMENT_LABEL[r.instrument]}` : ''}, ${r.confidence} confidence`,
     `validation: ${plainSentence(sh.validationNote(r, backtest))}`,
     forecast ? `forecast: ${forecast}` : '',
-    `cover ${sh.pctText(r.coverage.current)} → target ${sh.pctText(r.coverage.target, 0)}${awaiting ? `, counting ${awaiting}` : ''}`,
+    `cover ${sh.pctText(r.coverage.current)} → target ${sh.pctText(reachableCoverage(r.coverage).target, 0)}${awaiting ? `, counting ${awaiting}` : ''}`,
     unfixed ? lowerFirst(unfixed) : '',
     saving.value != null ? `saving vs ratable ${phpSigned(saving.value)}${saving.ciLow != null && saving.ciHigh != null ? ` [${phpSigned(saving.ciLow)}, ${phpSigned(saving.ciHigh)}]` : ''}` : 'saving vs ratable n/a',
     tranches ?? '',
@@ -1108,9 +1109,12 @@ export function reportNotesUnder(d: Pick<CommitteeReportView, 'provenance'>, hea
     .map((n) => n.slice(h.length + 2))
 }
 
-/** A server sentence as printed: backticks dropped, trimmed, a capital first letter. */
+/**
+ * A server sentence as printed for the committee: backticks dropped, an operator remedy (an API path, an npm command)
+ * said as where the fix lives (remedies.ts), trimmed, a capital first letter.
+ */
 export function reportSentence(s: string): string {
-  const t = plainSentence(s).trim()
+  const t = plainRemedies(plainSentence(s)).trim()
   return t ? `${t.charAt(0).toUpperCase()}${t.slice(1)}` : t
 }
 

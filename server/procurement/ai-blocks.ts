@@ -811,7 +811,7 @@ export function requirementsCoverageBlock(i: RequirementsCoverageInput): Context
       return ms.length ? `${statusWord(s)} ${within(ms, 60, ', ', 'month')}` : ''
     }
     const flagged = (['below_min', 'above_max', 'capped', 'no_band'] as const).map(list).filter(Boolean)
-    const next = l.first.slice(0, 3).map((c) => `${c.month} ${pct(c.pct.priceProtected)} (corridor ${pct(c.effectiveMinPct)}–${pct(c.effectiveMaxPct)}, target ${pct(c.band?.targetPct)})`)
+    const next = l.first.slice(0, 3).map((c) => `${c.month} ${pct(c.pct.priceProtected)} (corridor ${pct(c.effectiveMinPct)}–${pct(c.effectiveMaxPct)}, target ${pct(c.band == null ? null : c.effectiveMaxPct == null ? c.band.targetPct : Math.min(c.band.targetPct, c.effectiveMaxPct))})`)
     return [{ text: `${label(line)} by month: ${flagged.length ? `${flagged.join('; ')}; ` : ''}${next.join(', ')}.`, keep: 'detail' as const }]
   })
   const share = v.nationalShare.map((r) => `${label(r.line)} SMC central ${kt(r.smcCentralT)}${r.derivationId ? ' MODELED' : ''} of ${kt(r.nationalT)} national (${r.nationalLabel}) = ${pct(r.sharePct, 1)}`)

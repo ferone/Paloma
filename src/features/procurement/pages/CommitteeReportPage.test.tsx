@@ -395,9 +395,9 @@ describe('CommitteeReportPage', () => {
     // under their block
     expect(sectionOf('Forecast scorecard')).toHaveTextContent('Sugar (domestic, SRA-regulated): needs 96 months of contract history; 95 available')
     expect(sectionOf('Decisions for the committee')).toHaveTextContent('Card #52 (Barley malt Feb ’27) has no notional: its run could not price it')
-    // the Notes keep what no figure or block takes, whole
+    // the Notes keep what no figure or block takes, whole — an operator remedy said as where the fix lives
     expect(within(sectionOf('Notes')).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
-      'Period: no WASDE vintage published before 2026-11-12 is stored — run npm run proc:data -- source=wasde',
+      'Period: no WASDE vintage published before 2026-11-12 is stored — refresh the procurement data (Data Center › Jobs)',
       'Mark: an unknown head stays among the notes',
     ])
     // each sentence once on the page; the PPV reason twice, under the six numbers' dash and as the bridge's empty state
@@ -534,6 +534,30 @@ describe('CommitteeReportPage', () => {
     expect(links.map((a) => a.getAttribute('href'))).toEqual(['/procurement/strategy#rec-3', '/procurement/strategy#rec-27', '/procurement/strategy#rec-39'])
     for (const a of links) expect(a).toHaveClass('no-print')
     expect(post).not.toHaveBeenCalled()
+  })
+
+  it('prints a policy row that changed nothing beneath its card as "<Rule>: <reason>", never "Clipped by …: X → X"; a clip that changed the tonnes stays on the card', async () => {
+    const base = reportView()
+    const routed = 'needs the CFO: above the Head of Procurement’s ₱320 M limit — authority routes the approval, it never shrinks the size'
+    const capped = 'the P10 cap binds at 94 % of P50'
+    const clips = [
+      { rule: 'p10cap' as const, before: 40_000, after: 36_745, reason: capped },
+      { rule: 'authority' as const, before: 36_745, after: 36_745, reason: routed },
+    ]
+    serveReport = async () => ({ data: reportView({ decisions: base.decisions.map((d, i) => (i === 0 ? { ...d, clips } : d)) }) })
+    renderReport()
+    await masthead()
+    const section = sectionOf('Decisions for the committee')
+    const [first] = within(section).getAllByRole('article')
+    // the binding clip stays on the card with its tonnes; the routed one is not a clip at all
+    expect(within(first).getByText(/Clipped by p10cap:/)).toBeInTheDocument()
+    expect(within(section).queryByText(/Clipped by authority/)).toBeNull()
+    // one policy list, under the first card only (the other cards carry no policy rows)
+    const lists = section.querySelectorAll<HTMLElement>('dl[aria-label^="Policy of recommendation"]')
+    expect(lists).toHaveLength(1)
+    expect(lists[0]).toHaveAttribute('aria-label', 'Policy of recommendation 3')
+    expect(within(lists[0]).getByText('Authority')).toBeInTheDocument()
+    expect(within(lists[0]).getByText(routed)).toBeInTheDocument()
   })
 
   it('draws one coverage ladder per line, in percent of the P50 requirement, each in a paper-wide figure', async () => {

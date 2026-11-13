@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import clsx from 'clsx'
 import { isModuleDisabled } from '@shared/api'
@@ -41,6 +41,7 @@ import { RecommendationCard } from '../components/RecommendationCard'
 import { TIER_TONE, fmtByUnit } from '../components/units'
 import { GATE_LABEL, GATE_RULE, GATE_TONE, isThin, lineLabel } from './outlook-helpers'
 import { DEMO_CAVEAT, SEED_COMMAND, ppvSign } from './overview-helpers'
+import { bindingClip, policyNotes } from './strategy-helpers'
 
 // The procurement committee report (Stage 11): one printable page, outside the procurement layout
 // (no section tabs, commodity switch or derivation drawer), on InvestorReportPage's pattern — an
@@ -356,15 +357,31 @@ function Decisions({ v }: { v: CommitteeReportView }) {
         <p className="text-sm text-muted">No decision to put to the committee: the latest strategy runs hold no buy-now or layer card.</p>
       ) : (
         <ol className="space-y-5">
-          {v.decisions.map((r, i) => (
-            <li key={r.id} className="break-inside-avoid">
-              <div className="label mb-1.5">Decision {i + 1}</div>
-              <RecommendationCard recommendation={r} />
-              <Link to={`/procurement/strategy#rec-${r.id}`} onClick={() => setAsset(r.asset)} className="no-print mt-1.5 inline-block text-2xs text-muted underline underline-offset-2 hover:text-brand">
-                Open on the Strategy page
-              </Link>
-            </li>
-          ))}
+          {v.decisions.map((r, i) => {
+            // As on the Strategy page: the card keeps the clips that changed its tonnes ('Clipped by …: before → after');
+            // a policy row that changes nothing (authority routes the approval) prints beneath it as '<Rule>: <reason>'.
+            const policy = policyNotes(r)
+            const card = policy.length > 0 ? { ...r, clips: r.clips.filter(bindingClip) } : r
+            return (
+              <li key={r.id} className="break-inside-avoid">
+                <div className="label mb-1.5">Decision {i + 1}</div>
+                <RecommendationCard recommendation={card} />
+                {policy.length > 0 && (
+                  <dl className="ml-2 mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-l-2 border-border pl-3 text-xs" aria-label={`Policy of recommendation ${r.id}`}>
+                    {policy.map((p) => (
+                      <Fragment key={p.rule}>
+                        <dt className="label pt-px">{p.label}</dt>
+                        <dd className="text-muted">{p.reason}</dd>
+                      </Fragment>
+                    ))}
+                  </dl>
+                )}
+                <Link to={`/procurement/strategy#rec-${r.id}`} onClick={() => setAsset(r.asset)} className="no-print mt-1.5 inline-block text-2xs text-muted underline underline-offset-2 hover:text-brand">
+                  Open on the Strategy page
+                </Link>
+              </li>
+            )
+          })}
         </ol>
       )}
     </section>

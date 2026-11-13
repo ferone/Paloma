@@ -78,6 +78,19 @@ export interface Recommendation {
   provenance: Provenance
 }
 
+/** A recommendation's coverage figures, percent of the month's P50 requirement. */
+export type RecommendationCoverage = Recommendation['coverage']
+
+/**
+ * A card's target and corridor as the engine applies them. The stored coverage holds the band's own target and minimum
+ * beside the effective maximum (the coverage chip quotes them and says when the P10 cap holds them), so a capped month
+ * read "target 100 %" beside "P10 cap 94 %" wherever one corridor is shown; this caps both at the effective maximum, the
+ * target and the floor the engine sized against. PURE.
+ */
+export function reachableCoverage(c: RecommendationCoverage): RecommendationCoverage {
+  return { ...c, target: Math.min(c.target, c.max), min: Math.min(c.min, c.max) }
+}
+
 export type StrategyId = 'ratable' | 'budget_lock' | 'ladder_time' | 'ladder_model' | 'perfect_foresight'
 export const STRATEGY_LABEL: Record<StrategyId, string> = {
   ratable: 'Ratable (buy evenly)',

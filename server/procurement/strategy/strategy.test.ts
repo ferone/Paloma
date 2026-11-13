@@ -1401,6 +1401,8 @@ describe('runStrategy (service.ts)', () => {
     seedRequirements('corn', 'bmeg')
     // A flat 400 history and ZCZ26 at 600: value at the 100th percentile (restrict), so Mar-27 tops up to its minimum through a call.
     seedCornMarket(() => 400, 600, 610)
+    // The policy row is stamped by SQLite's real clock; pin it to the test's as-of so the budget set a second later is known by then (as views.test.ts does).
+    getDb().prepare('UPDATE proc_policy_versions SET set_at = ? WHERE version = 1').run(`${AS_OF}T00:00:00Z`)
     const setAt = new Date(Date.parse(`${listPolicyVersions()[0].setAt.replace(' ', 'T').replace(/Z?$/, 'Z')}`) + 1_000).toISOString().replace(/\.\d{3}Z$/, 'Z')
     upsertBudgets([{ id: 'BUD-TEST-corn-2027-03', fiscalYear: 2027, version: 1, commodity: 'corn', month: '2027-03', budgetUsdT: 300, budgetPhpT: 300 * 63.65, fxAssumption: 63.65, components: { route: 'import', steps: [{ key: 'contract_price', usdT: 290 }], fobUsdT: 290 } as never, setAt, setBy: 'test', tag: 'live' }])
     await runStrategy(NOOP, { asOf: AS_OF, today: AS_OF, line: 'corn', paths: 200 })
@@ -1453,6 +1455,8 @@ describe('runStrategy (service.ts)', () => {
     seedRequirements('corn', 'bmeg')
     // Value at the 100th percentile (restrict) and the curve under storage: S −1.5, a wait whose top-up goes through a call.
     seedCornMarket(() => 400, 600, 610)
+    // The policy row is stamped by SQLite's real clock; pin it to the test's as-of so the budget set a second later is known by then (as views.test.ts does).
+    getDb().prepare('UPDATE proc_policy_versions SET set_at = ? WHERE version = 1').run(`${AS_OF}T00:00:00Z`)
     const setAt = new Date(Date.parse(`${listPolicyVersions()[0].setAt.replace(' ', 'T').replace(/Z?$/, 'Z')}`) + 1_000).toISOString().replace(/\.\d{3}Z$/, 'Z')
     upsertBudgets([{ id: 'BUD-TEST-corn-2027-03', fiscalYear: 2027, version: 1, commodity: 'corn', month: '2027-03', budgetUsdT: 300, budgetPhpT: 300 * 63.65, fxAssumption: 63.65, components: { route: 'import', steps: [{ key: 'contract_price', usdT: 290 }], fobUsdT: 290 } as never, setAt, setBy: 'test', tag: 'live' }])
     // An earlier Mar-27 call of 100 lots at delta 0.5 (hedgeRow), awaiting approval: its cover is counted, its notional held.
@@ -1490,6 +1494,8 @@ describe('runStrategy (service.ts)', () => {
     seedRequirements('corn', 'bmeg')
     // Value at the 100th percentile (restrict) and the curve under storage: S −1.5, a wait whose top-up goes through a call.
     seedCornMarket(() => 400, 600, 610)
+    // The policy row is stamped by SQLite's real clock; pin it to the test's as-of so the budget set a second later is known by then (as views.test.ts does).
+    getDb().prepare('UPDATE proc_policy_versions SET set_at = ? WHERE version = 1').run(`${AS_OF}T00:00:00Z`)
     const setAt = new Date(Date.parse(`${listPolicyVersions()[0].setAt.replace(' ', 'T').replace(/Z?$/, 'Z')}`) + 1_000).toISOString().replace(/\.\d{3}Z$/, 'Z')
     upsertBudgets([{ id: 'BUD-TEST-corn-2027-03', fiscalYear: 2027, version: 1, commodity: 'corn', month: '2027-03', budgetUsdT: 300, budgetPhpT: 300 * 63.65, fxAssumption: 63.65, components: { route: 'import', steps: [{ key: 'contract_price', usdT: 290 }], fobUsdT: 290 } as never, setAt, setBy: 'test', tag: 'live' }])
     // 50,000 t of Mar-27 already fixed (approved): the top-up to the 70 % minimum is 20,000 t of cover.

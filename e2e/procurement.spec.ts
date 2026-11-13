@@ -403,15 +403,23 @@ test.describe('procurement', () => {
       await form.getByLabel('Reason').fill('e2e: executed through SMC treasury')
       await form.getByRole('button', { name: 'Confirm' }).click()
       await expect(page.getByText(new RegExp(`^Execute recorded for #${id} as Treasury`))).toBeVisible()
+      // Executed is terminal, but the row the persona just acted on stays in view under Open (the tab's default) with its
+      // new state until the filter changes: executed, no longer open, no button, and the chain said to have ended.
+      await expect(row.getByText('executed', { exact: true })).toBeVisible()
+      await expect(row.getByText('no longer open', { exact: true })).toBeVisible()
+      await expect(row.getByText('No further action: executed', { exact: true })).toBeVisible()
+      await expect(row.locator('button')).toHaveCount(0)
     }
 
-    // Executed is terminal: the item leaves the Open filter (the tab's default) and reads executed under All, decided by the
-    // CFO; the forward itself is now open.
-    await expect(row).toHaveCount(0)
-    await page.getByRole('group', { name: 'Approval state' }).getByRole('button', { name: 'All', exact: true }).click()
+    // Under All the item reads executed, decided by the CFO, with no button; the forward itself is now open.
+    const states = page.getByRole('group', { name: 'Approval state' })
+    await states.getByRole('button', { name: 'All', exact: true }).click()
     await expect(row.getByText('executed', { exact: true })).toBeVisible()
     await expect(row.locator('button')).toHaveCount(0)
     expect(await approvalAs(page, id, 'treasury')).toMatchObject({ state: 'executed', decidedBy: 'cfo', allowedActions: [], subject: { id: FX_HEDGE, status: 'open' } })
+    // The filter changed, so the executed item is no longer kept: back under Open it is gone.
+    await states.getByRole('button', { name: 'Open', exact: true }).click()
+    await expect(row).toHaveCount(0)
     await page.waitForLoadState('networkidle').catch(() => {})
     expect(errors, 'console errors').toEqual([])
   })
@@ -722,6 +730,30 @@ test.describe('procurement', () => {
     await expect(ppv.getByText(/^No contract delivered in FY\d{4} up to \d{4}-\d{2}/)).toBeVisible()
     await expect(sources.getByText(inputs, { exact: true })).toBeHidden()
     await expect(sources.getByText(`${inputs}, each with its source, in the app under this figure.`, { exact: true })).toBeVisible()
+    // The paper is A4 whatever the print dialog starts on: the article is the named page `committee`, which the compiled
+    // stylesheet sizes A4 (src/styles/index.css @page committee; vitest never compiles CSS, so it is read here); the
+    // forecast scorecard prints whole, its heading never at a sheet's foot without a row.
+    const paper = await page.evaluate(() => {
+      const rules: string[] = []
+      const walk = (list: CSSRuleList) => {
+        for (const r of Array.from(list)) {
+          if (r instanceof CSSPageRule) rules.push(`${r.selectorText}|${r.style.getPropertyValue('size')}|${r.style.getPropertyValue('margin')}`)
+          else if ('cssRules' in r) walk((r as CSSGroupingRule).cssRules)
+        }
+      }
+      for (const s of Array.from(document.styleSheets)) {
+        try {
+          walk(s.cssRules)
+        } catch {
+          // a stylesheet from another origin cannot be read; the app's own sheet can
+        }
+      }
+      const article = document.querySelector('h1')?.closest('article')
+      return { page: article ? getComputedStyle(article).getPropertyValue('page') : null, rules }
+    })
+    expect(paper.page).toBe('committee')
+    expect(paper.rules).toContain('committee|a4|14mm')
+    await expect(page.getByRole('region', { name: 'Forecast scorecard' })).toHaveCSS('break-inside', 'avoid')
     await page.emulateMedia({ media: 'screen' })
 
     // Leaving the report shows the saved theme again (dark, the default) and the switch returns; still nothing written.

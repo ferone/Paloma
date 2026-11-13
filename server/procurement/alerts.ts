@@ -6,7 +6,12 @@
 //   p10_cap / hedge_ceiling come from `cell.breaches` (judged against the EFFECTIVE corridor) and
 //   `coverage_capped` from the status. A capped cell inside its lowered corridor raises the info
 //   only; one under the lowered floor raises the info and the breach. The top-up target named by
-//   every message and payload is the effective minimum, never the band minimum the P10 cap lowered.
+//   every message and payload is the effective minimum, never the band minimum the P10 cap lowered,
+//   and a maximum the P10 cap lowered is named as such.
+// - Two percentages a message compares print with the same decimals: one, or as many more as it
+//   takes for figures that differ to read apart (pctApart, at most four) — a breach never reads
+//   '95.0 % exceeds the P10 cap of 95.0 %'. A breach over or under a limit also says its tonnes
+//   ('by 2 t', '2 t over', '4 t to fix'; 'less than 1 t' for a fraction). Wording only: no tolerance.
 // - The time trigger fires for a cell of the next two months (M0-2) sitting under its effective
 //   floor when the as-of is within hardRules.timeTriggerBizDays business days (Mon–Fri, no holiday
 //   calendar) of the end of the as-of month: the ratable top-up deadline the hard rule names.
@@ -138,9 +143,29 @@ type Firing = Omit<AlertInput, 'raisedAt' | 'tag'>
 const today = (): string => new Date().toISOString().slice(0, 10)
 const label = (c: ProcCommodityId): string => PROC_COMMODITIES[c].label
 const key = (kind: AlertKind, line: ProcCommodityId | null, third: string | null): string => `${kind}:${line ?? ''}:${third ?? ''}`
-const pct = (x: number | null | undefined): string => (x == null ? '—' : `${x.toFixed(1)} %`)
+const pctAt = (x: number | null | undefined, dp: number): string => (x == null ? '—' : `${x.toFixed(dp)} %`)
+const pct = (x: number | null | undefined): string => pctAt(x, 1)
 const tonnes = (t: number): string => `${Math.round(t).toLocaleString('en-US')} t`
+/** Tonnes over or short of a limit: whole tonnes, or 'less than 1 t' for a positive fraction that would print as 0 t. */
+const tonnesBy = (t: number): string => (t > 0 && Math.round(t) === 0 ? 'less than 1 t' : tonnes(t))
 const usd = (x: number): string => `US$${Math.round(x).toLocaleString('en-US')}`
+
+/** The most decimals a compared percentage prints with: a float hair beyond them stays tied, and the tonnes say the rest. */
+const MAX_PCT_DECIMALS = 4
+
+/** The decimals two compared percentages print with: one, or as many more (up to MAX_PCT_DECIMALS) as figures that differ need to print differently. PURE. */
+function apartDecimals(a: number | null | undefined, b: number | null | undefined): number {
+  if (a == null || b == null || !Number.isFinite(a) || !Number.isFinite(b) || a === b) return 1
+  let dp = 1
+  while (dp < MAX_PCT_DECIMALS && a.toFixed(dp) === b.toFixed(dp)) dp++
+  return dp
+}
+
+/** Two percentages a message compares, at the same decimals (apartDecimals): '95.02 %' against '95.00 %', never '95.0 %' against '95.0 %'. PURE. */
+export function pctApart(a: number | null | undefined, b: number | null | undefined): [string, string] {
+  const dp = apartDecimals(a, b)
+  return [pctAt(a, dp), pctAt(b, dp)]
+}
 
 /** Pesos for a summary line or a message: ₱1.23 B, ₱45.6 M, ₱12,345. */
 export function formatPhp(x: number): string {
@@ -221,36 +246,49 @@ function cellFirings(ladder: CoverageLadder, policy: ProcPolicy, bizDaysLeft: nu
     const at = `${label(line)} ${c.month}`
     const figures = cellFigures(c)
     const lowered = c.status === 'capped' || (c.band != null && c.effectiveMinPct != null && c.effectiveMinPct < c.band.minPct)
-    const floor = lowered ? `${pct(c.effectiveMinPct)} effective minimum (the ${c.bucket} band minimum of ${pct(c.band?.minPct)} lowered by the P10 cap)` : `${pct(c.effectiveMinPct)} minimum of the ${c.bucket} band`
+    // The floor and the maximum as a message words them, each around the figure text its comparison printed (pctApart).
+    const floorOf = (min: string): string => (lowered ? `${min} effective minimum (the ${c.bucket} band minimum of ${pct(c.band?.minPct)} lowered by the P10 cap)` : `${min} minimum of the ${c.bucket} band`)
+    const loweredMax = c.band != null && c.effectiveMaxPct != null && c.effectiveMaxPct < c.band.maxPct
+    const maxOf = (max: string): string => (loweredMax ? `${max} effective maximum (the ${c.bucket} band maximum of ${pct(c.band?.maxPct)} lowered by the P10 cap)` : `${max} maximum of the ${c.bucket} band`)
+    const [coverVsMin, minText] = pctApart(c.pct.priceProtected, c.effectiveMinPct)
     const row = (kind: AlertKind, severity: Alert['severity'], message: string, extra: Record<string, unknown> = {}): Firing => ({ kind, severity, commodity: line, month: c.month, dedupeKey: key(kind, line, c.month), message, payload: { ...figures, ...extra } })
 
     if (c.status === 'capped') {
-      out.push(row('coverage_capped', 'info', `${at}: the P10 cap (${pct(c.p10CapPct)}) sits below the ${c.bucket} band minimum (${pct(c.band?.minPct)}) — the corridor is lowered to ${pct(c.effectiveMinPct)}–${pct(c.effectiveMaxPct)}; not a breach by itself`))
+      // the lowered corridor is the cap itself, so it prints at the decimals that tell the cap from the band minimum
+      const dp = apartDecimals(c.p10CapPct, c.band?.minPct)
+      out.push(row('coverage_capped', 'info', `${at}: the P10 cap (${pctAt(c.p10CapPct, dp)}) sits below the ${c.bucket} band minimum (${pctAt(c.band?.minPct, dp)}) — the corridor is lowered to ${pctAt(c.effectiveMinPct, dp)}–${pctAt(c.effectiveMaxPct, dp)}; not a breach by itself`))
     }
     if (c.breaches.includes('below_min')) {
-      out.push(row('coverage_below_min', 'breach', `${at}: price-protected ${pct(c.pct.priceProtected)} of P50 is below the ${floor} — ${tonnes(shortfallT(c))} to fix`, { targetPct: c.effectiveMinPct, shortfallT: shortfallT(c) }))
+      out.push(row('coverage_below_min', 'breach', `${at}: price-protected ${coverVsMin} of P50 is below the ${floorOf(minText)} — ${tonnesBy(shortfallT(c))} to fix`, { targetPct: c.effectiveMinPct, shortfallT: shortfallT(c) }))
     }
     if (c.breaches.includes('above_max')) {
-      out.push(row('coverage_above_max', 'watch', `${at}: price-protected ${pct(c.pct.priceProtected)} of P50 exceeds the ${pct(c.effectiveMaxPct)} maximum of the ${c.bucket} band`, { excessT: Math.max(0, c.priceProtectedT - ((c.effectiveMaxPct ?? 0) / 100) * c.r50) }))
+      const excessT = Math.max(0, c.priceProtectedT - ((c.effectiveMaxPct ?? 0) / 100) * c.r50)
+      const [cover, maxText] = pctApart(c.pct.priceProtected, c.effectiveMaxPct)
+      out.push(row('coverage_above_max', 'watch', `${at}: price-protected ${cover} of P50 exceeds the ${maxOf(maxText)} — ${tonnesBy(excessT)} over`, { excessT }))
     }
     if (c.breaches.includes('p10_cap')) {
-      out.push(row('p10_cap_breach', 'breach', `${at}: price-protected ${pct(c.pct.priceProtected)} of P50 exceeds the P10 cap of ${pct(c.p10CapPct)} (${tonnes(c.r10)} low case) — hard rule, never overridable`, { excessT: Math.max(0, c.priceProtectedT - c.r10) }))
+      const excessT = Math.max(0, c.priceProtectedT - c.r10)
+      const [cover, capText] = pctApart(c.pct.priceProtected, c.p10CapPct)
+      out.push(row('p10_cap_breach', 'breach', `${at}: price-protected ${cover} of P50 (${tonnes(c.priceProtectedT)}) exceeds the P10 cap of ${capText} (${tonnes(c.r10)} low case) by ${tonnesBy(excessT)} — hard rule, never overridable`, { excessT }))
     }
     const ceiling = policy.hedgeCeilingPct[line]
     if (c.breaches.includes('hedge_ceiling') && ceiling) {
+      const excessT = Math.max(0, c.derivativeT - (ceiling.pct / 100) * c.r50)
+      const [cover, ceilingText] = pctApart(c.pct.derivative, ceiling.pct)
       out.push(
-        row('hedge_ceiling', 'breach', `${at}: derivative cover ${pct(c.pct.derivative)} of P50 exceeds the hedge ceiling (${ceiling.basis}) of ${ceiling.pct} % — ${ceiling.source}`, {
+        row('hedge_ceiling', 'breach', `${at}: derivative cover ${cover} of P50 exceeds the hedge ceiling (${ceiling.basis}) of ${ceilingText} by ${tonnesBy(excessT)} — ${ceiling.source}`, {
           ceilingPct: ceiling.pct,
           ceilingBasis: ceiling.basis,
           ceilingSource: ceiling.source,
           includesPhysicalForwards: ceiling.includesPhysicalForwards,
           derivativeT: c.derivativeT,
+          excessT,
         }),
       )
     }
     if (c.monthsAhead <= TIME_TRIGGER_MONTHS && c.effectiveMinPct != null && c.pct.priceProtected < c.effectiveMinPct && bizDaysLeft <= policy.hardRules.timeTriggerBizDays) {
       out.push(
-        row('time_trigger', 'watch', `${at}: ${bizDaysLeft} business day${bizDaysLeft === 1 ? '' : 's'} to month end and cover is ${pct(c.pct.priceProtected)} against the ${floor} — top up ${tonnes(shortfallT(c))} to ${pct(c.effectiveMinPct)}`, {
+        row('time_trigger', 'watch', `${at}: ${bizDaysLeft} business day${bizDaysLeft === 1 ? '' : 's'} to month end and cover is ${coverVsMin} against the ${floorOf(minText)} — top up ${tonnesBy(shortfallT(c))} to ${minText}`, {
           targetPct: c.effectiveMinPct,
           topUpT: shortfallT(c),
           bizDaysLeft,
@@ -277,13 +315,14 @@ function originFiring(line: ProcCommodityId, asOfMonth: string, policy: ProcPoli
   const [origin, own] = [...byOrigin.entries()].sort((a, b) => sumT(b[1]) - sumT(a[1]))[0]
   const share = sumT(own) / totalT
   if (share <= policy.hardRules.originMaxShare) return null
+  const [shareText, limitText] = pctApart(100 * share, 100 * policy.hardRules.originMaxShare)
   return {
     kind: 'origin_concentration',
     severity: 'watch',
     commodity: line,
     month: null,
     dedupeKey: key('origin_concentration', line, null),
-    message: `${label(line)}: ${origin} supplies ${pct(100 * share)} of the ${tonnes(totalT)} contracted for ${asOfMonth}–${to} (approved and open), above the ${pct(100 * policy.hardRules.originMaxShare)} origin limit`,
+    message: `${label(line)}: ${origin} supplies ${shareText} of the ${tonnes(totalT)} contracted for ${asOfMonth}–${to} (approved and open), above the ${limitText} origin limit`,
     payload: { origin, sharePct: 100 * share, tonnes: sumT(own), totalT, maxSharePct: 100 * policy.hardRules.originMaxShare, from: asOfMonth, to, contractIds: own.map((c) => c.id) },
   }
 }
@@ -296,13 +335,14 @@ function budgetFiring(asOf: string, policy: ProcPolicy): Firing | null {
   const bar = mark?.risk.budgetAtRisk
   if (!mark || bar == null || bar <= policy.hardRules.budgetAtRiskMax) return null
   const budget = mark.risk.budgetPhp
+  const [barText, limitText] = pctApart(100 * bar, 100 * policy.hardRules.budgetAtRiskMax)
   return {
     kind: 'budget_at_risk',
     severity: 'breach',
     commodity: null,
     month: null,
     dedupeKey: key('budget_at_risk', null, null),
-    message: `Budget at risk: ${pct(100 * bar)} probability that the ${mark.risk.horizonMonths}-month cost exceeds the budget${budget == null ? '' : ` of ${formatPhp(budget)}`} (mark of ${mark.asOf}, P95 ${formatPhp(mark.risk.p95Php)}), above the ${pct(100 * policy.hardRules.budgetAtRiskMax)} limit`,
+    message: `Budget at risk: ${barText} probability that the ${mark.risk.horizonMonths}-month cost exceeds the budget${budget == null ? '' : ` of ${formatPhp(budget)}`} (mark of ${mark.asOf}, P95 ${formatPhp(mark.risk.p95Php)}), above the ${limitText} limit`,
     payload: { budgetAtRisk: bar, budgetAtRiskMax: policy.hardRules.budgetAtRiskMax, markAsOf: mark.asOf, budgetPhp: budget, expectedCostPhp: mark.risk.expectedCostPhp, p95Php: mark.risk.p95Php, cfar95Php: mark.risk.cfar95Php },
   }
 }

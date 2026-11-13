@@ -13,7 +13,6 @@ import { Chip, DataTable, EmptyState, ErrorNote, NotConfiguredState, Panel, Pane
 import { useAssistantContext } from '../../assistant/context'
 import { procurementOverviewSummary } from '../../assistant/summaries-procurement'
 import { procErrorMessage, useProcOverview } from '../api'
-import { plainRemedies } from '../remedies'
 import { ModeledFigure } from '../components/ModeledFigure'
 import * as h from './overview-helpers'
 import { AlertsPanel, FxPanel, RegimePanel } from './overview-panels'
@@ -326,8 +325,9 @@ function Cockpit({ view }: { view: ProcOverview }) {
       density="dense"
       eyebrow="CFO cockpit · one row per strategic input · next 12 months"
       title="Procurement overview"
-      // The CFO's surface: an operator remedy in the notes is said as where the fix lives (the Data Center keeps the command).
-      provenance={view.provenance.note ? { ...view.provenance, note: plainRemedies(view.provenance.note) } : view.provenance}
+      // The CFO's surface: an operator remedy in the notes is said as where the fix lives (the Data Center keeps the command),
+      // and the alert-set sentence names its job in words, as the alerts panel does.
+      provenance={view.provenance.note ? { ...view.provenance, note: h.cockpitNote(view.provenance.note) } : view.provenance}
     >
       <div ref={ref}>
         <DataTable

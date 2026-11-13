@@ -355,6 +355,12 @@ describe('the outlook builders (pure, a view in, a block out)', () => {
     expect(b.text).toContain('Track record building: 10 of 24 origins scored at h = 6')
     expect(b.text).toContain('The promotion gate is untested at every horizon')
     expect(b.text).not.toContain('WASDE-678')
+    // the market state in the Outlook Regime panel's words, read at the as-of after the origin — never 'at the origin' — and
+    // without the view's day (today on the live path): the block's text never moves with the clock
+    expect(b.text).toContain('Market state as of today · after the 2026-10 forecast origin: ENSO Neutral (ONI +0.10, ASO 2026); US stocks-to-use mid tercile; ensemble MAE by ENSO regime: not scored.')
+    expect(b.text).not.toMatch(/Regime at the origin|2026-11-12/)
+    // an origin in the as-of month (a pinned as-of on the origin's month) names no 'after'
+    expect(forecastScorecardBlock(outlook({ origin: '2026-11' })).text).toContain('Market state as of today: ENSO Neutral')
     const seasoned = forecastScorecardBlock(outlook({ scoredOrigins: 30, trackRecordBuilding: false, reliability: { sentence: 'At h = 6 (ETS) the 90 % band is ±$40.5/t over the 30 scored targets (RMSE $20/t)', rmse: 20, band90: 40.5, h: 6, yearsAbove: 0, yearsBelow: 0 } }))
     expect(seasoned.text).not.toContain('Track record building')
     expect(seasoned.text).toContain('Track record: 30 origins scored at h = 6 (the floor is 24)')

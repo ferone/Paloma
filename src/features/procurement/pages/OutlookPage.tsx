@@ -265,13 +265,15 @@ const REGIME_COLUMNS: Column<OutlookView['regime']['errorByRegime'][number]>[] =
   { key: 'n', header: 'n', numeric: true, cell: (r) => fmtNum(r.n, 0), sortValue: (r) => r.n },
 ]
 
-/** The regime the forecast starts from; a line whose asset lists no future (malt) has no forecast and no origin, so its regime is read at the as-of. */
+/**
+ * The market state as of the view's as-of date: the server reads ENSO, the stocks-to-use tercile and the release calendar
+ * at the as-of, after the forecast origin, so the panel never calls it the state the forecast starts from. The error table
+ * under it is the backtest's track record by the ENSO phase at each origin, captioned apart from that state.
+ */
 function RegimePanel({ view }: { view: OutlookView }) {
   const { enso, stocksToUseTercile, flags, errorByRegime } = view.regime
-  const forecast = h.hasListedFuture(view.asset)
-  const at = forecast ? 'the origin' : 'the as-of'
   return (
-    <Panel density="dense" title="Regime" eyebrow={forecast ? 'The state the forecast starts from' : 'The market state at the as-of · no forecast is run for this line'} provenance={{ source: `ENSO state, WASDE stocks-to-use and the release calendar at ${at}` }}>
+    <Panel density="dense" title="Regime" eyebrow={h.regimeEyebrow(view)} provenance={{ source: h.regimeSource(view) }}>
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
         <dt className="label pt-px">ENSO</dt>
         <dd className="text-foreground">{enso || '—'}</dd>
@@ -296,10 +298,11 @@ function RegimePanel({ view }: { view: OutlookView }) {
           ))}
         </ul>
       ) : (
-        <p className="mt-3 text-xs text-muted">{`No release or policy flag at ${at}.`}</p>
+        <p className="mt-3 text-xs text-muted">{h.noRegimeFlagText(view)}</p>
       )}
       <div className="mt-3">
         <DataTable dense columns={REGIME_COLUMNS} rows={errorByRegime} rowKey={(r) => r.regime} caption="Backtest error by ENSO regime" empty="No error by regime scored yet." />
+        {errorByRegime.length > 0 && <p className="mt-1.5 text-2xs text-muted">{h.REGIME_ERROR_NOTE}</p>}
       </div>
     </Panel>
   )

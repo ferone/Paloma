@@ -1097,7 +1097,10 @@ export function forecastScorecardBlock(o: OutlookView): ContextBlock {
       : `Leaderboard: no method scored over ${required} origins yet.`,
     own.length ? `Ensemble skill vs futures (rRMSE; DM p; n): ${own.map((c) => (c.n < required ? `h${c.h} n ${c.n} (withheld)` : `h${c.h} ${fixed(c.value, 2)} (DM p ${pval(c.dmP)}; n ${c.n})`)).join(', ')}.` : '',
     !o.trackRecordBuilding && rel.sentence ? `${stripEnd(rel.sentence)}.` : '',
-    `Regime at the origin: ENSO ${regime.enso || NA}; US stocks-to-use ${regime.stocksToUseTercile ? `${regime.stocksToUseTercile} tercile` : 'tercile not served'}; ensemble MAE by ENSO regime: ${regime.errorByRegime.length ? regime.errorByRegime.map((r) => `${r.regime} ${usdT(r.mae)} (n ${r.n})`).join(', ') : 'not scored'}.`,
+    // The market state in the Outlook Regime panel's words ('Market state as of …'): outlookView reads ENSO and the
+    // stocks-to-use tercile at its as-of — today on this path, after the forecast origin — never at the origin. The day
+    // itself stays out of the text (decision 5: a block never moves with the clock); the prompt's 'Today is' dates it.
+    `Market state as of today${/^\d{4}-(0[1-9]|1[0-2])/.test(o.origin) && o.origin.slice(0, 7) < monthOf(o.asOf) ? ` · after the ${o.origin.slice(0, 7)} forecast origin` : ''}: ENSO ${regime.enso || NA}; US stocks-to-use ${regime.stocksToUseTercile ? `${regime.stocksToUseTercile} tercile` : 'tercile not served'}; ensemble MAE by ENSO regime: ${regime.errorByRegime.length ? regime.errorByRegime.map((r) => `${r.regime} ${usdT(r.mae)} (n ${r.n})`).join(', ') : 'not scored'}.`,
   ]
   const others = commoditiesForAsset(o.asset).filter((l) => l !== o.line)
   return presentBlock(name, `${assetLabel(o.asset)} (run line ${label(o.line)}${others.length ? `, read by ${others.map(label).join(', ')}` : ''})`, latestDate([o.dataThrough]), body)

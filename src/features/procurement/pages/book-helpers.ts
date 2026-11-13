@@ -204,14 +204,19 @@ export type ServedApprovalRow = ApprovalRow & { blocked?: Partial<Record<ProcAct
 const DECISION_STATES: ReadonlySet<ProcState> = new Set(['submitted', 'escalated'])
 
 /**
- * The sentence shown beside the row's actions: the server's headline when the persona can do
- * nothing, else — for an item awaiting a decision that an approver of its ladder may not approve
- * — the server's reason for refusing the approval (the Head of Procurement sees "Exceeds the …
- * limit — requires CFO" next to Reject and Escalate). `onLadderChain` is whether the persona
- * sits on the ladder's DOA chain at all (canEverApprove): the desk never reads "cannot approve"
- * under the Withdraw button of an item it submitted. Null when nothing needs saying.
+ * The sentence shown beside the row's actions: for a terminal state (executed, rejected, withdrawn,
+ * superseded) "No further action: <state>" — the chain has ended for every persona, and the server's
+ * headline there is only its invalid_transition sentence for the first refused action ("Approve is
+ * not available from executed"), which would read as a refusal under the action the desk just took;
+ * else the server's headline when the persona can do nothing, else — for an item awaiting a decision
+ * that an approver of its ladder may not approve — the server's reason for refusing the approval (the
+ * Head of Procurement sees "Exceeds the … limit — requires CFO" next to Reject and Escalate).
+ * `onLadderChain` is whether the persona sits on the ladder's DOA chain at all (canEverApprove): the
+ * desk never reads "cannot approve" under the Withdraw button of an item it submitted. Null when
+ * nothing needs saying.
  */
 export function actionNote(row: Pick<ServedApprovalRow, 'state' | 'allowedActions' | 'blockedReason' | 'blocked'>, onLadderChain: boolean): string | null {
+  if (!isOpenState(row.state)) return `No further action: ${row.state}`
   if (row.blockedReason) return row.blockedReason
   if (onLadderChain && DECISION_STATES.has(row.state) && !row.allowedActions.includes('approve')) return row.blocked?.approve ?? null
   return null

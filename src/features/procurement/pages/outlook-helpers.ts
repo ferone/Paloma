@@ -12,7 +12,8 @@ import {
 } from '@shared/procurement/forecast'
 import type { FanView, FvaStep, LeaderboardRow, OutlookView, SkillGrid } from '@shared/procurement-views'
 import { UNIVERSE, type AssetId } from '@shared/universe'
-import { fmtNum, fmtPct, fmtPerTonne, fmtPhp, fmtUsd } from '../../../design/format'
+import { monthLabel } from '../../../charts/procurement-util'
+import { fmtDate, fmtNum, fmtPct, fmtPerTonne, fmtPhp, fmtUsd } from '../../../design/format'
 import type { ChipTone } from '../../../ui'
 
 // PURE reading of the Price outlook view (no React, no DOM): which state the line is in, what the
@@ -451,6 +452,28 @@ export const NO_TERCILE_TEXT = 'No tercile served: this commodity has no WASDE s
 /** The ENSO regime of a score row in words: the pipeline's ids (el_nino, la_nina, neutral, unknown) are labelled, anything else (an already-worded label) passes through. */
 const REGIME_LABEL: Readonly<Record<string, string>> = { el_nino: 'El Niño', la_nina: 'La Niña', neutral: 'Neutral', unknown: 'Unknown' }
 export const regimeLabel = (regime: string): string => REGIME_LABEL[regime] ?? regime
+
+/**
+ * The Regime panel's eyebrow: the market state AS OF the view's as-of date. The server reads ENSO, the stocks-to-use
+ * tercile and the release calendar at the as-of (views.ts outlookView), after the forecast origin, so the panel never
+ * calls it the state the forecast starts from; the origin is named only to say the figures come after it. A line whose
+ * asset lists no future (malt) runs no forecast. PURE.
+ */
+export function regimeEyebrow(v: Pick<OutlookView, 'asset' | 'asOf' | 'origin'>): string {
+  const head = `Market state as of ${fmtDate(v.asOf)}`
+  if (!hasListedFuture(v.asset)) return `${head} · no forecast is run for this line`
+  const origin = originMonth(v.origin)
+  return origin != null && origin < v.asOf.slice(0, 7) ? `${head} · after the ${monthLabel(origin)} forecast origin` : head
+}
+
+/** The Regime panel's provenance: what it reads and when — the as-of date in the source line, never a 'data through' (an as-of is not an observation). PURE. */
+export const regimeSource = (v: Pick<OutlookView, 'asOf'>): string => `ENSO state, WASDE stocks-to-use and the release calendar, read as of ${fmtDate(v.asOf)}`
+
+/** The Regime panel without a release or policy flag at its as-of date. PURE. */
+export const noRegimeFlagText = (v: Pick<OutlookView, 'asOf'>): string => `No release or policy flag as of ${fmtDate(v.asOf)}.`
+
+/** Under the error-by-regime table: the backtest's track record by the ENSO phase at each of its origins, set apart from the as-of state above it. */
+export const REGIME_ERROR_NOTE = 'Backtest error by the ENSO phase at each forecast origin (MAE, expanding window): the track record per phase, not the state above.'
 
 // ---------------------------------------------------------------------------
 // Scorecard

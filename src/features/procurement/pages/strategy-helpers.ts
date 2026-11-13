@@ -455,8 +455,24 @@ export const capTrimsGap = (g: Pick<CoverageGapRow, 'gapToTargetT' | 'gapToBandT
 /** '90–95%' (the effective corridor), an em dash when it is not served. */
 export const corridorText = (g: Pick<CoverageGapRow, 'effectiveMinPct' | 'effectiveMaxPct'>): string => (g.effectiveMinPct == null || g.effectiveMaxPct == null ? '—' : `${fmtNum(g.effectiveMinPct, 0)}–${fmtNum(g.effectiveMaxPct, 0)}%`)
 
+/**
+ * A gap row's target as the engine sizes against it: the band target capped at the effective maximum (the P10 cap where
+ * it binds) — reachableCoverage's rule for the cards, and the target `gapToTargetT` is measured to — so a month never reads
+ * 'target 100%' beside 'corridor 90–95%'. The band target alone without an effective maximum; null without a target. PURE.
+ */
+export function gapTargetPct(g: Pick<CoverageGapRow, 'targetPct' | 'effectiveMaxPct'>): number | null {
+  if (!isNum(g.targetPct)) return null
+  return isNum(g.effectiveMaxPct) ? Math.min(g.targetPct, g.effectiveMaxPct) : g.targetPct
+}
+
+/** The cap holds the reachable target under the band's own: the row names the band target beneath it, as the gap names the band gap. */
+export const capHoldsTarget = (g: Pick<CoverageGapRow, 'targetPct' | 'effectiveMaxPct'>): boolean => {
+  const t = gapTargetPct(g)
+  return t != null && isNum(g.targetPct) && t < g.targetPct - 1e-9
+}
+
 /** The gap note under the table: it is the ladder as booked (approved contracts and hedges only); tonnes awaiting approval are netted on the cards (decision 20). */
-export const GAP_NOTE = 'Gap to the reachable target: the band target clipped by the P10 cap, on the ladder as booked (approved contracts and hedges). Tonnes awaiting approval are netted on the recommendations, never twice. Hard rule: price-protected cover never exceeds the P10 (low-case) requirement.'
+export const GAP_NOTE = 'The target is the reachable one, the band target clipped by the P10 cap (the band’s own beneath, where the cap holds it), and the gap is measured to it, on the ladder as booked (approved contracts and hedges). Tonnes awaiting approval are netted on the recommendations, never twice. Hard rule: price-protected cover never exceeds the P10 (low-case) requirement.'
 
 // ---------------------------------------------------------------------------
 // Landed cost

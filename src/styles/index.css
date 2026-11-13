@@ -313,6 +313,12 @@
   @page {
     margin: 14mm;
   }
+  /* The committee report (its article carries page: committee) prints on A4 whatever paper the print dialog
+     starts on: its pagination (a decision per sheet, headings kept with what follows) is laid out for A4. */
+  @page committee {
+    size: A4;
+    margin: 14mm;
+  }
   .no-print {
     display: none !important;
   }

@@ -585,7 +585,11 @@ describe('price outlook summary (pure)', () => {
     expect(s.summary).toContain(`h12 2027-11 P10 ${php(fan.forecast.p10[17])} · P50 ${php(fan.forecast.p50[17])} · P90 ${php(fan.forecast.p90[17])}, futures ${php(fan.futuresStrip![17])}. Budget ₱21,400 /t.`)
     expect(s.summary).toContain('The 80% band held 77 of 96 backtest outcomes (80%; a calibrated band holds 80%).')
     expect(s.summary).toContain('Reliability at h = 6 (USD/t backtest): At h = 6 the 90 % band is ±$21/t (RMSE $12.7/t); 2 of 8 years fell above it and 1 below. RMSE $12.7 /t; 90% band ±$21.0 /t; years above · below the band 2 · 1.')
-    expect(s.summary).toContain('Regime at the origin: ENSO El Niño · very strong (ONI +2.46, RONI +1.97, ASO 2026); US stocks-to-use high tercile; flags: WASDE-676 current until 01:00 PHT Wed 11-Nov; WASDE-677 pre-registered; COT delayed to Mon 16-Nov (CFTC backlog); MAE by ENSO regime: El Niño $8.9 /t (n 22), La Niña $7.4 /t (n 31), Neutral $7.1 /t (n 43).')
+    // the Regime panel's own words: the market state as of the as-of (the fixture's origin is the as-of month: no 'after the … origin')
+    expect(s.summary).toContain('Market state as of 06 Nov 2026: ENSO El Niño · very strong (ONI +2.46, RONI +1.97, ASO 2026); US stocks-to-use high tercile; flags: WASDE-676 current until 01:00 PHT Wed 11-Nov; WASDE-677 pre-registered; COT delayed to Mon 16-Nov (CFTC backlog); MAE by ENSO regime: El Niño $8.9 /t (n 22), La Niña $7.4 /t (n 31), Neutral $7.1 /t (n 43).')
+    expect(s.summary).not.toMatch(/Regime at the|state the forecast starts from/)
+    // an origin before the as-of month is named as what the state comes after, in the panel's eyebrow
+    expect(lineStarting(outlookSummary({ ...corn, origin: '2026-10' }, 'landedPhpT', 'outlook').summary, 'Market state as of ')).toMatch(/^Market state as of 06 Nov 2026 · after the Oct ’26 forecast origin: ENSO El Niño · very strong /)
     // the three best rows scored over enough origins: chronos (n 12) is withheld on the page, so it is not quoted
     expect(rows.at(-1)).toBe('Top methods (h1–3, by rRMSE vs futures; overlapping origins, read with the intervals): ensemble 0.93 [0.88, 0.98], DM p 0.07, cover80 80%, n 94; lgbm 0.95 [0.90, 1.00], DM p 0.11, cover80 78%, n 94; arimax 0.97 [0.92, 1.02], DM p 0.18, cover80 79%, n 94.')
     expect(s.summary).not.toContain('chronos')
@@ -602,7 +606,7 @@ describe('price outlook summary (pure)', () => {
     // the Outlook tab's panels are quoted compactly: the reliability figures without the sentence wording them, the regime without the release flags
     expect(s.summary).toContain('Reliability at h = 6 (USD/t backtest, Outlook tab): RMSE $12.7 /t; 90% band ±$21.0 /t; years above · below the band 2 · 1.')
     expect(s.summary).not.toContain(corn.reliability.sentence!)
-    expect(lineStarting(s.summary, 'Regime at the origin: ')).not.toContain('flags:')
+    expect(lineStarting(s.summary, 'Market state as of 06 Nov 2026: ')).not.toContain('flags:')
     expect(s.summary).toContain(`Fan (Outlook tab), ${usd.unit}: P50 h1 ${dollars(usd.forecast.p50[6])} → h12 ${dollars(usd.forecast.p50[17])}; futures ${dollars(usd.futuresStrip![6])} → ${dollars(usd.futuresStrip![17])}; budget $178.0 /t.`)
     expect(s.summary).not.toContain('P10 ')
     expect(s.summary).toContain('Skill of the ensemble vs futures (rRMSE, DM p, n): h1 0.90 (0.03, 96), h2 0.92 (0.05, 95)')
@@ -745,20 +749,27 @@ describe('price outlook summary (pure)', () => {
     const flags = Array.from({ length: 6 }, (_, i) => `Flag ${i}: a long release-calendar sentence about the next WASDE and the COT schedule at the origin`)
     const vintages = Array.from({ length: 61 }, (_, i) => ({ origin: `2021-${String((i % 12) + 1).padStart(2, '0')}`, values: corn.hedgehog.realised.map(() => 180.5) }))
     const live: OutlookView = { ...corn, leaderboard, fva, skill: [{ benchmark: 'futures', metric: 'rrmse', cells }], regime: { ...corn.regime, flags }, hedgehog: { ...corn.hedgehog, vintages }, provenance: { ...corn.provenance, note: LONG_NOTE } }
-    for (const unit of ['usdT', 'landedPhpT'] as const) {
-      for (const t of OUTLOOK_TABS) {
-        const s = outlookSummary(live, unit, t.tab)
-        expect(s.summary).not.toContain('[truncated]')
-        expect(utf8(s.summary)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset - HEADROOM)
-        expect(utf8(resolvedWith('asset', s))).toBeLessThanOrEqual(ANALYST_LIMITS.maxSummaryBytes)
-        // whole caveats while they fit, then the count of the rest: at least two kept on every tab and unit
-        const notes = lineStarting(s.summary, 'Notes: ')!
-        const kept = notes.split(' · ').length - 1
-        expect(notes).toMatch(new RegExp(` · \\+${30 - kept} more caveats$`))
-        expect(kept).toBeGreaterThanOrEqual(2)
-        // the release flags are the Outlook tab's: budgeted there, left to it on the Scorecard
-        if (t.tab === 'outlook') expect(lineStarting(s.summary, 'Regime at the origin: ')).toMatch(/\+\d more flags; MAE by ENSO regime: /)
-        else expect(lineStarting(s.summary, 'Regime at the origin: ')).not.toContain('flags:')
+    // the fixture's origin (the as-of month: the short heading) and the demo's (the month before: the market state's heading
+    // names the origin it comes after, '· after the Oct ’26 forecast origin')
+    for (const view of [live, { ...live, origin: '2026-10' }]) {
+      for (const unit of ['usdT', 'landedPhpT'] as const) {
+        for (const t of OUTLOOK_TABS) {
+          const s = outlookSummary(view, unit, t.tab)
+          expect(s.summary).not.toContain('[truncated]')
+          expect(utf8(s.summary)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset - HEADROOM)
+          expect(utf8(resolvedWith('asset', s))).toBeLessThanOrEqual(ANALYST_LIMITS.maxSummaryBytes)
+          // whole caveats while they fit, then the count of the rest: at least two kept on every tab and unit
+          const notes = lineStarting(s.summary, 'Notes: ')!
+          const kept = notes.split(' · ').length - 1
+          expect(notes).toMatch(new RegExp(` · \\+${30 - kept} more caveats$`))
+          expect(kept).toBeGreaterThanOrEqual(2)
+          // the market state's heading as the panel's eyebrow words it for this origin
+          const state = lineStarting(s.summary, 'Market state as of ')!
+          expect(state.startsWith(view.origin === '2026-10' ? 'Market state as of 06 Nov 2026 · after the Oct ’26 forecast origin: ENSO ' : 'Market state as of 06 Nov 2026: ENSO '), state).toBe(true)
+          // the release flags are the Outlook tab's: budgeted there, left to it on the Scorecard
+          if (t.tab === 'outlook') expect(state).toMatch(/\+\d more flags; MAE by ENSO regime: /)
+          else expect(state).not.toContain('flags:')
+        }
       }
     }
     const card = outlookSummary(live, 'usdT', 'scorecard').summary
@@ -1023,9 +1034,9 @@ describe('price outlook summary on server-shaped views', () => {
     // the server's sentence already carries the line's note: it is not repeated
     expect(m.match(/US feed barley/g)).toHaveLength(1)
     expect(m).toContain('line Barley malt, no listed future (a cost build-up prices it); data through n/a, as of 2026-11-11; no run;')
-    expect(m).not.toMatch(/origin 2026|Track record building|Untested|run line|Regime at the origin/)
+    expect(m).not.toMatch(/origin 2026|Track record building|Untested|run line|forecast origin|Regime at the/)
     expect(m).toContain('Promotion gate and track record: none. No forecast is run for Barley malt')
-    expect(m).toContain('Regime at the as-of: ENSO ')
+    expect(m).toContain('Market state as of 11 Nov 2026 · no forecast is run for this line: ENSO ')
     const card = outlookSummary(malt, 'usdT', 'scorecard').summary
     expect(card).toContain('Skill of the ensemble vs futures (rRMSE, DM p, n): no cell for Malt; the grid also covers Corn.')
     // no fan is drawn: how the fan is chosen is not said
@@ -1144,12 +1155,14 @@ describe('strategy summary (pure)', () => {
     const sep = lineStarting(s.summary, '- Sep ’27: ')!
     expect(sep).toContain('- Sep ’27: Wait, low confidence; validation: Strategy backtest: saving vs ratable ₱460 /t, CI ₱110 … ₱810, p 0.08; forecast: No forecast tilt: futures wins at h10;')
     expect(sep).toContain('no action: No tonnes to submit: the recommendation is to wait; clipped: release blackout 15.0 kt → 0.0 kt;')
-    // every gap month in the table's figures (cover/target, the reachable gap, the cap where it binds, the status off band)
-    const gap = lineStarting(s.summary, 'Coverage gap to the reachable target (Yellow corn, as booked')!
-    expect(gap).toMatch(/: Nov ’26 93\.5%\/100% gap 1\.5 kt cap 95%; Dec ’26 /)
-    expect(gap).toMatch(/; Jan ’27 51\.5%\/100% gap 36\.7 kt cap 94% below minimum; /)
-    expect(gap).toMatch(/; Jul ’27 10\.0%\/45% gap 13\.5 kt cap 25% capped at P10; /)
+    // every gap month in the table's figures: cover/the reachable target the table prints (the band's own where the P10 cap
+    // holds it, as the table's 'band 100%' beneath), the reachable gap, the cap where it binds, the status off band
+    const gap = lineStarting(s.summary, 'Coverage gap to the reachable target (Yellow corn, as booked; cover/target (band), gap, ')!
+    expect(gap).toMatch(/: Nov ’26 93\.5%\/95% \(band 100%\) gap 1\.5 kt cap 95%; Dec ’26 /)
+    expect(gap).toMatch(/; Jan ’27 51\.5%\/94% \(band 100%\) gap 36\.7 kt cap 94% below minimum; /)
+    expect(gap).toMatch(/; Jul ’27 10\.0%\/25% \(band 45%\) gap 13\.5 kt cap 25% capped at P10; /)
     expect(gap).toMatch(/; Sep ’27 15\.9%\/30% gap 13\.4 kt\.$/)
+    expect(gap).not.toMatch(/\/100% gap/)
     expect(s.summary).toContain('Seasonal windows (Index (1 Jan = 100), ZC continuous front; mean price move, its own sign): Jul ’27 → Oct ’27 −6.2 %, won 69% of 16; Feb ’27 → Apr ’27 +4.1 %, won 63% of 16; instrument walk-forward passed')
     expect(s.summary).not.toMatch(/buy before|defer until/i)
     noClock(s.summary)
@@ -1556,7 +1569,7 @@ describe('committee report summary (pure)', () => {
     expect(lineStarting(s, 'PPV bridge')).toBe('PPV bridge: no legs (see PPV YTD).')
     expect(s.split(PPV_EMPTY_SENTENCE)).toHaveLength(2)
     expect(lineStarting(s, 'Exposure ')).toBe(
-      'Exposure over the twelve delivery months: open 2,334.6 kt, open value ₱58.9B at the BSP rate; USD not covered by FX hedges $933.8M; CFaR95 ₱12.1B; earnings at risk ₱130.1M (derivative book); P(cost > budget) n/a (Not computed: some months with a requirement have no budget, and the group mark needs them all).',
+      'Exposure over the twelve delivery months: open 2,334.6 kt, USD still to pay (before FX hedges, at the BSP rate) ₱58.9B; USD not covered by FX hedges $933.8M; CFaR95 ₱12.1B; earnings at risk ₱130.1M (derivative book); P(cost > budget) n/a (Not computed: some months with a requirement have no budget, and the group mark needs them all).',
     )
     const card = lineStarting(s, 'Forecast scorecard ')!
     expect(card).toContain('Corn futures wins: h3 1.22 (p 0.02, n 99), h6 1.13 (p 0.03, n 96), h12 1.08 (p 0.49, n 90); Milling wheat futures wins: h3 1.04 (p 0.50, n 99)')
@@ -1758,15 +1771,21 @@ describe('committee report readings shared by the page and its summary (pure)', 
     for (const part of ['withheld —', 'have no budget for some requirement months', 'carries no earnings-at-risk']) expect(s.toLowerCase().split(part.toLowerCase())).toHaveLength(2)
   })
 
-  it('reads a view without any scored line as no origin rather than a building track record, and an open value without a BSP rate as missing', () => {
+  it('reads a view without any scored line as no origin rather than a building track record, and the USD still to pay without a BSP rate, or without a USD month, as missing for that reason', () => {
     const v = committeeView()
     const none = committeeView({ sixNumbers: { ...v.sixNumbers, skillVsFutures: { value: null, scoredOrigins: 0, requiredOrigins: 24, trackRecordBuilding: true } } })
-    expect(committeeSixNumbers(none).skill).toEqual({ text: null, reason: 'No line has a scored forecast origin yet: procurement.backtest stores them (Data Center → Jobs)' })
+    // the job said in words, as the report prints it, with the report's one arrow
+    expect(committeeSixNumbers(none).skill).toEqual({ text: null, reason: 'No line has a scored forecast origin yet: the forecast backtest job stores them (Data Center › Jobs)' })
+    expect(NO_GROUP_MARK).toBe('No group risk mark is stored on or before the as-of: the daily mark job writes it (Data Center › Jobs)')
     const building = committeeView({ sixNumbers: { ...v.sixNumbers, skillVsFutures: { value: 1.1, scoredOrigins: 12, requiredOrigins: 24, trackRecordBuilding: true } } })
     expect(committeeSixNumbers(building).skill.reason).toBe('Track record building: 12 of 24 origins scored')
     const noBsp = committeeView({ fx: { ...v.fx, bspRate: null, bspDate: null }, exposure: { ...v.exposure, openPhp: 0 } })
     expect(exposureFigures(noBsp).openPhp).toEqual({ text: null, reason: 'Not computed: no BSP rate is stored' })
-    expect(committeeSummary(noBsp).summary).toContain('open value n/a (Not computed: no BSP rate is stored)')
+    expect(committeeSummary(noBsp).summary).toContain('USD still to pay (before FX hedges, at the BSP rate) n/a (Not computed: no BSP rate is stored)')
+    // a BSP rate but no month carrying a USD exposure (only peso-priced lines): the server's null, never 'no BSP rate'
+    const pesoOnly = committeeView({ exposure: { ...v.exposure, openPhp: null as unknown as number, fxOpenUsd: null } })
+    expect(exposureFigures(pesoOnly).openPhp).toEqual({ text: null, reason: 'No month in the window carries a priced USD exposure' })
+    expect(committeeSummary(pesoOnly).summary).not.toContain('no BSP rate is stored')
   })
 
   it('reads the Demo book from the note, keeps the other notes whole and in order, and derives the window from the as-of', () => {
@@ -1831,8 +1850,9 @@ describe('committee report readings shared by the page and its summary (pure)', 
     expect(six.priceProtected).toEqual({ text: null, reason: 'Not computed — no requirement in the window Nov-2026 – Oct-2027', reasonHead: 'priceProtected' })
     expect(six.landedVsBudget.reason).toBe('Not computed — no line has a requirement in the window')
     expect(six.ppvYtd.reason).toBe('Withheld — Yellow corn has delivered contracts this fiscal year that could not be priced')
-    expect(six.cfar95.reason).toBe('No group mark on or before 2026-11-12: cost-at-risk and spend appear after procurement.mark runs')
-    expect(six.skill.reason).toBe('No line has a scored backtest — run procurement.backtest')
+    // the server's sentences, their job said in words (reportSentence: remedies.ts plainReportText)
+    expect(six.cfar95.reason).toBe('No group mark on or before 2026-11-12: cost-at-risk and spend appear after the daily mark job runs')
+    expect(six.skill.reason).toBe('No line has a scored backtest — run the forecast backtest job')
     const ex = exposureFigures(v)
     expect(ex.cfar95.reason).toBe(six.cfar95.reason)
     expect(ex.earningsAtRisk.reason).toBe(six.cfar95.reason)

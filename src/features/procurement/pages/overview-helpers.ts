@@ -3,6 +3,7 @@ import { coverageTone, type FxTile, type ProcAlert, type ProcOverview, type Proc
 import type { AssetId } from '@shared/universe'
 import { fmtNum, fmtPct, fmtPhpCompact } from '../../../design/format'
 import type { ChipTone, ProvenanceProps } from '../../../ui'
+import { plainRemedies, plainReportText } from '../remedies'
 import { NO_RUN_SENTENCE } from './strategy-helpers'
 
 // PURE helpers of the procurement Overview (the CFO cockpit): the row flattening the table
@@ -223,9 +224,29 @@ export function alertAsset(a: Pick<ProcAlert, 'commodity'>): AssetId | null {
 
 const NOTE_SEPARATOR = ' · '
 
-/** The BFF's own sentence about the alert set ("Alerts are the live open set …"), when the view note carries one. */
+/** The BFF's sentence about the alert set opens with 'Alerts' (views.ts ALERTS_NOTE). */
+const isAlertsSentence = (s: string): boolean => /^alerts\b/i.test(s)
+
+/** The BFF's own sentence about the alert set ("Alerts are the live open set …"), when the view note carries one, as served. */
 export function alertsNote(note: string | null | undefined): string | undefined {
-  return note?.split(NOTE_SEPARATOR).find((s) => /^alerts\b/i.test(s))
+  return note?.split(NOTE_SEPARATOR).find(isAlertsSentence)
+}
+
+/**
+ * The alert-set sentence as the Overview prints it: the job that raised the set in words ('the latest procurement.mark
+ * raised' → 'the latest daily mark job raised', remedies.ts plainReportText). PURE.
+ */
+export const alertSetText = (s: string): string => plainReportText(s)
+
+/**
+ * The cockpit's provenance note: every operator remedy said as where the fix lives (plainRemedies; the Data Center keeps
+ * the command), and the alert-set sentence as the alerts panel says it (alertSetText). PURE.
+ */
+export function cockpitNote(note: string): string {
+  return note
+    .split(NOTE_SEPARATOR)
+    .map((s) => (isAlertsSentence(s) ? alertSetText(s) : plainRemedies(s)))
+    .join(NOTE_SEPARATOR)
 }
 
 /** The date the latest open alert was raised (ISO dates compare as strings); undefined without alerts. */
@@ -233,7 +254,8 @@ export function latestAlertDate(alerts: readonly Pick<ProcAlert, 'asOf'>[]): str
   return alerts.reduce<string | undefined>((latest, a) => (latest == null || a.asOf > latest ? a.asOf : latest), undefined)
 }
 
-/** The alerts panel's provenance, entirely from the view: the table, the latest alert's date and the server's sentence about the set. */
+/** The alerts panel's provenance, entirely from the view: the table, the latest alert's date and the server's sentence about the set, its job in words. */
 export function alertsProvenance(view: Pick<ProcOverview, 'alerts' | 'provenance'>): ProvenanceProps {
-  return { source: 'proc_alerts', asOf: latestAlertDate(view.alerts), note: alertsNote(view.provenance.note) }
+  const note = alertsNote(view.provenance.note)
+  return { source: 'proc_alerts', asOf: latestAlertDate(view.alerts), note: note == null ? undefined : alertSetText(note) }
 }

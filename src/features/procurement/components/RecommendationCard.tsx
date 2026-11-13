@@ -28,7 +28,12 @@ import { ACTION_LABEL, STANCE_TONE, agreementTone, pickEvidence } from './units'
 // the assistant panel or a narrow column narrows the card, not the screen): its columns are never
 // narrower than 11rem — one below 24rem, two from 24rem, three from 36rem — so a range
 // ('[−₱18.9M, +₱513.2K]', '(42.9 kt – 44.7 kt)') fits its term and stays one unit, moved whole to
-// the next line rather than split, on screen and on paper.
+// the next line rather than split, on screen and on paper. `printable` (the committee report's
+// cards only): on paper every evidence row prints — the rows past the first three are in the page
+// but hidden on screen, where the "+N more" line (and its hover list) still stands for them, and
+// that line is screen-only — and neither an evidence row nor the counter-argument is split across
+// two sheets, the card's footer keeping with the text above it. Without it the card renders exactly
+// as before, on screen and on paper (the Strategy page's cards).
 
 const VALIDATION_LABEL = { passed: 'Validated', failed: 'Not validated', untested: 'Untested' } as const
 
@@ -84,26 +89,33 @@ function Figures({ text }: { text: string }) {
   return <>{parts}</>
 }
 
-function EvidenceList({ items }: { items: EvidenceChip[] }) {
+function EvidenceList({ items, printable = false }: { items: EvidenceChip[]; printable?: boolean }) {
   if (items.length === 0) return <p className="text-xs text-muted">No evidence attached to this recommendation.</p>
   const { shown, hidden } = pickEvidence(items)
+  /** One evidence row; a paper-only row (printable, past the first three) is hidden on screen and prints as the others do. */
+  const row = (e: EvidenceChip, paperOnly: boolean) => (
+    <li
+      key={`${e.kind}-${e.label}`}
+      className={clsx(paperOnly ? 'hidden print:flex' : 'flex', 'flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs', printable && 'break-inside-avoid')}
+      title={e.source}
+    >
+      <Chip tone={STANCE_TONE[e.stance]}>{e.stance}</Chip>
+      <span className="text-muted">{e.label}:</span>
+      <span className="num text-foreground">
+        <Figures text={e.value} />
+      </span>
+      <span className="text-faint">
+        · <Fig>{fmtDate(e.asOf)}</Fig>
+      </span>
+      {e.modeled && <Chip tone="modeled">Modeled</Chip>}
+    </li>
+  )
   return (
     <ul className="space-y-1" aria-label="Evidence">
-      {shown.map((e) => (
-        <li key={`${e.kind}-${e.label}`} className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs" title={e.source}>
-          <Chip tone={STANCE_TONE[e.stance]}>{e.stance}</Chip>
-          <span className="text-muted">{e.label}:</span>
-          <span className="num text-foreground">
-            <Figures text={e.value} />
-          </span>
-          <span className="text-faint">
-            · <Fig>{fmtDate(e.asOf)}</Fig>
-          </span>
-          {e.modeled && <Chip tone="modeled">Modeled</Chip>}
-        </li>
-      ))}
+      {shown.map((e) => row(e, false))}
+      {printable && hidden.map((e) => row(e, true))}
       {hidden.length > 0 && (
-        <li className="text-2xs text-muted" title={hidden.map((e) => `${e.stance} · ${e.label}: ${e.value}`).join('\n')}>
+        <li className={clsx('text-2xs text-muted', printable && 'no-print')} title={hidden.map((e) => `${e.stance} · ${e.label}: ${e.value}`).join('\n')}>
           +{hidden.length} more
         </li>
       )}
@@ -113,7 +125,18 @@ function EvidenceList({ items }: { items: EvidenceChip[] }) {
 
 const BUTTON_VARIANT: Partial<Record<ProcAction, 'primary' | 'secondary' | 'danger'>> = { submit: 'primary', approve: 'primary', reject: 'danger' }
 
-export function RecommendationCard({ recommendation: r, onAction, pending = false }: { recommendation: RecommendationView; onAction?: (action: ProcAction) => void; pending?: boolean }) {
+export function RecommendationCard({
+  recommendation: r,
+  onAction,
+  pending = false,
+  printable = false,
+}: {
+  recommendation: RecommendationView
+  onAction?: (action: ProcAction) => void
+  pending?: boolean
+  /** The committee report's paper rules (header): every evidence row prints, "+N more" stays on screen, no row or footer is cut off. */
+  printable?: boolean
+}) {
   const ctx = useAssistant()
   // Read-only without a handler: the "ask" link and the action buttons are both part of acting on the card.
   const assistant = onAction ? ctx : null
@@ -220,10 +243,10 @@ export function RecommendationCard({ recommendation: r, onAction, pending = fals
       </dl>
 
       <div className="mt-3">
-        <EvidenceList items={r.evidence} />
+        <EvidenceList items={r.evidence} printable={printable} />
       </div>
 
-      <p className="mt-3 text-sm leading-relaxed text-muted">
+      <p className={clsx('mt-3 text-sm leading-relaxed text-muted', printable && 'break-inside-avoid')}>
         <span className="label mr-1.5">Against</span>
         <Figures text={r.counterArgument} />
       </p>
@@ -247,7 +270,7 @@ export function RecommendationCard({ recommendation: r, onAction, pending = fals
         </ul>
       )}
 
-      <footer className="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3">
+      <footer className={clsx('mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3', printable && 'break-before-avoid')}>
         {r.state && <Chip tone="neutral">{r.state}</Chip>}
         <span className="text-2xs text-muted">
           Requires {PERSONA_LABEL[r.requiredTier]} · {LADDER_LABEL[r.ladder]} · policy v{r.policyVersion}

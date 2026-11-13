@@ -484,12 +484,17 @@ describe('Outlook tab', () => {
     expect(within(rel).getByText('±$21.0 /t')).toBeInTheDocument()
     expect(within(rel).getByText('2 · 1')).toBeInTheDocument()
     expect(within(rel).getByText('Years above · below')).toBeInTheDocument()
-    // regime: the ENSO sentence as wrapping text, the tercile chip, the flags and the error by regime
+    // regime: the market state as of the as-of (the fixture's origin is the as-of month: nothing to say about it), the ENSO
+    // sentence as wrapping text, the tercile chip, the flags and the error by regime captioned as the backtest's track record
     const regime = await panel('Regime')
+    expect(within(regime).getByText('Market state as of 06 Nov 2026')).toBeInTheDocument()
+    expect(regime.querySelector('footer')).toHaveTextContent('ENSO state, WASDE stocks-to-use and the release calendar, read as of 06 Nov 2026')
     expect(within(regime).getByText(corn.regime.enso)).toBeInTheDocument()
     expect(within(regime).getByText('High tercile')).toBeInTheDocument()
     for (const f of corn.regime.flags) expect(within(regime).getByText(f)).toBeInTheDocument()
     expect(within(within(regime).getByRole('table', { name: 'Backtest error by ENSO regime' })).getAllByRole('row')).toHaveLength(1 + 3)
+    expect(within(regime).getByText(h.REGIME_ERROR_NOTE)).toBeInTheDocument()
+    expect(regime).not.toHaveTextContent(/forecast starts from|at the origin/)
     expect(document.body.innerHTML).not.toMatch(HEX)
     // the page context names the commodity, the tab and the unit on screen
     expect(pageEntry(registry)).toMatchObject({ label: 'Price outlook — Corn · Outlook' })
@@ -596,10 +601,11 @@ describe('Outlook tab', () => {
     expect(screen.getAllByText('No listed future').length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText(h.NO_TERCILE_TEXT)).toBeInTheDocument()
     expect(screen.getByText('No error by regime scored yet.')).toBeInTheDocument()
-    // no forecast, no origin: the regime is read at the as-of
+    // no forecast, no origin: the regime is the market state as of the as-of, as on every line
     const regime = await panel('Regime')
-    expect(within(regime).getByText('The market state at the as-of · no forecast is run for this line')).toBeInTheDocument()
-    expect(within(regime).getByText('No release or policy flag at the as-of.')).toBeInTheDocument()
+    expect(within(regime).getByText('Market state as of 11 Nov 2026 · no forecast is run for this line')).toBeInTheDocument()
+    expect(within(regime).getByText('No release or policy flag as of 11 Nov 2026.')).toBeInTheDocument()
+    expect(within(regime).queryByText(h.REGIME_ERROR_NOTE)).toBeNull() // no error by regime scored: no caption either
     expect(document.body.textContent).not.toMatch(/at the origin|forecast starts from/)
   })
 
@@ -714,13 +720,33 @@ describe('Outlook tab', () => {
     expect(fan).not.toHaveTextContent('No USD/t budget reference is stored')
     noNaNPaths()
     const regime = await panel('Regime')
-    expect(within(regime).getByText('No release or policy flag at the origin.')).toBeInTheDocument()
+    expect(within(regime).getByText('No release or policy flag as of 06 Nov 2026.')).toBeInTheDocument()
     expect(within(regime).queryByRole('list', { name: 'Release and policy flags' })).toBeNull()
     const table = within(regime).getByRole('table', { name: 'Backtest error by ENSO regime' })
     for (const label of ['El Niño', 'La Niña', 'Neutral']) expect(within(table).getByText(label)).toBeInTheDocument()
     expect(within(table).queryByText('el_nino')).toBeNull()
     // the regime footer names its sources, never a data-through date (an as-of is not an observation)
     expect(regime.querySelector('footer')).not.toHaveTextContent('data through')
+  })
+
+  it('labels the regime as the market state as of the as-of, read after the forecast origin, never the state the forecast starts from', async () => {
+    // views.test.ts 'a stored backtest and live vintage': the live origin is Oct ’26, the view is read on 11 Nov 2026 (WASDE-677 of 10 Nov in the flags)
+    served.corn = ready()
+    renderPage('outlook')
+    const regime = await panel('Regime')
+    expect(within(regime).getByText('Market state as of 11 Nov 2026 · after the Oct ’26 forecast origin')).toBeInTheDocument()
+    const footer = regime.querySelector('footer')!
+    expect(footer).toHaveTextContent('ENSO state, WASDE stocks-to-use and the release calendar, read as of 11 Nov 2026')
+    expect(footer).not.toHaveTextContent('data through')
+    for (const f of REGIME.flags) expect(within(regime).getByText(f)).toBeInTheDocument()
+    expect(within(regime).getByText(h.REGIME_ERROR_NOTE)).toBeInTheDocument()
+    expect(regime).not.toHaveTextContent(/forecast starts from|at the origin|release calendar at/)
+    // the helpers, PURE: the origin is named only when it precedes the as-of month; no listed future, no forecast
+    expect(h.regimeEyebrow({ asset: 'corn', asOf: '2026-11-13', origin: '2026-10' })).toBe('Market state as of 13 Nov 2026 · after the Oct ’26 forecast origin')
+    expect(h.regimeEyebrow({ asset: 'corn', asOf: '2026-11-13', origin: '2026-11' })).toBe('Market state as of 13 Nov 2026')
+    expect(h.regimeEyebrow({ asset: 'corn', asOf: '2026-11-13', origin: '' })).toBe('Market state as of 13 Nov 2026')
+    expect(h.regimeEyebrow({ asset: 'barley', asOf: '2026-11-13', origin: '2026-10' })).toBe('Market state as of 13 Nov 2026 · no forecast is run for this line')
+    expect(h.noRegimeFlagText({ asOf: '2026-11-13' })).toBe('No release or policy flag as of 13 Nov 2026.')
   })
 
   it('prints every server note visibly, the lite-mode sentence among them', async () => {

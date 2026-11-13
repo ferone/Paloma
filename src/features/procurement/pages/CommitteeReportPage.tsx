@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import clsx from 'clsx'
 import { isModuleDisabled } from '@shared/api'
 import { PERSONA_LABEL, PROC_COMMODITIES, TIER_LABEL, figureState, type Derivation, type SourceRef } from '@shared/procurement'
-import type { CommitteeReportView, SkillCell } from '@shared/procurement-views'
+import type { CommitteeReportView, RecommendationView, SkillCell } from '@shared/procurement-views'
 import { useThemeOverride } from '../../../app/theme'
 import { ModuleDisabledState } from '../../../app/ModuleGate'
 import { CoverageLadder, Waterfall, monthLabel } from '../../../charts'
@@ -39,6 +39,7 @@ import { procErrorMessage, useCommitteeReport } from '../api'
 import { FigureChip } from '../components/ModeledFigure'
 import { RecommendationCard } from '../components/RecommendationCard'
 import { TIER_TONE, fmtByUnit } from '../components/units'
+import { plainReportText } from '../remedies'
 import { GATE_LABEL, GATE_RULE, GATE_TONE, isThin, lineLabel } from './outlook-helpers'
 import { DEMO_CAVEAT, SEED_COMMAND, ppvSign } from './overview-helpers'
 import { bindingClip, policyNotes } from './strategy-helpers'
@@ -60,11 +61,38 @@ import { bindingClip, policyNotes } from './strategy-helpers'
 // panel's on-screen Read; (4) the AI panel prints a fresh reading only (AiAnalyst printable); (5) the
 // charts set their pixel width on screen and do not reflow to paper, so each sits in a container no
 // wider than an A4 column (640 px), one ladder per row on paper; (6) FigureChip only — the derivation
-// drawer needs the layout's provider, so the derivations are printed in full on the last page instead.
+// drawer needs the layout's provider, so the derivations are printed in full on the last page instead;
+// (7) the committee reads words, not developer text: every server string the report prints — the
+// notes (reportSentence), the data sources, the derivations (label, formula, inputs, sources, the Ask
+// SMC question), the methodology, the footer's provenance and the decision cards (plainCard: the
+// card's text, each evidence row, the counter-argument, the clips' and the policy rows' reasons) —
+// goes through remedies.ts plainReportText, the report only: the card component renders what it is
+// given, so the Strategy page's cards, the drawers, the Data Center and the AI blocks keep the exact
+// text; (8) on paper every evidence row of a decision card prints and its "+N more" line stays on
+// screen (RecommendationCard printable), each decision starts a sheet, and a heading never ends a
+// sheet alone: every section and sub-section heading keeps with what it introduces (break-after:
+// avoid — Notes on the figures, Decisions and Coverage down to their first block), or sits inside a
+// block printed whole (a ladder, a derivation, the PPV section, the forecast scorecard); (9) the
+// paper is A4 whatever the print dialog starts on: the article is the named page `committee`
+// (src/styles/index.css @page committee { size: A4 }), so a Letter default never reflows the sheets.
 
 const PAPER = 'max-w-[640px]'
 /** A sentence closed with one full stop. */
 const stop = (s: string): string => (/[.!?]$/.test(s) ? s : `${s}.`)
+/** A list item read as a name: its first letter a capital ('requirements, resolved …' → 'Requirements, resolved …'). */
+const capital = (s: string): string => `${s.charAt(0).toUpperCase()}${s.slice(1)}`
+
+/** A decision card as the report prints it (header decision 7): its server sentences with their developer text said in words. */
+function plainCard(r: RecommendationView): RecommendationView {
+  return {
+    ...r,
+    text: plainReportText(r.text),
+    counterArgument: plainReportText(r.counterArgument),
+    evidence: r.evidence.map((e) => ({ ...e, label: plainReportText(e.label), value: plainReportText(e.value), source: plainReportText(e.source) })),
+    clips: r.clips.map((c) => ({ ...c, reason: plainReportText(c.reason) })),
+    blockedReason: r.blockedReason == null ? null : plainReportText(r.blockedReason),
+  }
+}
 
 /** The six numbers' labels, in the grid and in the notes under it. */
 const SIX_LABEL: Record<SixNumberKey, string> = {
@@ -151,7 +179,8 @@ function Report({ v }: { v: CommitteeReportView }) {
     return !(reasons.has(head) && all.find((x) => reportNoteHead(x) === head) === n)
   })
   return (
-    <article className="mx-auto max-w-[920px] print:max-w-none">
+    // [page:committee]: the named page of the print block (src/styles/index.css @page committee) pins the paper to A4.
+    <article className="mx-auto max-w-[920px] [page:committee] print:max-w-none">
       <div className="no-print mb-6 flex flex-wrap items-center justify-between gap-3">
         <p className="text-xs text-muted">Internal committee material, read-only. Print or save as PDF for the committee.</p>
         <div className="flex items-center gap-3">
@@ -168,7 +197,7 @@ function Report({ v }: { v: CommitteeReportView }) {
       <SixNumbers v={v} />
       {notes.length > 0 && (
         <section aria-label="Notes" className="border-b border-border py-3">
-          <h2 className="label mb-1">Notes</h2>
+          <h2 className="label mb-1 break-after-avoid">Notes</h2>
           <NoteList notes={notes} />
         </section>
       )}
@@ -187,7 +216,7 @@ function Report({ v }: { v: CommitteeReportView }) {
         Modeled figures are estimates built from public sources and are labelled Modeled; a client figure or an actual replaces a modeled one where the client supplied it.
         {isDemoReport(v) ? ' The book is the fictional Demo book, never a statement about the client’s positions.' : ''} The persona is a demo role asserted by the browser, not an authenticated user.
         Validation, expected savings and worst cases are as the strategy runs stored them: a card marked Not validated did not pass its validation (the forecast promotion gate or its line’s decision
-        backtest). Figures as of {fmtDate(v.asOf)} (UTC date) · {v.provenance.source}. This document is internal committee material, not an offer or a recommendation to trade.
+        backtest). Figures as of {fmtDate(v.asOf)} (UTC date) · {plainReportText(v.provenance.source)}. This document is internal committee material, not an offer or a recommendation to trade.
       </footer>
     </article>
   )
@@ -277,7 +306,7 @@ function SixNumbers({ v }: { v: CommitteeReportView }) {
   const derivation = s.requirement12mT.derivationId != null && v.derivations.some((d) => d.id === s.requirement12mT.derivationId)
   return (
     <section aria-labelledby="six-numbers" className="border-b border-border py-6">
-      <h2 id="six-numbers" className="label mb-4">
+      <h2 id="six-numbers" className="label mb-4 break-after-avoid">
         Six numbers
       </h2>
       <dl className="grid grid-cols-2 gap-x-6 gap-y-6 sm:grid-cols-3">
@@ -325,7 +354,8 @@ function SixNumbers({ v }: { v: CommitteeReportView }) {
       </dl>
       {further.length > 0 && (
         <div className="mt-6 border-t border-border/60 pt-3">
-          <h3 className="label mb-2">Notes on the figures</h3>
+          {/* on paper the heading keeps with the first figure's notes: it never ends a sheet alone */}
+          <h3 className="label mb-2 break-after-avoid">Notes on the figures</h3>
           <dl className="space-y-2.5">
             {further.map((g) => (
               <div key={g.key} className="break-inside-avoid">
@@ -346,28 +376,37 @@ function Decisions({ v }: { v: CommitteeReportView }) {
   const { setAsset } = useSettings()
   return (
     <section aria-labelledby="decisions" className="py-6">
-      <h2 id="decisions" className="display mb-1 text-xl text-foreground">
+      {/* On paper the heading and its caption never end a sheet without what follows them (break-after: avoid), the notes
+          print whole, and each decision starts a sheet of its own: with every evidence row printed a card fills most of
+          one, so a card taller than a sheet carries over between two evidence rows — never inside one, nor its label,
+          its counter-argument, its footer or its policy rows, which keep with what precedes them. */}
+      <h2 id="decisions" className="display mb-1 break-after-avoid text-xl text-foreground">
         Decisions for the committee
       </h2>
-      <p className="mb-4 max-w-[68ch] text-xs text-muted">
+      <p className="mb-4 max-w-[68ch] break-after-avoid text-xs text-muted">
         Read-only: each card as its line’s latest strategy run stored it, validation, expected saving and worst case included. A card is acted on from the Strategy page or Book › Approvals.
       </p>
-      <NoteList notes={afterReason(v, 'decisions')} className="-mt-2 mb-4" />
+      <NoteList notes={afterReason(v, 'decisions')} className="-mt-2 mb-4 break-inside-avoid" />
       {v.decisions.length === 0 ? (
         <p className="text-sm text-muted">No decision to put to the committee: the latest strategy runs hold no buy-now or layer card.</p>
       ) : (
         <ol className="space-y-5">
-          {v.decisions.map((r, i) => {
-            // As on the Strategy page: the card keeps the clips that changed its tonnes ('Clipped by …: before → after');
-            // a policy row that changes nothing (authority routes the approval) prints beneath it as '<Rule>: <reason>'.
+          {v.decisions.map((served, i) => {
+            // The card's sentences in words (header decision 7). As on the Strategy page: the card keeps the clips that
+            // changed its tonnes ('Clipped by …: before → after'); a policy row that changes nothing (authority routes the
+            // approval) prints beneath it as '<Rule>: <reason>'.
+            const r = plainCard(served)
             const policy = policyNotes(r)
             const card = policy.length > 0 ? { ...r, clips: r.clips.filter(bindingClip) } : r
             return (
-              <li key={r.id} className="break-inside-avoid">
-                <div className="label mb-1.5">Decision {i + 1}</div>
-                <RecommendationCard recommendation={card} />
+              <li key={r.id} className="break-before-page">
+                <div className="label mb-1.5 break-after-avoid">Decision {i + 1}</div>
+                <RecommendationCard recommendation={card} printable />
                 {policy.length > 0 && (
-                  <dl className="ml-2 mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-l-2 border-border pl-3 text-xs" aria-label={`Policy of recommendation ${r.id}`}>
+                  <dl
+                    className="ml-2 mt-2 grid break-before-avoid break-inside-avoid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-l-2 border-border pl-3 text-xs"
+                    aria-label={`Policy of recommendation ${r.id}`}
+                  >
                     {policy.map((p) => (
                       <Fragment key={p.rule}>
                         <dt className="label pt-px">{p.label}</dt>
@@ -436,7 +475,7 @@ function PpvBridge({ v }: { v: CommitteeReportView }) {
   // break-inside-avoid: on paper the section moves to the next page whole rather than leave its heading at a page foot
   return (
     <section aria-labelledby="ppv" className="break-inside-avoid border-t border-border py-6">
-      <h2 id="ppv" className="display mb-1 text-xl text-foreground">
+      <h2 id="ppv" className="display mb-1 break-after-avoid text-xl text-foreground">
         Purchase-price variance, year to date
       </h2>
       <p className="mb-4 max-w-[68ch] text-xs text-muted">Delivered contracts of the fiscal year against budget, split by driver; a positive leg is a cost above budget.</p>
@@ -497,12 +536,15 @@ function Exposure({ v }: { v: CommitteeReportView }) {
   const e = exposureFigures(v)
   return (
     <section aria-labelledby="exposure" className="border-t border-border py-6">
-      <h2 id="exposure" className="display mb-3 text-xl text-foreground">
+      <h2 id="exposure" className="display mb-3 break-after-avoid text-xl text-foreground">
         Exposure and cost at risk
       </h2>
       <dl className={clsx('text-sm', PAPER)}>
         <FactRow label="Open volume, twelve delivery months" figure={e.openT} />
-        <FactRow label="Open value at the BSP rate" figure={e.openPhp} />
+        {/* The USD still to pay over the window — USD-priced contracted tonnes not fixed in pesos plus the tonnes still to buy, at
+            each month's reference USD/t (its budget, else the landed cost off the strip) — at the BSP rate, before FX hedges
+            (report.ts openPhp): a fixed-price purchase in USD leaves it where it was; the next row nets the FX hedges. */}
+        <FactRow label="USD still to pay over the window, before FX hedges, at the BSP rate" figure={e.openPhp} />
         <FactRow label="USD not covered by FX hedges" figure={e.fxOpenUsd} />
         <FactRow label="Cost at risk (CFaR95), stored group mark" figure={e.cfar95} chip={<Chip tone="modeled">Modeled</Chip>} />
         <FactRow label="Earnings at risk, derivative book (95% quarterly MTM swing)" figure={e.earningsAtRisk} chip={<Chip tone="modeled">Modeled</Chip>} />
@@ -555,11 +597,14 @@ function ScoreCell({ c, required }: { c: SkillCell | null; required: number }) {
 function Scorecard({ v }: { v: CommitteeReportView }) {
   const required = v.sixNumbers.skillVsFutures.requiredOrigins
   return (
-    <section aria-labelledby="scorecard" className="border-t border-border py-6">
-      <h2 id="scorecard" className="display mb-1 text-xl text-foreground">
+    // break-inside-avoid: on paper the section (one row per line, well under a sheet) moves to the next sheet whole rather
+    // than leave its heading, caption and the table's head at a sheet's foot without a row (Chromium breaks a table between
+    // its head and first row whatever break-after the caption carries).
+    <section aria-labelledby="scorecard" className="break-inside-avoid border-t border-border py-6">
+      <h2 id="scorecard" className="display mb-1 break-after-avoid text-xl text-foreground">
         Forecast scorecard
       </h2>
-      <p className="mb-3 max-w-[68ch] text-xs text-muted">
+      <p className="mb-3 max-w-[68ch] break-after-avoid text-xs text-muted">
         The ensemble’s rRMSE against the futures strip at 3, 6 and 12 months with its interval, the Diebold–Mariano (HLN) p and the scored origins; below 1 beats futures. {GATE_RULE}
       </p>
       {v.scorecard.length === 0 ? (
@@ -613,17 +658,18 @@ function Scorecard({ v }: { v: CommitteeReportView }) {
   )
 }
 
+/** A data source in words (header decision 7): its name and note through plainReportText, the name read as a list item's; the URL as served. */
 function SourceText({ s }: { s: SourceRef }) {
   return (
     <>
-      <span className="text-foreground">{s.name}</span>
+      <span className="text-foreground">{capital(plainReportText(s.name))}</span>
       {s.date && <span className="text-muted"> · {fmtDate(s.date)}</span>}
       {s.url && (
         <a href={s.url} target="_blank" rel="noreferrer" className="block break-all text-2xs text-muted underline decoration-dotted underline-offset-2 hover:text-brand">
           {s.url}
         </a>
       )}
-      {s.note && <span className="block text-2xs text-muted">{s.note}</span>}
+      {s.note && <span className="block text-2xs text-muted">{plainReportText(s.note)}</span>}
     </>
   )
 }
@@ -631,14 +677,15 @@ function SourceText({ s }: { s: SourceRef }) {
 /**
  * A derivation: value and range, state and tier, formula, sources and the Ask SMC question, printed in full; its inputs
  * (84 line-months for the group requirement) sit in a collapsed list on screen and print as their count, so the
- * appendix stays a few pages.
+ * appendix stays a few pages. Every served string in words (header decision 7); a source is matched to the Data
+ * sources list by its served name first.
  */
 function DerivationEntry({ d, listedAs }: { d: Derivation; listedAs: ReadonlyMap<string, string> }) {
   const shown = d.override?.value ?? d.value
   return (
     <article className="break-inside-avoid border-b border-border/60 py-3 last:border-0">
       <header className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <h4 className="text-sm font-medium text-foreground">{d.label}</h4>
+        <h4 className="text-sm font-medium text-foreground">{plainReportText(d.label)}</h4>
         <span className="num text-sm text-foreground">{fmtByUnit(shown, d.unit)}</span>
         {d.low != null && d.high != null && (
           <span className="num text-2xs text-muted">
@@ -651,7 +698,7 @@ function DerivationEntry({ d, listedAs }: { d: Derivation; listedAs: ReadonlyMap
         </Chip>
         {d.askSmc && <Chip tone="watch">Ask SMC</Chip>}
       </header>
-      <code className="num mt-1.5 block whitespace-pre-wrap text-2xs text-muted">{d.formula}</code>
+      <code className="num mt-1.5 block whitespace-pre-wrap text-2xs text-muted">{plainReportText(d.formula)}</code>
       {d.inputs.length > 0 && (
         <>
           <details className="no-print mt-1.5 text-2xs text-muted">
@@ -661,7 +708,8 @@ function DerivationEntry({ d, listedAs }: { d: Derivation; listedAs: ReadonlyMap
             <ul className="mt-1 space-y-0.5">
               {d.inputs.map((i) => (
                 <li key={i.anchorId}>
-                  <span className="text-foreground">{i.label}</span> = <span className="num">{typeof i.value === 'number' ? fmtByUnit(i.value, i.unit) : `${i.value} ${i.unit}`.trim()}</span> · {i.source.name}
+                  <span className="text-foreground">{plainReportText(i.label)}</span> ={' '}
+                  <span className="num">{typeof i.value === 'number' ? fmtByUnit(i.value, i.unit) : plainReportText(`${i.value} ${i.unit}`.trim())}</span> · {plainReportText(i.source.name)}
                   {i.source.date ? `, ${fmtDate(i.source.date)}` : ''} · tier {i.tier}
                 </li>
               ))}
@@ -676,11 +724,11 @@ function DerivationEntry({ d, listedAs }: { d: Derivation; listedAs: ReadonlyMap
         <p className="mt-1.5 text-2xs text-muted">
           Sources:{' '}
           {d.sources
-            .map((s) => `${listedAs.has(s.name) ? `${listedAs.get(s.name)}: ${s.name}` : s.name}${s.date ? ` (${fmtDate(s.date)})` : ''}`)
+            .map((s) => `${capital(plainReportText(listedAs.has(s.name) ? `${listedAs.get(s.name)}: ${s.name}` : s.name))}${s.date ? ` (${fmtDate(s.date)})` : ''}`)
             .join('; ')}
         </p>
       )}
-      {d.askSmc && <p className="mt-1 text-2xs text-muted">Ask SMC: {d.askSmcQuestion ?? 'the client can replace this estimate with its own figure.'}</p>}
+      {d.askSmc && <p className="mt-1 text-2xs text-muted">Ask SMC: {d.askSmcQuestion ? plainReportText(d.askSmcQuestion) : 'the client can replace this estimate with its own figure.'}</p>}
       {d.override && (
         <p className="mt-1 text-2xs text-muted">
           Client figure entered {fmtDate(d.override.at)} by {PERSONA_LABEL[d.override.persona]}
@@ -697,10 +745,10 @@ function SourcesAndMethodology({ v }: { v: CommitteeReportView }) {
   const listedAs = new Map(v.sources.filter((s) => s.note != null).map((s) => [s.note as string, s.name] as const))
   return (
     <section aria-labelledby="sources-methodology" className="mt-10 break-before-page border-t-2 border-foreground pt-6">
-      <h2 id="sources-methodology" className="display mb-4 text-2xl text-foreground">
+      <h2 id="sources-methodology" className="display mb-4 break-after-avoid text-2xl text-foreground">
         Sources and methodology
       </h2>
-      <h3 className="label mb-2">Data sources</h3>
+      <h3 className="label mb-2 break-after-avoid">Data sources</h3>
       {v.sources.length === 0 ? (
         <p className="text-xs text-muted">No source is cited by the figures of this report.</p>
       ) : (
@@ -712,7 +760,7 @@ function SourcesAndMethodology({ v }: { v: CommitteeReportView }) {
           ))}
         </ul>
       )}
-      <h3 className="label mb-1 mt-6">Derivations of the figures</h3>
+      <h3 className="label mb-1 mt-6 break-after-avoid">Derivations of the figures</h3>
       {v.derivations.length === 0 ? (
         <p className="text-xs text-muted">No derivation is served for the figures of this report.</p>
       ) : (
@@ -722,13 +770,13 @@ function SourcesAndMethodology({ v }: { v: CommitteeReportView }) {
           ))}
         </div>
       )}
-      <h3 className="label mb-2 mt-6">Methodology</h3>
+      <h3 className="label mb-2 mt-6 break-after-avoid">Methodology</h3>
       {v.methodology.length === 0 ? (
         <p className="text-xs text-muted">No methodology statement is served.</p>
       ) : (
         <ul className="list-disc space-y-1 pl-5 text-xs leading-relaxed text-foreground/90">
           {v.methodology.map((m) => (
-            <li key={m}>{m}</li>
+            <li key={m}>{plainReportText(m)}</li>
           ))}
         </ul>
       )}

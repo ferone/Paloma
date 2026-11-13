@@ -406,7 +406,19 @@ const GAP_COLUMNS: Column<CoverageGapRow>[] = [
   },
   { key: 'p50', header: 'P50', numeric: true, cell: (g) => <span className="whitespace-nowrap">{fmtKt(g.r50)}</span>, sortValue: (g) => g.r50 },
   { key: 'cover', header: 'Cover', numeric: true, cell: (g) => h.pctText(g.priceProtectedPct), sortValue: (g) => g.priceProtectedPct },
-  { key: 'target', header: 'Target', numeric: true, cell: (g) => h.pctText(g.targetPct, 0), sortValue: (g) => g.targetPct },
+  {
+    key: 'target',
+    header: 'Target',
+    numeric: true,
+    // the reachable target the gap is measured to (the cards' reachableCoverage rule); the band's own beneath when the cap holds it
+    cell: (g) => (
+      <span className="whitespace-nowrap">
+        {h.pctText(h.gapTargetPct(g), 0)}
+        {h.capHoldsTarget(g) && <span className="block text-2xs text-faint">band {h.pctText(g.targetPct, 0)}</span>}
+      </span>
+    ),
+    sortValue: (g) => h.gapTargetPct(g),
+  },
   { key: 'corridor', header: 'Corridor', numeric: true, cell: (g) => <span className="whitespace-nowrap">{h.corridorText(g)}</span> },
   {
     key: 'cap',

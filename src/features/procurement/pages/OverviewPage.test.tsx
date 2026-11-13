@@ -270,8 +270,11 @@ describe('OverviewPage · panels', () => {
     const note = `${NO_RUN} · Alerts are the live open set the latest procurement.mark raised, not filtered to the as-of`
     serve = async () => ({ data: { ...base, provenance: { ...base.provenance, note } } })
     renderPage()
-    await cockpit()
-    expect(provenance(panelOf('Open alerts'))).toBe('proc_alerts · data through 06 Nov 2026 · Alerts are the live open set the latest procurement.mark raised, not filtered to the as-of')
+    const table = await cockpit()
+    // the job that raised the set in words, on the alerts panel and in the cockpit's own provenance (which prints the whole note)
+    expect(provenance(panelOf('Open alerts'))).toBe('proc_alerts · data through 06 Nov 2026 · Alerts are the live open set the latest daily mark job raised, not filtered to the as-of')
+    expect(provenance(table.closest('section')!)).toContain('Alerts are the live open set the latest daily mark job raised, not filtered to the as-of')
+    expect(document.body).not.toHaveTextContent(/procurement\.mark/)
     cleanup()
     serve = async () => ({ data: { ...base, alerts: [] } })
     renderPage()
@@ -585,5 +588,13 @@ describe('overview helpers (PURE)', () => {
     expect(h.alertsNote('x · Alerts are the live open set the latest procurement.mark raised, not filtered to the as-of · y')).toBe('Alerts are the live open set the latest procurement.mark raised, not filtered to the as-of')
     expect(h.alertsProvenance(base)).toEqual({ source: 'proc_alerts', asOf: '2026-11-06', note: undefined })
     expect(h.alertsProvenance({ alerts: [], provenance: base.provenance })).toEqual({ source: 'proc_alerts', asOf: undefined, note: undefined })
+    // the served sentence (views.ts ALERTS_NOTE) with its job in words
+    const ALERTS = 'Alerts are the live open set the latest procurement.mark raised, not filtered to the as-of'
+    const SAID = 'Alerts are the live open set the latest daily mark job raised, not filtered to the as-of'
+    expect(h.alertsProvenance({ alerts: [], provenance: { ...base.provenance, note: `x · ${ALERTS} · y` } }).note).toBe(SAID)
+    // the cockpit's note: the alert-set sentence in words, a remedy said as where the fix lives, any other sentence as served
+    expect(h.cockpitNote(`DEMO personas · ${ALERTS} · no landed-cost parameters for corn:US — PUT /api/procurement/landed-params · after procurement.mark runs`)).toBe(
+      `DEMO personas · ${SAID} · no landed-cost parameters for corn:US — an administrator sets the landed-cost parameters · after procurement.mark runs`,
+    )
   })
 })

@@ -5,7 +5,7 @@ import type { OverrideLogRow, RequirementCell, RequirementsView } from '@shared/
 import { UNIVERSE } from '@shared/universe'
 import { ModuleDisabledState } from '../../../app/ModuleGate'
 import { monthLabel } from '../../../charts'
-import { fmtDateTime, fmtPctPoints } from '../../../design/format'
+import { fmtDateTime, fmtNum, fmtPctPoints } from '../../../design/format'
 import { DataTable, EmptyState, ErrorNote, NotConfiguredState, Panel, PanelSkeleton, Segmented, isNotConfigured, type Column } from '../../../ui'
 import { useAssistantContext } from '../../assistant/context'
 import { requirementsSummary } from '../../assistant/summaries-procurement'
@@ -170,6 +170,27 @@ const OVERRIDE_COLUMNS: Column<OverrideLogRow>[] = [
   { key: 'fva', header: 'FVA', numeric: true, cell: (r) => (r.fvaPp == null ? <span className="text-faint">— pending actuals</span> : fmtPctPoints(r.fvaPp)), sortValue: (r) => r.fvaPp },
 ]
 
+/**
+ * The empty override log in a sentence the matrix above never contradicts: no override has been entered, and the cells
+ * the matrix marks Client figure or Actual are named for what they are. With the log empty, a Client figure cell is a plan
+ * row (an override writes a plan row too, and the log would list it); who supplied it is not said — on the demo database
+ * the plan rows are the fictional Demo book's.
+ */
+function noOverrideText(rows: readonly MatrixRow[]): string {
+  const cells = rows.flatMap((r) => r.cells).filter((c): c is RequirementCell => c != null)
+  const client = cells.filter((c) => c.state === 'client').length
+  const actual = cells.filter((c) => c.state === 'actual').length
+  if (cells.length === 0) return 'No override entered yet.'
+  if (client + actual === 0) return 'No override entered yet — every figure in the matrix is modeled.'
+  // 'the cell' / 'the 2 cells'; the second clause drops the noun and the place the first one named
+  const the = (n: number, noun: boolean) => (n === 1 ? (noun ? 'the cell' : 'the one') : `the ${fmtNum(n, 0)}${noun ? ' cells' : ''}`)
+  const clauses: string[] = []
+  if (client > 0) clauses.push(`${the(client, true)} marked Client figure in the matrix ${client === 1 ? 'is a plan row' : 'are plan rows'}`)
+  if (actual > 0) clauses.push(`${the(actual, client === 0)} marked Actual${client === 0 ? ' in the matrix' : ''} ${actual === 1 ? 'is' : 'are'} observed offtake`)
+  const said = clauses.join(' and ')
+  return `No override entered yet. ${said.charAt(0).toUpperCase()}${said.slice(1)}, not overrides.`
+}
+
 function PlanTab({ view }: { view: RequirementsView }) {
   const [unit, setUnit] = useState<MatrixUnit>('kt')
   const months = view.months.slice(0, PLAN_MONTHS)
@@ -190,7 +211,7 @@ function PlanTab({ view }: { view: RequirementsView }) {
       <Panel density="dense" title="Override log" eyebrow="Client figures entered over the model" provenance={{ source: 'proc_audit_log · persona-stamped overrides, no PIN', asOf: view.asOf, note: 'Personas are demo roles asserted by the X-Persona header, never authenticated; FVA is scored once actuals arrive' }}>
         {/* An empty log is a sentence in the panel, never a message centred across a table that scrolls sideways on a phone. */}
         {view.overrides.length === 0 ? (
-          <p className="py-6 text-center text-sm text-muted">No client figures yet — every number is modeled.</p>
+          <p className="py-6 text-center text-sm text-muted">{noOverrideText(rows)}</p>
         ) : (
           <DataTable dense columns={OVERRIDE_COLUMNS} rows={view.overrides} rowKey={(r) => String(r.id)} initialSort={{ key: 'at', dir: 'desc' }} caption="Override log" />
         )}

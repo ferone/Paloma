@@ -68,9 +68,11 @@ import { unbroken } from './overview-helpers'
 // remounting the panel (the pressed Segmented button keeps focus); the MTM table draws ONE
 // variance-split waterfall for the selected line rather than six charts and names the ladder
 // lines the server left unmarked; the approvals tab renders only the actions the server computed
-// for the asserted persona and never derives its own, and keyboard focus follows the flow (the
-// reason box on open, the opener on cancel, the permanent status line on success — the row often
-// leaves the filter after the refetch, so the row is no landing); and the policy panel is
+// for the asserted persona and never derives its own, a row the persona acted on stays in view
+// under the filter with its new state ('no longer open') until the filter changes or the page
+// reloads, and keyboard focus follows the flow (the reason box on open, the opener on cancel, the
+// permanent status line on success); the breach tile counts months off policy over the whole
+// ladder, its first twelve and the P10-cap (hard rule) months named beside; and the policy panel is
 // read-only — the admin-PIN editor lives in Settings → Procurement policy, linked from the panel.
 
 const pctText = (v: number | null) => fmtPct(v == null ? null : v / 100, 0)
@@ -414,6 +416,22 @@ function MonthDrill({ cell, view, onClose }: { cell: CoverageCell; view: BookVie
   )
 }
 
+/** The months the committee report's ladder reads: the breach tile names its count beside the whole ladder's. */
+const REPORT_MONTHS = 12
+
+/**
+ * What the breach tile counts and over what: summary.breaches is each month with any breach, once — cover below the
+ * corridor's floor or above its maximum (policy limits), derivatives over the hedge ceiling, or cover over the P10 cap,
+ * the hard rule, counted apart — over every month of the ladder, with its first twelve (the report's window) beside them.
+ */
+function breachHint(cells: readonly Pick<CoverageCell, 'month' | 'breaches'>[]): string {
+  if (cells.length === 0) return 'no month on the ladder'
+  const breached = (c: Pick<CoverageCell, 'breaches'>) => c.breaches.length > 0
+  const first = cells.length > REPORT_MONTHS ? ` (${fmtNum(cells.slice(0, REPORT_MONTHS).filter(breached).length, 0)} in the first ${REPORT_MONTHS})` : ''
+  const hard = cells.filter((c) => c.breaches.includes('p10_cap')).length
+  return `off policy, of ${fmtNum(cells.length, 0)} months from ${unbroken(monthLabel(cells[0].month))}${first} · ${hard === 0 ? 'none' : fmtNum(hard, 0)} over the P10 cap (hard rule)`
+}
+
 interface LadderPanelProps {
   view: BookView
   asset: AssetId
@@ -471,7 +489,7 @@ function LadderPanel({ view, asset, line, lines, onLine, unit, onUnit, month, on
             <Stat size="sm" label="Volume secured · 12 m" value={pctText(ladder.summary.next12mVolumeSecuredPct)} />
             <Stat size="sm" label="Derivative share" value={pctText(ladder.summary.derivativeSharePct)} hint={spec.hedgeable ? undefined : 'no listed futures'} />
             <Stat size="sm" label="Days of cover" value={ladder.summary.daysOfCover == null ? '—' : `${fmtNum(ladder.summary.daysOfCover, 0)} d`} hint="stock over the next 3 months' daily P50" />
-            <Stat size="sm" label="Breaches" value={fmtNum(ladder.summary.breaches, 0)} hint="hard rules over the horizon" />
+            <Stat size="sm" label="Breach months" value={fmtNum(ladder.summary.breaches, 0)} hint={breachHint(ladder.cells)} />
           </div>
           <div ref={chartRef}>
             <CoverageLadder months={ladder.cells} unit={unit} onSelect={onMonth} />
@@ -756,7 +774,10 @@ function PendingForm({ row, action, persona, onDone, onCancel }: { row: Approval
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (!reason.trim() || transition.isPending) return
-    transition.mutate({ id: row.id, action, body: { reason: reason.trim() } }, { onSuccess: () => onDone(`${label} recorded for #${row.id} as ${PERSONA_LABEL[persona]} — the queue and the audit trail refresh from the server.`) })
+    transition.mutate(
+      { id: row.id, action, body: { reason: reason.trim() } },
+      { onSuccess: () => onDone(`${label} recorded for #${row.id} as ${PERSONA_LABEL[persona]} — the row stays in view with its new state until the filter changes; the queue and the audit trail refresh from the server.`) },
+    )
   }
   return (
     <form onSubmit={submit} aria-label={`${label} approval #${row.id}`} className="mt-4 space-y-3 rounded-md border border-border bg-surface-2/50 p-3">
@@ -788,24 +809,40 @@ export function ApprovalsTab({ view, persona }: { view: BookView; persona: Perso
   const [filter, setFilter] = useState<ApprovalFilter>('open')
   const [pending, setPending] = useState<{ row: ApprovalRow; action: ProcAction } | null>(null)
   const [done, setDone] = useState<string | null>(null)
+  // The rows the persona acted on stay in view under the filter, with the state the server now serves, until the filter
+  // changes or the page reloads. `acting` is the row of a form opened under this filter: it stays too (the refetch can
+  // land before the confirmation runs) and is kept on success; another filter lets both go, so a row never shows under a
+  // filter it was not acted on in. One state, so every update reads the latest of both.
+  const [stick, setStick] = useState<{ kept: ReadonlySet<number>; acting: number | null }>(() => ({ kept: new Set(), acting: null }))
   const openerRef = useRef<HTMLElement | null>(null)
   const statusRef = useRef<HTMLParagraphElement>(null)
-  const rows = filterApprovals(view.approvals, filter)
+  const inFilter = new Set(filterApprovals(view.approvals, filter).map((r) => r.id))
+  const rows = view.approvals.filter((r) => inFilter.has(r.id) || stick.kept.has(r.id) || stick.acting === r.id)
+  const filterWord = (APPROVAL_FILTERS.find((f) => f.value === filter)?.label ?? filter).toLowerCase()
   const open = view.approvals.filter((r) => isOpenState(r.state)).length
   const chains = view.policy.policy.doa.chains
+  // A press on the filter already shown changes nothing; another filter lets the kept rows go.
+  const pickFilter = (f: ApprovalFilter) => {
+    if (f === filter) return
+    setFilter(f)
+    setStick({ kept: new Set(), acting: null })
+  }
   const start = (row: ApprovalRow, action: ProcAction, opener: HTMLElement) => {
     openerRef.current = opener
     setDone(null)
     setPending({ row, action })
+    setStick((s) => ({ ...s, acting: row.id }))
   }
   const cancel = () => {
     setPending(null)
+    setStick((s) => ({ ...s, acting: null }))
     const opener = openerRef.current
     if (opener?.isConnected) opener.focus()
     else statusRef.current?.focus()
   }
-  const finish = (text: string) => {
+  const finish = (id: number, text: string) => {
     setPending(null)
+    setStick((s) => ({ kept: s.acting === id ? new Set(s.kept).add(id) : s.kept, acting: null }))
     setDone(text)
     statusRef.current?.focus()
   }
@@ -849,7 +886,18 @@ export function ApprovalsTab({ view, persona }: { view: BookView; persona: Perso
     },
     { key: 'volume', header: 'Volume', numeric: true, cell: (r) => fmtKt(r.volumeT), sortValue: (r) => r.volumeT },
     { key: 'window', header: 'Window', cell: (r) => <span className="num text-xs">{windowText(r.window)}</span>, sortValue: (r) => r.window.from },
-    { key: 'state', header: 'State', cell: (r) => <Chip tone={APPROVAL_STATE_TONE[r.state]}>{r.state}</Chip>, sortValue: (r) => r.state },
+    {
+      key: 'state',
+      header: 'State',
+      cell: (r) => (
+        <span className="block">
+          <Chip tone={APPROVAL_STATE_TONE[r.state]}>{r.state}</Chip>
+          {/* a row kept in view after the persona's action, now outside the filter */}
+          {!inFilter.has(r.id) && <span className="mt-1 block text-2xs text-muted">no longer {filterWord}</span>}
+        </span>
+      ),
+      sortValue: (r) => r.state,
+    },
     { key: 'tier', header: 'Requires', cell: (r) => PERSONA_SHORT[r.requiredTier], sortValue: (r) => r.requiredTier },
     { key: 'maker', header: 'Maker', cell: (r) => PERSONA_SHORT[r.makerPersona], sortValue: (r) => r.makerPersona },
     {
@@ -879,7 +927,7 @@ export function ApprovalsTab({ view, persona }: { view: BookView; persona: Perso
     <Panel
       title="Approvals"
       eyebrow={`${fmtNum(open, 0)} open · ${fmtNum(view.approvals.length, 0)} in total`}
-      actions={<Segmented ariaLabel="Approval state" value={filter} options={APPROVAL_FILTERS} onChange={setFilter} />}
+      actions={<Segmented ariaLabel="Approval state" value={filter} options={APPROVAL_FILTERS} onChange={pickFilter} />}
       provenance={{ source: 'proc_approvals · the actions are computed by the server for the X-Persona header', asOf: view.asOf, note: 'Demo persona: client-asserted, not authenticated' }}
     >
       <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-border bg-surface-2/50 px-3 py-2 text-xs">
@@ -895,7 +943,7 @@ export function ApprovalsTab({ view, persona }: { view: BookView; persona: Perso
       <p ref={statusRef} role="status" tabIndex={-1} className={done ? 'mt-3 text-xs text-pos-text outline-none' : 'sr-only'}>
         {done}
       </p>
-      {pending && <PendingForm key={`${pending.row.id}-${pending.action}`} row={pending.row} action={pending.action} persona={persona} onDone={finish} onCancel={cancel} />}
+      {pending && <PendingForm key={`${pending.row.id}-${pending.action}`} row={pending.row} action={pending.action} persona={persona} onDone={(text) => finish(pending.row.id, text)} onCancel={cancel} />}
     </Panel>
   )
 }

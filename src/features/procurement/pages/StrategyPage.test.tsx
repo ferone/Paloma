@@ -19,7 +19,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { EvidenceChip, StrategyBacktestResult } from '@shared/procurement/strategy'
+import { reachableCoverage, type EvidenceChip, type StrategyBacktestResult } from '@shared/procurement/strategy'
 import type { BacktestView, CfarView, FxMode, LandedCostView, RecommendationView, SeasonalBlock, StrategyView } from '@shared/procurement-views'
 import { setPersona } from '../../../api/persona'
 import { SettingsProvider } from '../../../store/settings-context'
@@ -547,6 +547,24 @@ describe('strategy helpers (PURE)', () => {
     expect(h.corridorText(jul)).toBe('25–25%')
     expect(h.corridorText({ effectiveMinPct: null, effectiveMaxPct: 90 })).toBe('—')
   })
+
+  it('reads a gap row’s target as the reachable one — the cards’ rule — and the served gap is measured to it', () => {
+    for (const g of corn.coverageGap) {
+      const t = h.gapTargetPct(g)!
+      // the same target as reachableCoverage gives a card on the same band and cap
+      expect(t).toBe(reachableCoverage({ current: g.priceProtectedPct!, target: g.targetPct!, min: g.minPct!, max: g.effectiveMaxPct!, p10Cap: g.p10CapPct! }).target)
+      // the server's gap to target is (reachable target − cover) of the P50, to the tonne
+      expect(((t - g.priceProtectedPct!) / 100) * g.r50).toBeCloseTo(g.gapToTargetT!, 0)
+      expect(h.capHoldsTarget(g)).toBe(t < g.targetPct!)
+    }
+    const nov = corn.coverageGap.find((g) => g.month === '2026-11')!
+    expect(h.gapTargetPct(nov)).toBe(95) // band 100 %, corridor 90–95 %: the P10 cap holds it
+    expect(h.capHoldsTarget(nov)).toBe(true)
+    expect(h.gapTargetPct(corn.coverageGap.find((g) => g.month === '2027-02')!)).toBe(85) // the cap (92 %) sits above the band target
+    expect(h.gapTargetPct({ targetPct: 65, effectiveMaxPct: null })).toBe(65)
+    expect(h.gapTargetPct({ targetPct: null, effectiveMaxPct: 90 })).toBeNull()
+    expect(h.capHoldsTarget({ targetPct: null, effectiveMaxPct: 90 })).toBe(false)
+  })
 })
 
 // ── The page ────────────────────────────────────────────────────────────────
@@ -584,6 +602,14 @@ describe('StrategyPage · Windows & actions', () => {
     const jul = within(gap).getByText('Jul ’27').closest('tr')!
     expect(within(jul).getByText('capped')).toBeInTheDocument()
     expect(within(jul).getByText('Capped at P10')).toBeInTheDocument()
+    // the target column reads the reachable target, the band's own beneath where the cap holds it: never 'target 100%' beside 'corridor 90–95%'
+    const cells = (row: HTMLElement) => [...row.querySelectorAll('td')].map((td) => td.textContent)
+    const nov = within(gap).getByText('Nov ’26').closest('tr')!
+    expect(cells(nov).slice(3, 6)).toEqual(['95%band 100%', '90–95%', '95%capped'])
+    expect(cells(jul).slice(3, 5)).toEqual(['25%band 45%', '25–25%'])
+    expect(cells(within(gap).getByText('Feb ’27').closest('tr')!)[3]).toBe('85%')
+    // the note says what the target is and what the gap is measured to (a gap is not a target)
+    expect(screen.getByText(/^The target is the reachable one, the band target clipped by the P10 cap \(the band’s own beneath, where the cap holds it\), and the gap is measured to it, on the ladder as booked/)).toBeInTheDocument()
     expect(screen.getByText(/Tonnes awaiting approval are netted on the recommendations, never twice/)).toBeInTheDocument()
     // the fixture's envelope is served at 13 points: said, never drawn as an empty axis; the windows are a table with the price move's own sign
     expect(screen.getByText(/^The seasonal envelope is served at 13 points, not day by day/)).toBeInTheDocument()

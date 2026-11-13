@@ -380,10 +380,44 @@ describe('RequirementsPage · Plan', () => {
     view = { ...base, overrides: [] }
     renderPage('plan')
     const log = (await screen.findByRole('heading', { name: 'Override log' })).closest('section')!
+    // the matrix shows the fixture's two July plan rows as Client figure: the empty log names them, never "every number is modeled"
+    const table = screen.getByRole('table', { name: /Monthly P50 requirement/ })
+    const clientCells = matrixRows(base, base.months.slice(0, 12)).flatMap((r) => r.cells).filter((c) => c?.state === 'client')
+    expect(clientCells).toHaveLength(2)
+    expect(clientCells.every((c) => c!.source === 'plan')).toBe(true)
+    expect(within(table).getAllByText('Client figure').length).toBeGreaterThanOrEqual(2)
     // a table that scrolls sideways on a phone would centre (and cut) the sentence across its width
-    expect(within(log).getByText('No client figures yet — every number is modeled.').closest('table')).toBeNull()
+    expect(within(log).getByText('No override entered yet. The 2 cells marked Client figure in the matrix are plan rows, not overrides.').closest('table')).toBeNull()
+    // who supplied a plan row is not said (on the demo database they are the fictional Demo book's)
+    expect(log).not.toHaveTextContent(/client supplied/)
+    expect(log).not.toHaveTextContent(/every (number|figure) .*is modeled/)
     expect(within(log).queryByRole('table')).toBeNull()
     expect(within(await sharePanel()).getByText('760.0 kt – 1,490.0 kt')).toHaveClass('whitespace-nowrap')
+  })
+
+  it('words the empty override log for what the matrix shows: all modeled, actuals, one plan row, both kinds', async () => {
+    const months = base.months.slice(0, 12)
+    const inWindow = (c: RequirementCell) => months.includes(c.month)
+    const cases: { cells: RequirementCell[]; text: string }[] = [
+      { cells: base.cells.map((c) => ({ ...c, source: 'modeled', state: 'modeled' })), text: 'No override entered yet — every figure in the matrix is modeled.' },
+      // three months of actuals and no plan row
+      {
+        cells: base.cells.map((c) => (inWindow(c) && c.bu === 'bmeg' && months.indexOf(c.month) < 3 ? { ...c, source: 'actual', state: 'actual' } : { ...c, source: 'modeled', state: 'modeled' })),
+        text: 'No override entered yet. The 3 cells marked Actual in the matrix are observed offtake, not overrides.',
+      },
+      // one plan row and one actual month
+      {
+        cells: base.cells.map((c) => (inWindow(c) && c.bu === 'bmeg' && c.month === months[0] ? { ...c, source: 'actual', state: 'actual' } : c.state === 'client' && c.bu === 'magnolia' ? { ...c, source: 'modeled', state: 'modeled' } : c)),
+        text: 'No override entered yet. The cell marked Client figure in the matrix is a plan row and the one marked Actual is observed offtake, not overrides.',
+      },
+    ]
+    for (const k of cases) {
+      view = { ...base, cells: k.cells, overrides: [] }
+      renderPage('plan')
+      const log = (await screen.findByRole('heading', { name: 'Override log' })).closest('section')!
+      expect(within(log).getByText(k.text)).toBeInTheDocument()
+      cleanup()
+    }
   })
 
   it('shows the honest states: no rows names the seed command, a bought-in line is an explicit row, the module off and a not-configured body', async () => {
@@ -391,7 +425,8 @@ describe('RequirementsPage · Plan', () => {
     renderPage('plan')
     expect(await screen.findByText('No requirement rows for Corn')).toBeInTheDocument()
     expect(screen.getByText('DB_PATH=data/demo.db npm run proc:seed-demo')).toBeInTheDocument()
-    expect(screen.getByText('No client figures yet — every number is modeled.')).toBeInTheDocument()
+    // no matrix at all: the log says only what it knows
+    expect(screen.getByText('No override entered yet.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Enter a client figure' })).toBeDisabled()
     expect(screen.getByText(/No modeled month in view/)).toBeInTheDocument()
     cleanup()

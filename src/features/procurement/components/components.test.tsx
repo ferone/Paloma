@@ -301,6 +301,46 @@ describe('RecommendationCard', () => {
     expect([...clip.querySelectorAll('span.whitespace-nowrap')].map((s) => s.textContent)).toEqual(['15.0 kt', '15.0 kt'])
   })
 
+  it('printable (the committee report): every evidence row is on the page for paper, the rows past three hidden on screen, "+N more" screen-only, no row cut in two', () => {
+    const { container, rerender } = render(<RecommendationCard recommendation={layer} printable />)
+    const evidence = screen.getByRole('list', { name: 'Evidence' })
+    const items = [...evidence.children] as HTMLElement[]
+    // three rows shown, the two past them, then the "+2 more" line: in the order the hover list names them
+    const { shown, hidden } = pickEvidence(layer.evidence)
+    expect(items).toHaveLength(shown.length + hidden.length + 1)
+    const rows = items.slice(0, -1)
+    expect(rows.map((li) => li.textContent?.split(':')[0].replace(/^(contradicts|supports|neutral|absent)/, ''))).toEqual([...shown, ...hidden].map((e) => e.label))
+    // on screen: the first three as before (flex), the others display none until printed (print:flex); never a no-wrap run
+    for (const li of rows.slice(0, 3)) expect(li.className.split(' ')).toEqual(expect.arrayContaining(['flex', 'break-inside-avoid']))
+    for (const li of rows.slice(3)) {
+      expect(li.className.split(' ')).toEqual(expect.arrayContaining(['hidden', 'print:flex', 'break-inside-avoid']))
+      expect(li.className.split(' ')).not.toContain('flex')
+    }
+    // the "+N more" line stands for them on screen, with its hover list, and is screen-only
+    const more = items[items.length - 1]
+    expect(more).toHaveTextContent('+2 more')
+    expect(more).toHaveClass('no-print')
+    expect(more.getAttribute('title')).toBe(hidden.map((e) => `${e.stance} · ${e.label}: ${e.value}`).join('\n'))
+    // the counter-argument is never cut in two; the footer keeps with the text above it
+    expect(screen.getByText(textMatching(/^AgainstThe curve carries/))).toHaveClass('break-inside-avoid')
+    expect(container.querySelector('article > footer')).toHaveClass('break-before-avoid')
+    // the card prints the text it is given, exactly: the report says its words before it hands the card over
+    rerender(<RecommendationCard recommendation={{ ...layer, evidence: [{ ...layer.evidence[0], value: 'in real terms (CPIAUCSL through Sep-26)', label: 'Strategy backtest (ladder_model vs ratable)' }] }} printable />)
+    expect(screen.getByText('Strategy backtest (ladder_model vs ratable):')).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'Evidence' })).toHaveTextContent('in real terms (CPIAUCSL through Sep-26)')
+  })
+
+  it('without printable (the Strategy page) renders as before: the rows past three are not on the page at all, "+N more" prints, nothing is held on paper', () => {
+    const { container } = render(<RecommendationCard recommendation={layer} onAction={vi.fn()} />)
+    const items = [...screen.getByRole('list', { name: 'Evidence' }).children] as HTMLElement[]
+    expect(items).toHaveLength(4)
+    expect(items[3]).toHaveTextContent('+2 more')
+    expect(items[3].className).toBe('text-2xs text-muted')
+    for (const li of items.slice(0, 3)) expect(li.className).toBe('flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs')
+    expect(container.querySelector('article > footer')!.className).toBe('mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3')
+    expect(container.innerHTML).not.toMatch(/print:flex|no-print|break-(?:inside|before)-avoid/)
+  })
+
   it('says so instead of rendering an empty list when a recommendation carries no evidence', () => {
     render(<RecommendationCard recommendation={{ ...layer, evidence: [] }} onAction={vi.fn()} />)
     expect(screen.queryByRole('list', { name: 'Evidence' })).toBeNull()

@@ -3,7 +3,7 @@ import { useTestDb } from '../db/client.js'
 import { upsertDailyBars } from '../db/repo.js'
 import { upsertContractBars } from '../db/shared-repo.js'
 import { ALERT_KINDS, isCalendarDate, lotTonnes, type CfarResult, type Contract, type Hedge, type RequirementLine } from '../../shared/procurement.js'
-import { OWNED_KINDS, STALE_DAYS, bookTag, businessDaysToMonthEnd, calendarDateOf, calendarDateSchema, daysBetween, formatPhp, recomputeAlerts, settleFix } from './alerts.js'
+import { OWNED_KINDS, STALE_DAYS, bookTag, businessDaysToMonthEnd, calendarDateOf, calendarDateSchema, daysBetween, formatPhp, pctApart, recomputeAlerts, settleFix } from './alerts.js'
 import { coverageFor } from './coverage.js'
 import { acknowledgeAlert, demoCounts, ensureProcurement, listAlerts, openAlerts, upsertContract, upsertGroupMark, upsertHedge, upsertPriceSnapshots, upsertRequirements } from './repo.js'
 
@@ -168,9 +168,11 @@ describe('recomputeAlerts: coverage cells', () => {
     const res = recomputeAlerts(AS_OF)
     const ceiling = byKey(res.open, 'hedge_ceiling:soymeal:2027-03')!
     expect(ceiling).toMatchObject({ kind: 'hedge_ceiling', severity: 'breach', commodity: 'soymeal', month: '2027-03' })
-    expect(ceiling.message).toMatch(/hedge ceiling \(disclosed\) of 20 %/)
+    // both compared figures carry the same decimals, and the tonnes over the ceiling are said
+    expect(ceiling.message).toMatch(/derivative cover 27\.2 % of P50 exceeds the hedge ceiling \(disclosed\) of 20\.0 % by 722 t — /)
     expect(ceiling.message).toContain('SMFB generally hedges up to 20%')
     expect(ceiling.payload).toMatchObject({ ceilingPct: 20, ceilingBasis: 'disclosed', includesPhysicalForwards: true })
+    expect(ceiling.payload.excessT).toBeCloseTo(30 * lotTonnes('ZM') - 2_000, 6)
     expect(ceiling.payload.derivativePct).toBeCloseTo((100 * 30 * lotTonnes('ZM')) / 10_000, 6)
     expect(byKey(res.open, 'coverage_below_min:soymeal:2027-03')).toBeDefined()
 
@@ -178,8 +180,40 @@ describe('recomputeAlerts: coverage cells', () => {
     upsertContract(contract({ id: 'C-OVER', deliveryMonth: '2027-01', quantityT: 100_000 }))
     const over = recomputeAlerts(AS_OF)
     expect(byKey(over.open, 'p10_cap_breach:corn:2027-01')).toMatchObject({ severity: 'breach', payload: expect.objectContaining({ excessT: 15_000 }) })
+    // figures far apart keep one decimal; the tonnes over are said
+    expect(byKey(over.open, 'p10_cap_breach:corn:2027-01')!.message).toBe('Yellow corn 2027-01: price-protected 111.1 % of P50 (100,000 t) exceeds the P10 cap of 94.4 % (85,000 t low case) by 15,000 t — hard rule, never overridable')
     expect(byKey(over.open, 'coverage_above_max:corn:2027-01')).toMatchObject({ severity: 'watch' })
     expect(byKey(over.open, 'coverage_below_min:corn:2027-01')).toBeUndefined()
+  })
+
+  it('a breach whose figures tie at one decimal prints the decimals that tell them apart and the tonnes over — the rule itself is unchanged', () => {
+    seedFreshPrices()
+    // 9,502 t price-protected against a P10 of 9,500 t on a P50 of 10,000 t: 95.02 % against the 95.00 % cap, which also lowers the M0-2 maximum (105 %)
+    upsertRequirements([req('M-2027-01', { p10: 9_500, p50: 10_000, p90: 10_500 })])
+    upsertContract(contract({ id: 'C-TIE', deliveryMonth: '2027-01', quantityT: 9_502 }))
+    const res = recomputeAlerts(AS_OF)
+    const cap = byKey(res.open, 'p10_cap_breach:corn:2027-01')!
+    expect(cap.message).toBe('Yellow corn 2027-01: price-protected 95.02 % of P50 (9,502 t) exceeds the P10 cap of 95.00 % (9,500 t low case) by 2 t — hard rule, never overridable')
+    expect(cap.payload).toMatchObject({ excessT: 2 })
+    const max = byKey(res.open, 'coverage_above_max:corn:2027-01')!
+    expect(max.message).toBe('Yellow corn 2027-01: price-protected 95.02 % of P50 exceeds the 95.00 % effective maximum (the M0-2 band maximum of 105.0 % lowered by the P10 cap) — 2 t over')
+    // a fraction of a tonne over: three decimals tell the figures apart, and the excess never reads '0 t'
+    upsertContract(contract({ id: 'C-TIE', deliveryMonth: '2027-01', quantityT: 9_500.3 }))
+    const thin = recomputeAlerts(AS_OF)
+    expect(byKey(thin.open, 'p10_cap_breach:corn:2027-01')!.message).toBe('Yellow corn 2027-01: price-protected 95.003 % of P50 (9,500 t) exceeds the P10 cap of 95.000 % (9,500 t low case) by less than 1 t — hard rule, never overridable')
+    expect(byKey(thin.open, 'coverage_above_max:corn:2027-01')!.message).toMatch(/ 95\.003 % of P50 exceeds the 95\.000 % effective maximum .* — less than 1 t over$/)
+  })
+
+  it('a tie under the floor or at the band minimum reads apart too: 89.96 % against 90.00 %, with the tonnes to fix', () => {
+    seedFreshPrices()
+    upsertRequirements([req('M-2027-01', { p10: 9_500, p50: 10_000, p90: 10_500 })])
+    upsertContract(contract({ id: 'C-UNDER', deliveryMonth: '2027-01', quantityT: 8_996 }))
+    expect(byKey(recomputeAlerts(AS_OF).open, 'coverage_below_min:corn:2027-01')!.message).toBe('Yellow corn 2027-01: price-protected 89.96 % of P50 is below the 90.00 % minimum of the M0-2 band — 4 t to fix')
+    // a P10 cap a hair under the band minimum: the capped note names both apart, and the lowered corridor at the same decimals
+    upsertRequirements([req('M-2027-01', { p10: 8_996, p50: 10_000, p90: 10_500 })])
+    const capped = recomputeAlerts(AS_OF)
+    expect(byKey(capped.open, 'coverage_capped:corn:2027-01')!.message).toBe('Yellow corn 2027-01: the P10 cap (89.96 %) sits below the M0-2 band minimum (90.00 %) — the corridor is lowered to 89.96 %–89.96 %; not a breach by itself')
+    expect(byKey(capped.open, 'coverage_below_min:corn:2027-01')).toBeUndefined()
   })
 
   it('time_trigger fires inside the business-day window for a cell of the next two months under its EFFECTIVE floor (never the band minimum above the cap)', () => {
@@ -198,6 +232,17 @@ describe('recomputeAlerts: coverage cells', () => {
     expect(byKey(late.open, 'coverage_capped:corn:2026-12')).toBeDefined()
     expect(byKey(late.open, 'coverage_below_min:corn:2026-12')).toBeDefined()
   })
+
+  it('pctApart: two compared percentages at one decimal, or as many more as it takes to tell them apart, at most four', () => {
+    expect(pctApart(51.546, 90)).toEqual(['51.5 %', '90.0 %'])
+    // the malt cell of the rehearsal: a cover of 95.02 % against an effective maximum stored as 94.99999999999999
+    expect(pctApart(95.0236, 94.99999999999999)).toEqual(['95.02 %', '95.00 %'])
+    expect(pctApart(95.003, 95)).toEqual(['95.003 %', '95.000 %'])
+    // bounded: a hair of float noise stops at four decimals (the message then says the tonnes, 'less than 1 t')
+    expect(pctApart(95.000001, 95)).toEqual(['95.0000 %', '95.0000 %'])
+    expect(pctApart(95, 95)).toEqual(['95.0 %', '95.0 %'])
+    expect(pctApart(null, 90)).toEqual(['—', '90.0 %'])
+  })
 })
 
 describe('recomputeAlerts: book, marks, calendar, freshness', () => {
@@ -212,7 +257,7 @@ describe('recomputeAlerts: book, marks, calendar, freshness', () => {
     const o = byKey(res.open, 'origin_concentration:corn:')!
     expect(o).toMatchObject({ kind: 'origin_concentration', severity: 'watch', commodity: 'corn', month: null })
     expect(o.payload).toMatchObject({ origin: 'US', sharePct: 70, tonnes: 70_000, totalT: 100_000, maxSharePct: 60, from: '2026-11', to: '2027-10', contractIds: ['C-US'] })
-    expect(o.message).toContain('US supplies 70.0 %')
+    expect(o.message).toContain('US supplies 70.0 % of the 100,000 t contracted for 2026-11–2027-10 (approved and open), above the 60.0 % origin limit')
     upsertContract(contract({ id: 'C-AR', deliveryMonth: '2027-03', quantityT: 40_000, origin: 'AR' }))
     const again = recomputeAlerts(AS_OF)
     expect(byKey(again.open, 'origin_concentration:corn:')).toBeUndefined()

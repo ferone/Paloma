@@ -438,6 +438,8 @@ describe('CommitteeReportPage', () => {
       ['Forecast skill vs futures', ['The h6 cell of backtest #1 reads 1.132 over 96 origins']],
     ])
     expect(within(grid()).queryByText('Notes on the figures')).toBeNull()
+    // on paper the heading keeps with the first figure's notes: it never ends a sheet alone
+    expect(screen.getByRole('heading', { name: 'Notes on the figures' })).toHaveClass('break-after-avoid')
     // each sentence once on the page; none is in the Notes under the masthead
     const body = document.body.textContent ?? ''
     for (const s of ['two months modeled from the seasonal profile', 'the plan stops at Sep-2027', 'P50-weighted mean of (landed − budget)', 'no budget row for 2026-12', 'landed cost missing price', 'rRMSE 1.215 vs the futures strip', 'h6 cell of backtest #1']) expect(body.split(s), s).toHaveLength(2)
@@ -478,8 +480,9 @@ describe('CommitteeReportPage', () => {
       ['Price-protected', '—Not computed — no requirement in the window Nov-2026 – Oct-2027'],
       ['Landed cost vs budget', '—Not computed — no line has a requirement in the window'],
       ['PPV year to date', '—Withheld — Yellow corn has delivered contracts this fiscal year that could not be priced'],
-      ['Cost at risk (CFaR95)', '—No group mark on or before 2026-11-12: cost-at-risk and spend appear after procurement.mark runs'],
-      ['Forecast skill vs futures', '—No line has a scored backtest — run procurement.backtest'],
+      // the server's sentences with their job said in words (reportSentence: remedies.ts plainReportText)
+      ['Cost at risk (CFaR95)', '—No group mark on or before 2026-11-12: cost-at-risk and spend appear after the daily mark job runs'],
+      ['Forecast skill vs futures', '—No line has a scored backtest — run the forecast backtest job'],
     ]
     for (const [label, text] of cells) {
       expect(keyFigure(label), label).toHaveTextContent(text)
@@ -507,7 +510,7 @@ describe('CommitteeReportPage', () => {
       ['no requirement in the window Nov-2026 – Oct-2027', 1],
       ['no line has a requirement in the window', 1],
       ['delivered contracts this fiscal year that could not be priced', 2],
-      ['cost-at-risk and spend appear after procurement.mark runs', 3],
+      ['cost-at-risk and spend appear after the daily mark job runs', 3],
       ['computed — no group mark on or before 2026-11-12', 1],
       ['line has a scored backtest', 1],
     ] as const)
@@ -646,6 +649,177 @@ describe('CommitteeReportPage', () => {
     for (const text of [e.openT.text, e.openPhp.text, e.fxOpenUsd.text, e.cfar95.text, e.earningsAtRisk.text]) expect(within(exposure).getByText(text!)).toBeInTheDocument()
     expect(e.openT.text).toBe('2,334.6 kt')
     expect(exposure).toHaveTextContent('P(cost > budget)—Not computed: some months with a requirement have no budget, and the group mark needs them all')
+  })
+
+  it('names the peso figure for what it is — the USD still to pay over the window, before FX hedges, at the BSP rate — beside the USD not covered by FX hedges, and the summary in step', async () => {
+    const view = reportView()
+    renderReport()
+    await masthead()
+    const exposure = sectionOf('Exposure and cost at risk')
+    const rows = [...exposure.querySelectorAll('dl > div')].map((d) => [d.querySelector('dt')?.textContent, d.querySelector('dd')?.textContent])
+    // the figure itself is unchanged: Σ openUsdExposure × BSP, as served
+    expect(rows.slice(0, 3)).toEqual([
+      ['Open volume, twelve delivery months', '2,334.6 kt'],
+      ['USD still to pay over the window, before FX hedges, at the BSP rate', '₱58.9B'],
+      ['USD not covered by FX hedges', '$933.8M'],
+    ])
+    expect(exposure).not.toHaveTextContent('Open value')
+    expect(committeeSummary(view).summary).toContain('USD still to pay (before FX hedges, at the BSP rate) ₱58.9B; USD not covered by FX hedges $933.8M')
+    cleanup()
+    // a BSP rate but no month carrying a USD exposure: the reason says so, never 'no BSP rate' beside the masthead's rate
+    serveReport = async () => ({ data: reportView({ exposure: { ...view.exposure, openPhp: null as unknown as number, fxOpenUsd: null } }) })
+    renderReport()
+    await masthead()
+    expect(sectionOf('Exposure and cost at risk')).toHaveTextContent('USD still to pay over the window, before FX hedges, at the BSP rate—No month in the window carries a priced USD exposure')
+    expect(sectionOf('Exposure and cost at risk')).not.toHaveTextContent('no BSP rate is stored')
+  })
+
+  it('on paper every evidence row of a decision card prints — "+N more" stays on screen — each decision starts a sheet and its label, counter-argument, footer and policy rows keep with it', async () => {
+    const base = reportView()
+    const row = (i: number) => ({ kind: 'value' as const, label: `Signal ${i}`, value: `reading ${i}`, asOf: '2026-11-11', stance: 'neutral' as const, modeled: false, source: 'contract_bars' })
+    const routed = { rule: 'authority' as const, before: 36_745, after: 36_745, reason: 'needs the CFO: above the Head of Procurement’s ₱320 M limit — authority routes the approval, it never shrinks the size' }
+    serveReport = async () => ({ data: reportView({ decisions: base.decisions.map((d, i) => (i === 0 ? { ...d, evidence: [1, 2, 3, 4, 5].map(row), clips: [routed] } : d)) }) })
+    renderReport()
+    await masthead()
+    const section = sectionOf('Decisions for the committee')
+    const [first] = within(section).getAllByRole('article')
+    const items = [...within(first).getByRole('list', { name: 'Evidence' }).children]
+    expect(items.map((li) => li.textContent)).toEqual(['neutralSignal 1:reading 1· 11 Nov 2026', 'neutralSignal 2:reading 2· 11 Nov 2026', 'neutralSignal 3:reading 3· 11 Nov 2026', 'neutralSignal 4:reading 4· 11 Nov 2026', 'neutralSignal 5:reading 5· 11 Nov 2026', '+2 more'])
+    for (const li of items.slice(3, 5)) expect(li).toHaveClass('hidden', 'print:flex', 'break-inside-avoid')
+    expect(items[5]).toHaveClass('no-print')
+    // the heading and its caption keep with what follows; the notes print whole; each decision starts a sheet
+    expect(within(section).getByRole('heading', { level: 2 })).toHaveClass('break-after-avoid')
+    expect(within(section).getByText(/^Read-only: each card/)).toHaveClass('break-after-avoid')
+    const decisions = [...section.querySelectorAll('ol > li')]
+    expect(decisions).toHaveLength(3)
+    for (const li of decisions) {
+      expect(li).toHaveClass('break-before-page')
+      expect(li).not.toHaveClass('break-inside-avoid')
+      expect(li.firstElementChild).toHaveTextContent(/^Decision \d$/)
+      expect(li.firstElementChild).toHaveClass('break-after-avoid')
+    }
+    const against = [...first.querySelectorAll(':scope > p')].find((p) => p.textContent?.startsWith('AgainstThe ladder-model decision backtest'))
+    expect(against).toHaveClass('break-inside-avoid')
+    expect(first.querySelector(':scope > footer')).toHaveClass('break-before-avoid')
+    expect(section.querySelector('dl[aria-label="Policy of recommendation 3"]')).toHaveClass('break-before-avoid', 'break-inside-avoid')
+  })
+
+  it('on paper no heading of the report ends a sheet alone: each keeps with what it introduces, or sits in a block printed whole', async () => {
+    const base = reportView()
+    // an unplaced note (the Notes under the masthead) and a second requirement sentence (the Notes on the figures)
+    const note = `${base.provenance.note} · Requirement: Yellow corn: two months modeled from the seasonal profile · Requirement: Barley malt: the plan stops at Sep-2027 · Mark: an unknown head stays among the notes`
+    serveReport = async () => ({ data: reportView({ provenance: { ...base.provenance, note } }) })
+    renderReport()
+    await masthead()
+    const article = screen.getByRole('heading', { level: 1 }).closest('article') as HTMLElement
+    // the decision cards' own headings sit at the top of their card; the AI panel (its own component) prints a fresh reading only
+    const analyst = screen.queryByRole('heading', { name: 'What the data says' })?.closest('section')
+    const headings = [...article.querySelectorAll('h2, h3, h4')].filter((h) => !h.closest('article[aria-label]') && !analyst?.contains(h))
+    expect(headings.map((h) => h.textContent)).toEqual(
+      expect.arrayContaining(['Notes', 'Six numbers', 'Notes on the figures', 'Decisions for the committee', 'Coverage against policy', 'Purchase-price variance, year to date', 'Exposure and cost at risk', 'Forecast scorecard', 'Sources and methodology', 'Data sources', 'Derivations of the figures', 'Methodology']),
+    )
+    for (const h of headings) {
+      const kept = h.classList.contains('break-after-avoid') || h.closest('.break-inside-avoid') != null
+      expect(kept, `heading "${h.textContent}"`).toBe(true)
+    }
+  })
+
+  it('prints on A4 whatever paper the print dialog starts on, and the scorecard prints whole', async () => {
+    renderReport()
+    await masthead()
+    // the article is the named page `committee`, which the stylesheet's print block sizes A4 (src/styles/index.css @page
+    // committee; vitest blanks CSS, so the compiled rule is checked in a browser: e2e/procurement.spec.ts, the report test)
+    const article = screen.getByRole('heading', { level: 1 }).closest('article') as HTMLElement
+    expect(article).toHaveClass('[page:committee]')
+    // the scorecard (a row per line, under a sheet) moves whole: its heading, caption and table head never end a sheet without a row
+    const scorecard = sectionOf('Forecast scorecard')
+    expect(scorecard).toHaveClass('break-inside-avoid')
+    expect(within(scorecard).getAllByRole('row').length).toBeGreaterThan(1)
+  })
+
+  it("says the report's developer text in words — sources, derivations, methodology, the footer, the notes and the cards — while the served view keeps it exact", async () => {
+    const base = reportView()
+    const DEV = /\bproc_|\bprocurement\.[a-z]|\.ts\b|npm run|CPIAUCSL|ladder_model|winRate|USDPHP_BSP|contract_bars|landedCost@/
+    const requirementsSource = 'proc_requirements, resolved actual > plan > modeled per business unit and month (requirements.ts resolveRequirements)'
+    const view = reportView({
+      sources: [
+        { name: requirementsSource, url: null, date: '2026-11-13' },
+        { name: 'USDA WASDE-677 (proc_releases, public from 10 Nov 2026 17:00 UTC)', url: 'https://www.usda.gov/oce/commodity/wasde/wasde1126.pdf', date: '2026-11-10' },
+        { name: 'USD/PHP spot: BSP weighted average (USDPHP_BSP)', url: null, date: '2026-11-11' },
+        { name: 'proc_marks_group: the group mark of 2026-11-11 (procurement.mark, 10,000 paths, seed 20261108)', url: null, date: '2026-11-11' },
+        { name: 'proc_strategy_runs #8: the Soybean meal recommend run', url: null, date: '2026-11-12' },
+      ],
+      derivations: [
+        {
+          ...groupSum,
+          sources: [{ name: requirementsSource, url: null, date: '2026-11-13' }, ...groupSum.sources],
+          inputs: [{ ...groupSum.inputs[0], source: { name: 'proc_requirements · modeled (2 business-unit rows)', url: null, date: null } }],
+        },
+      ],
+      methodology: ['Cost at risk: no group mark on or before 2026-11-12 — run procurement.mark (Data Center → Jobs); the mark simulates the open book.'],
+      decisions: base.decisions.map((d, i) =>
+        i === 0
+          ? {
+              ...d,
+              evidence: [
+                { kind: 'value', label: 'ZC 4-year inflation-adjusted percentile', value: '27th percentile: 176.47 USD/t vs the 48 months Nov-22 → Oct-26 in real terms (CPIAUCSL through Sep-26)', asOf: '2026-11-11', stance: 'supports', modeled: false, source: 'contract_bars ZC · CPIAUCSL (fred) usable 50 days after its stamp' },
+                { kind: 'forecast', label: 'Strategy backtest (ladder_model vs ratable)', value: 'Strategy backtest: no significant saving vs ratable (p 0.91)', asOf: '2026-11-12', stance: 'neutral', modeled: true, source: 'proc_strategy_backtests run #1 (2015-06 → 2026-11)' },
+                { kind: 'seasonal', label: 'Seasonal windows (ZC)', value: 'OOS edge insufficient (winRate 64%, avg $27.95, t=0.1269) — no window counts', asOf: '2026-11-11', stance: 'absent', modeled: false, source: 'quant engine' },
+                { kind: 'cot', label: 'Managed-money net position (WHEAT_SRW)', value: 'not crowded', asOf: '2026-11-03', stance: 'neutral', modeled: false, source: 'CFTC COT disaggregated, managed money (WHEAT_SRW)' },
+              ],
+              counterArgument: 'ZC 4-year inflation-adjusted percentile — in real terms (CPIAUCSL through Sep-26)',
+            }
+          : d,
+      ),
+      provenance: {
+        ...base.provenance,
+        source: 'proc_requirements · coverage ladder v1 · proc_budgets · landedCost@v1 · proc_contracts · contract_bars · prices_daily · BSP weighted average (USDPHP_BSP) · proc_marks_group (2026-11-11) · proc_strategy_runs #8, #7, #5 · proc_releases WASDE',
+        note: `${base.provenance.note} · Decisions: no strategy run of Barley malt yet — run procurement.strategy (Data Center → Jobs) or npm run proc:strategy`,
+      },
+    })
+    serveReport = async () => ({ data: view })
+    renderReport()
+    await masthead()
+    const sources = sectionOf('Sources and methodology')
+    // the data sources, each read as a name
+    expect(within(sources).getAllByRole('listitem').slice(0, 5).map((li) => li.textContent)).toEqual([
+      'Requirements, resolved actual > plan > modeled per business unit and month · 13 Nov 2026',
+      'USDA WASDE-677 (public from 10 Nov 2026 17:00 UTC) · 10 Nov 2026https://www.usda.gov/oce/commodity/wasde/wasde1126.pdf',
+      'USD/PHP spot: BSP weighted average · 11 Nov 2026',
+      'The group risk mark of 2026-11-11 (the daily mark job, 10,000 paths, seed 20261108) · 11 Nov 2026',
+      'Strategy run #8: the Soybean meal recommend run · 12 Nov 2026',
+    ])
+    // a derivation's sources and its inputs (the collapsed list), and the methodology
+    const derivation = within(sources).getByRole('heading', { name: 'Group requirement, Nov 2026 – Oct 2027 (P50)' }).closest('article') as HTMLElement
+    expect(within(derivation).getByText(/^Sources:/)).toHaveTextContent('Sources: Requirements, resolved actual > plan > modeled per business unit and month (13 Nov 2026); MODELED from public anchors (DEMO seed)')
+    expect(derivation.querySelector('details li')).toHaveTextContent('Yellow corn, 12 months = 1,080,000 t · requirements · modeled (2 business-unit rows) · tier C')
+    expect(within(sources).getByText(/^Cost at risk: no group mark/)).toHaveTextContent('Cost at risk: no group mark on or before 2026-11-12 — run the daily mark job (Data Center › Jobs); the mark simulates the open book.')
+    // the footer's provenance
+    expect(screen.getByText(/internal committee material, not an offer/)).toHaveTextContent(
+      'Figures as of 12 Nov 2026 (UTC date) · requirements · coverage ladder v1 · budgets · landed cost v1 · contracts · futures settlements · daily prices · BSP weighted average · group risk mark (2026-11-11) · strategy runs #8, #7, #5 · WASDE releases.',
+    )
+    // a note under its block, and the first decision card: its evidence, hover sources and counter-argument
+    const decisions = sectionOf('Decisions for the committee')
+    expect(decisions).toHaveTextContent('No strategy run of Barley malt yet — run the strategy job (Data Center › Jobs)')
+    const [card] = within(decisions).getAllByRole('article')
+    expect(card).toHaveTextContent('in real terms (US CPI through Sep-26)')
+    expect(within(card).getByText('Strategy backtest (policy ladder + signal tilt vs ratable):')).toBeInTheDocument()
+    expect(card).toHaveTextContent('OOS edge insufficient (win rate 64%, avg $27.95, t=0.1269)')
+    expect(card).toHaveTextContent('AgainstZC 4-year inflation-adjusted percentile — in real terms (US CPI through Sep-26)')
+    // a COT market written as an id reads as its words, on the row and in its hover source
+    expect(card).toHaveTextContent('Managed-money net position (SRW wheat):')
+    expect(card).not.toHaveTextContent(/WHEAT_SRW/)
+    expect([...card.querySelectorAll('[title]')].some((el) => el.getAttribute('title') === 'CFTC COT disaggregated, managed money (SRW wheat)')).toBe(true)
+    // the report says the Data Center path with one arrow
+    expect(document.body.textContent).not.toMatch(/Data Center →/)
+    expect([...card.querySelectorAll('[title]')].map((el) => el.getAttribute('title'))).toEqual(
+      expect.arrayContaining(['futures settlements ZC · US CPI (fred) usable 50 days after its stamp', 'decision backtest run #1 (2015-06 → 2026-11)']),
+    )
+    // nothing on the page, hover titles included, reads as developer text; the served view keeps it exact
+    expect(document.body.textContent).not.toMatch(DEV)
+    for (const el of document.querySelectorAll('main [title], article [title]')) expect(el.getAttribute('title') ?? '').not.toMatch(DEV)
+    expect(view.sources[0].name).toBe(requirementsSource)
+    expect(view.decisions[0].evidence[0].value).toContain('CPIAUCSL')
   })
 
   it('the scorecard: the gate per cell with "futures wins" where it does, a thin cell withheld, the shared run named, and the reason of a row without a figure', async () => {

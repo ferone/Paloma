@@ -2,7 +2,7 @@ import { ANALYST_LIMITS } from '@shared/analyst'
 import { BUSINESS_UNITS, FIGURE_STATE_LABEL, PERSONA_LABEL, PROC_COMMODITIES, isPersona, type Actor, type BusinessUnitId, type CoverageBreach, type CoverageStatus, type FigureState, type Persona, type ProcCommodityId } from '@shared/procurement'
 import { FVA_STEPS, MIN_SCORED_ORIGINS, OUTLOOK_HEADLINE_BUCKET, priceRunLine, validationStatus, type LeaderboardRow, type ValidationStatus } from '@shared/procurement/forecast'
 import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL, reachableCoverage } from '@shared/procurement/strategy'
-import { plainRemedies } from '../procurement/remedies'
+import { plainRemedies, plainReportText } from '../procurement/remedies'
 import type {
   ApprovalRow,
   AssetId,
@@ -51,6 +51,7 @@ import {
   noLandedText,
   originMonth,
   plainSentence,
+  regimeEyebrow,
   regimeLabel,
   reliabilityRead,
   sharedRunLines,
@@ -702,12 +703,17 @@ function outlookReliabilityText(d: OutlookView, scorecard: boolean): string {
   return `Reliability at h = ${rel.h} (USD/t backtest${scorecard ? ', Outlook tab' : ''}): ${said}RMSE ${usdT(rel.rmse)}; 90% band ${rel.band90 != null ? `±${usdT(rel.band90)}` : 'n/a'}; years above · below the band ${rel.yearsAbove ?? 'n/a'} · ${rel.yearsBelow ?? 'n/a'}.`
 }
 
-/** The regime at the origin (at the as-of for a line without a listed future: no forecast, no origin); the release flags are the Outlook tab's (the Scorecard tab, where the panel is not on screen, leaves them to it). */
+/**
+ * The market state as of the view's as-of, headed in the Regime panel's own words (regimeEyebrow: 'Market state as of
+ * <date>', after the forecast origin when the origin precedes the as-of month, or no forecast for a line without a listed
+ * future) — the server reads ENSO, the tercile and the flags at the as-of, never at the origin. The release flags are the
+ * Outlook tab's (the Scorecard tab, where the panel is not on screen, leaves them to it).
+ */
 function outlookRegimeText(d: OutlookView, scorecard: boolean): string {
   const g = d.regime
   const mae = g.errorByRegime.map((r) => `${regimeLabel(r.regime)} ${usdT(r.mae)} (n ${r.n})`).join(', ')
   const flags = scorecard ? '' : ` flags: ${g.flags.length ? within(g.flags, FLAG_CHARS, '; ', 'flag') : 'none'};`
-  return `Regime at the ${hasListedFuture(d.asset) ? 'origin' : 'as-of'}: ENSO ${g.enso || 'n/a'}; US stocks-to-use ${g.stocksToUseTercile ? TERCILE_LABEL[g.stocksToUseTercile].toLowerCase() : 'tercile not served (no WASDE table, or under three visible vintages)'};${flags} MAE by ENSO regime: ${mae || 'not scored'}.`
+  return `${regimeEyebrow(d)}: ENSO ${g.enso || 'n/a'}; US stocks-to-use ${g.stocksToUseTercile ? TERCILE_LABEL[g.stocksToUseTercile].toLowerCase() : 'tercile not served (no WASDE table, or under three visible vintages)'};${flags} MAE by ENSO regime: ${mae || 'not scored'}.`
 }
 
 /** The ensemble's rRMSE vs futures per horizon for the line in focus, from the grid the heatmap opens on; a cell scored over fewer origins than required is its n only, as the heatmap shows it. */
@@ -911,11 +917,18 @@ function strategyCardsLines(d: StrategyView, maxBytes: number): string[] {
   return build(whole)
 }
 
-/** The coverage gap to the reachable target per month (Windows & actions), as the gap table prints it. */
+/**
+ * The coverage gap to the reachable target per month (Windows & actions), as the gap table prints it: the target is the
+ * reachable one (sh.gapTargetPct, the band target capped at the effective maximum) with the band's own beside it where
+ * the P10 cap holds it, so the assistant reads 94% where the screen shows 94%, never the band's 100%.
+ */
 function strategyGapText(d: StrategyView): string {
   if (d.coverageGap.length === 0) return `Coverage gap (${lineLabel(d.line)}): no month served.`
-  const rows = d.coverageGap.map((g) => `${monthLabel(g.month)} ${sh.pctText(g.priceProtectedPct)}/${sh.pctText(g.targetPct, 0)} gap ${kt(g.gapToTargetT)}${sh.gapCapped(g) ? ` cap ${sh.pctText(g.p10CapPct, 0)}` : ''}${g.status !== 'in_band' ? ` ${statusWord(g.status)}` : ''}`)
-  return `Coverage gap to the reachable target (${lineLabel(d.line)}, as booked; cover/target, gap, P10 cap where it binds below the band maximum): ${within(rows, GAP_CHARS, '; ', 'month')}.`
+  const rows = d.coverageGap.map(
+    (g) =>
+      `${monthLabel(g.month)} ${sh.pctText(g.priceProtectedPct)}/${sh.pctText(sh.gapTargetPct(g), 0)}${sh.capHoldsTarget(g) ? ` (band ${sh.pctText(g.targetPct, 0)})` : ''} gap ${kt(g.gapToTargetT)}${sh.gapCapped(g) ? ` cap ${sh.pctText(g.p10CapPct, 0)}` : ''}${g.status !== 'in_band' ? ` ${statusWord(g.status)}` : ''}`,
+  )
+  return `Coverage gap to the reachable target (${lineLabel(d.line)}, as booked; cover/target (band), gap, P10 cap where it binds below the band maximum): ${within(rows, GAP_CHARS, '; ', 'month')}.`
 }
 
 /** The seasonal block (Windows & actions): the windows as the table lists them, their walk-forward status, or why there is none. */
@@ -1041,10 +1054,10 @@ const SCORECARD_CHARS = 760
 
 /** Decision 6's sentence when no contract was delivered this fiscal year (keyed on sixNumbers.ppvYtdPhp == null). */
 export const PPV_EMPTY_SENTENCE = 'No delivered contract this fiscal year: the PPV bridge starts with the first delivery'
-/** Why the group risk figures are missing: no group risk mark is stored on or before the as-of. */
-export const NO_GROUP_MARK = 'No group risk mark is stored on or before the as-of: procurement.mark writes it (Data Center → Jobs)'
+/** Why the group risk figures are missing: no group risk mark is stored on or before the as-of (the job said in words, as the report prints it). */
+export const NO_GROUP_MARK = plainReportText('No group risk mark is stored on or before the as-of: procurement.mark writes it (Data Center → Jobs)')
 /** Why the skill figure is missing when no line has a scored backtest origin. */
-const NO_SCORED_LINE = 'No line has a scored forecast origin yet: procurement.backtest stores them (Data Center → Jobs)'
+const NO_SCORED_LINE = plainReportText('No line has a scored forecast origin yet: procurement.backtest stores them (Data Center → Jobs)')
 /** Why a stored group mark has no P(cost > budget): it prices the group budget only when every month with a requirement has a budget (the mark job's rule). */
 export const NO_GROUP_BUDGET = 'Not computed: some months with a requirement have no budget, and the group mark needs them all'
 
@@ -1111,10 +1124,11 @@ export function reportNotesUnder(d: Pick<CommitteeReportView, 'provenance'>, hea
 
 /**
  * A server sentence as printed for the committee: backticks dropped, an operator remedy (an API path, an npm command)
- * said as where the fix lives (remedies.ts), trimmed, a capital first letter.
+ * said as where the fix lives and the report's developer text (a table, a job, a code reference, a series id) said in
+ * words (remedies.ts plainReportText, then plainRemedies' catalog-id rule), trimmed, a capital first letter.
  */
 export function reportSentence(s: string): string {
-  const t = plainRemedies(plainSentence(s)).trim()
+  const t = plainRemedies(plainReportText(plainSentence(s))).trim()
   return t ? `${t.charAt(0).toUpperCase()}${t.slice(1)}` : t
 }
 
@@ -1199,8 +1213,10 @@ export function exposureFigures(d: Pick<CommitteeReportView, 'sixNumbers' | 'exp
   const marked = fin(d.sixNumbers.cfar95Php)
   return {
     openT: figureOf(fmtKt(e.openT)),
-    // The peso value is the USD exposure at the FX tile's BSP rate: without one there is none to print, never ₱0.
-    openPhp: fin(d.fx.bspRate) && fin(e.openPhp) ? figureOf(fmtPhpCompact(e.openPhp)) : noFigure('Not computed: no BSP rate is stored'),
+    // The USD still to pay over the window (USD-priced contracted tonnes not fixed in pesos plus the tonnes still to buy, at
+    // each month's reference USD/t, before FX hedges) at the FX tile's BSP rate: without a rate, or without a month that
+    // carries a USD exposure (the server's null), there is none to print, never ₱0 — and the reason says which.
+    openPhp: fin(d.fx.bspRate) && fin(e.openPhp) ? figureOf(fmtPhpCompact(e.openPhp)) : noFigure(fin(d.fx.bspRate) ? 'No month in the window carries a priced USD exposure' : 'Not computed: no BSP rate is stored'),
     fxOpenUsd: fin(e.fxOpenUsd) ? figureOf(fmtUsdCompact(e.fxOpenUsd)) : noFigure('No month in the window carries a priced USD exposure'),
     cfar95: marked && fin(e.cfar95Php) ? figureOf(fmtPhpCompact(e.cfar95Php)) : missingFigure(d, 'cfar', NO_GROUP_MARK),
     earningsAtRisk: fin(e.earningsAtRiskPhp) ? figureOf(fmtPhpCompact(e.earningsAtRiskPhp)) : missingFigure(d, 'cfar', marked ? 'Not in the stored group mark' : NO_GROUP_MARK),
@@ -1390,7 +1406,7 @@ function committeePpvText(d: CommitteeReportView): string {
 
 function committeeExposureText(d: CommitteeReportView): string {
   const e = exposureFigures(d)
-  return `Exposure over the twelve delivery months: open ${figureText(e.openT)}, open value ${figureText(e.openPhp)} at the BSP rate; USD not covered by FX hedges ${figureText(e.fxOpenUsd)}; CFaR95 ${figureText(e.cfar95)}; earnings at risk ${figureText(e.earningsAtRisk)} (derivative book); P(cost > budget) ${figureText(e.pOverBudget)}.`
+  return `Exposure over the twelve delivery months: open ${figureText(e.openT)}, USD still to pay (before FX hedges, at the BSP rate) ${figureText(e.openPhp)}; USD not covered by FX hedges ${figureText(e.fxOpenUsd)}; CFaR95 ${figureText(e.cfar95)}; earnings at risk ${figureText(e.earningsAtRisk)} (derivative book); P(cost > budget) ${figureText(e.pOverBudget)}.`
 }
 
 /** The methodology line quoting `k` whole statements in order, then how many more the page prints (k = 0: the count alone). */

@@ -6,12 +6,12 @@
 // missing. The pure helpers are tested at the bottom.
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ModuleId } from '@shared/modules'
-import { PROC_COMMODITIES } from '@shared/procurement'
-import type { BookView } from '@shared/procurement-views'
+import { PROC_ACTIONS, PROC_COMMODITIES, type ProcAction, type ProcState } from '@shared/procurement'
+import type { ApprovalRow, BookView, CoverageCell } from '@shared/procurement-views'
 import type { AssetId } from '@shared/universe'
 import { SettingsProvider } from '../../../store/settings-context'
 import fixture from '../__fixtures__/smc-demo.json'
@@ -61,9 +61,10 @@ const SUGAR = PROC_COMMODITIES.sugar.label
 /** What GET /views/book answers; a test overrides it for the empty, refused and unconfigured states. */
 let served: () => Promise<{ data: unknown }> = async () => ({ data: book })
 
+/** The render result and its query client (a test refetches the book through it, as a refocus or another write would). */
 function mount(tab: BookTab) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  return render(
+  const result = render(
     <QueryClientProvider client={qc}>
       <SettingsProvider>
         <MemoryRouter initialEntries={['/procurement/book']}>
@@ -74,6 +75,15 @@ function mount(tab: BookTab) {
       </SettingsProvider>
     </QueryClientProvider>,
   )
+  return Object.assign(result, { qc })
+}
+
+/** The server's sentence for an action refused from a state with no transition (governance.ts sentenceFor, invalid_transition). */
+const notAvailable = (action: ProcAction, state: ProcState): string => `${action.charAt(0).toUpperCase()}${action.slice(1)} is not available from ${state}`
+
+/** A row as the BFF serves it in a terminal state (views.ts approvalRow): every action refused, the approval's refusal the headline. */
+function servedTerminal(row: ApprovalRow, state: 'executed' | 'rejected' | 'withdrawn' | 'superseded'): ApprovalRow & { blocked: Partial<Record<ProcAction, string>> } {
+  return { ...row, state, allowedActions: [], blocked: Object.fromEntries(PROC_ACTIONS.map((a) => [a, notAvailable(a, state)])), blockedReason: notAvailable('approve', state) }
 }
 
 beforeAll(() => {
@@ -224,6 +234,44 @@ describe('Book · Coverage & MTM', () => {
     expect(screen.getByRole('img', { name: /HRW – SRW wheat spread/ })).toBeInTheDocument()
   })
 
+  it('names what the breach tile counts and over what: months off policy over the whole ladder, its first twelve, and the P10-cap months (the hard rule) apart', async () => {
+    // the fixture's eleven-month ladder: three months below their floor, none over the P10 cap
+    mount('coverage')
+    await screen.findByRole('heading', { name: 'Coverage ladder' })
+    const tile = () => screen.getByText('Breach months').parentElement as HTMLElement
+    expect(tile()).toHaveTextContent(/^Breach months3off policy, of 11 months from Nov ’26 · none over the P10 cap \(hard rule\)$/)
+    expect(screen.queryByText(/hard rules over the horizon/)).toBeNull()
+    cleanup()
+    // the rehearsal's corn ladder: 25 months, 4 below the floor and 1 capped under its lowered floor — 5 in all, 4 in the
+    // first twelve (the report's 3 below minimum and 1 capped); then malt's: 3 months over the P10 cap, 10 below the floor
+    const corn = book.ladders.find((l) => l.commodity === 'corn')!
+    const month = (i: number) => `${Math.floor((2026 * 12 + 10 + i) / 12)}-${String(((10 + i) % 12) + 1).padStart(2, '0')}`
+    const ladderOf = (breachOf: (i: number) => CoverageCell['breaches'], statusOf: (i: number) => CoverageCell['status']) => {
+      const cells = Array.from({ length: 25 }, (_, i) => ({ ...corn.cells[i % corn.cells.length], month: month(i), monthsAhead: i, breaches: breachOf(i), status: statusOf(i) }))
+      return { ...corn, cells, summary: { ...corn.summary, breaches: cells.filter((c) => c.breaches.length > 0).length } }
+    }
+    const below = new Set([2, 5, 11, 12])
+    const rehearsal = ladderOf(
+      (i) => (below.has(i) || i === 8 ? ['below_min'] : []),
+      (i) => (i === 8 ? 'capped' : below.has(i) ? 'below_min' : 'in_band'),
+    )
+    served = async () => ({ data: { ...book, ladders: book.ladders.map((l) => (l.commodity === 'corn' ? rehearsal : l)) } })
+    mount('coverage')
+    await screen.findByRole('heading', { name: 'Coverage ladder' })
+    expect(tile()).toHaveTextContent(/^Breach months5off policy, of 25 months from Nov ’26 \(4 in the first 12\) · none over the P10 cap \(hard rule\)$/)
+    // the caption under the chart reconciles: 4 below min + 1 capped = 5
+    expect(screen.getByText(/^4 months below min · 0 above max · 1 capped at P10 · 25 months from Nov ’26\./)).toBeInTheDocument()
+    cleanup()
+    const malt = ladderOf(
+      (i) => (i < 3 ? ['p10_cap', 'above_max'] : i < 13 ? ['below_min'] : []),
+      (i) => (i < 3 ? 'capped' : i < 13 ? 'below_min' : 'in_band'),
+    )
+    served = async () => ({ data: { ...book, ladders: book.ladders.map((l) => (l.commodity === 'corn' ? malt : l)) } })
+    mount('coverage')
+    await screen.findByRole('heading', { name: 'Coverage ladder' })
+    expect(tile()).toHaveTextContent(/^Breach months13off policy, of 25 months from Nov ’26 \(12 in the first 12\) · 3 over the P10 cap \(hard rule\)$/)
+  })
+
   it('names a withheld mark with the server sentence and the lines without a requirement', async () => {
     const note = `${book.provenance.note} · ${SUGAR} MTM not served: no budget row for 2026-11 — POST /api/procurement/budgets/from-strip`
     served = async () => ({
@@ -298,11 +346,14 @@ describe('Book · Approvals', () => {
     expect(await screen.findByRole('heading', { name: 'Approvals' })).toBeInTheDocument()
     expect(screen.getByText(/acting as/)).toHaveTextContent('acting as Desk (buyer)')
     expect(screen.getByLabelText('Demo persona')).toBeInTheDocument()
-    // open items only: the executed SBM hedge (#2) is under Closed with its blocked sentence
+    // open items only: the executed SBM hedge (#2) is under Closed, its actions cell saying the chain has ended (never the
+    // headline the row carries, the fixture's or the server's refusal of an action)
     expect(screen.queryByText('#2')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Closed' }))
-    expect(screen.getByText('#2')).toBeInTheDocument()
-    expect(screen.getByText('executed: no further transitions')).toBeInTheDocument()
+    expect(within(screen.getByText('#2').closest('tr') as HTMLElement).getByText('No further action: executed')).toBeInTheDocument()
+    expect(screen.queryByText(book.approvals.find((r) => r.id === 2)!.blockedReason!)).toBeNull()
+    expect(screen.getByText('No further action: rejected')).toBeInTheDocument()
+    expect(screen.getByText('No further action: withdrawn')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Open' }))
     // the draft FX forward (#6) may be submitted or withdrawn by its maker; nothing says Approve for the desk
     expect(screen.getByRole('button', { name: 'Submit' })).toBeInTheDocument()
@@ -326,7 +377,7 @@ describe('Book · Approvals', () => {
     const reads = get.mock.calls.length
     fireEvent.click(confirm)
     await waitFor(() => expect(post).toHaveBeenCalledWith('/procurement/approvals/1/withdraw', { reason: 'Re-tendering the parcel' }))
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Withdraw recorded for #1 as Desk (buyer) — the queue and the audit trail refresh from the server.'))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Withdraw recorded for #1 as Desk (buyer) — the row stays in view with its new state until the filter changes; the queue and the audit trail refresh from the server.'))
     expect(document.activeElement).toBe(screen.getByRole('status'))
     expect(screen.queryByRole('form', { name: 'Withdraw approval #1' })).toBeNull()
     // the book was re-read after the write (the hook invalidates procKeys.all)
@@ -341,6 +392,120 @@ describe('Book · Approvals', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('The approver must differ from the maker (maker-checker)')
     expect(screen.getByRole('form', { name: 'Submit approval #6' })).toBeInTheDocument()
     expect(screen.getByText(/The UI hides buttons the persona may not use/)).toBeInTheDocument()
+  })
+
+  it('keeps a row the persona just executed in view under Open, with its new state, until the filter changes or the page reloads', async () => {
+    const approved = book.approvals.find((r) => r.id === 4)!
+    expect(approved).toMatchObject({ state: 'approved', allowedActions: ['execute'] })
+    // as the server serves it after the write: every action refused with its invalid_transition sentence
+    const executed = servedTerminal(approved, 'executed')
+    expect(executed.blockedReason).toBe('Approve is not available from executed')
+    mount('approvals')
+    const row4 = (await screen.findByText('#4')).closest('tr') as HTMLElement
+    expect(screen.getByText('4 open · 7 in total')).toBeInTheDocument()
+    // every removal of row #4 from the page is recorded: the refetch that lands before the confirmation must never drop it
+    const removed: string[] = []
+    const watch = new MutationObserver((ms) => {
+      for (const m of ms) for (const n of m.removedNodes) if (n instanceof HTMLElement && n.tagName === 'TR' && n.textContent?.includes('#4')) removed.push(n.textContent)
+    })
+    watch.observe(document.body, { childList: true, subtree: true })
+    // the server after the write: #4 executed, a closed state the Open filter leaves out
+    post.mockResolvedValueOnce({ data: executed })
+    served = async () => ({ data: { ...book, approvals: book.approvals.map((r) => (r.id === 4 ? executed : r)) } })
+    fireEvent.click(within(row4).getByRole('button', { name: 'Execute' }))
+    const form = screen.getByRole('form', { name: 'Execute approval #4' })
+    fireEvent.change(within(form).getByLabelText('Reason'), { target: { value: 'Vessel nominated, contract opened' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/procurement/approvals/4/execute', { reason: 'Vessel nominated, contract opened' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Execute recorded for #4 as Desk (buyer) — the row stays in view with its new state until the filter changes; the queue and the audit trail refresh from the server.'))
+    watch.disconnect()
+    // still under Open, as the server now serves it: executed, no button, said to be no longer open, and its actions cell
+    // saying the chain has ended — never the server's refusal of the first action under the action the desk just took
+    expect(screen.getByRole('button', { name: 'Open' })).toHaveAttribute('aria-pressed', 'true')
+    const kept = screen.getByText('#4').closest('tr') as HTMLElement
+    expect(within(kept).getByText('executed')).toBeInTheDocument()
+    expect(within(kept).getByText('no longer open')).toBeInTheDocument()
+    expect(within(kept).getByText('No further action: executed')).toBeInTheDocument()
+    expect(within(kept).queryByText(/is not available from/)).toBeNull()
+    expect(kept.querySelectorAll('button')).toHaveLength(0)
+    expect(removed).toEqual([])
+    // the eyebrow counts what the server holds open
+    expect(screen.getByText('3 open · 7 in total')).toBeInTheDocument()
+    // the rows still open never carry the note
+    expect(screen.getAllByText('no longer open')).toHaveLength(1)
+    // pressing the filter already shown changes nothing
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
+    expect(screen.getByText('#4')).toBeInTheDocument()
+    // another filter lets it go: under Closed it belongs (no note), back under Open it is gone
+    fireEvent.click(screen.getByRole('button', { name: 'Closed' }))
+    expect(within(screen.getByText('#4').closest('tr') as HTMLElement).queryByText('no longer open')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
+    expect(screen.queryByText('#4')).toBeNull()
+    expect(screen.getByText('#1')).toBeInTheDocument()
+    // a reload starts clean: the executed row is under Closed only
+    cleanup()
+    mount('approvals')
+    expect(await screen.findByText('#1')).toBeInTheDocument()
+    expect(screen.queryByText('#4')).toBeNull()
+  })
+
+  it('keeps the row of an open form rendered when a refetch serves it executed before the confirmation lands (the acting guard), then keeps it', async () => {
+    const executed = servedTerminal(book.approvals.find((r) => r.id === 4)!, 'executed')
+    const { qc } = mount('approvals')
+    const row4 = (await screen.findByText('#4')).closest('tr') as HTMLElement
+    expect(screen.getByText('4 open · 7 in total')).toBeInTheDocument()
+    // the POST is held open: its confirmation has not run when the refetch lands
+    let land: (value: { data: unknown }) => void = () => {}
+    post.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = resolve
+        }),
+    )
+    fireEvent.click(within(row4).getByRole('button', { name: 'Execute' }))
+    const form = screen.getByRole('form', { name: 'Execute approval #4' })
+    fireEvent.change(within(form).getByLabelText('Reason'), { target: { value: 'Vessel nominated, contract opened' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/procurement/approvals/4/execute', { reason: 'Vessel nominated, contract opened' }))
+    // a refetch (a refocus, another write) serves #4 executed — outside Open — while the POST is still in flight
+    served = async () => ({ data: { ...book, approvals: book.approvals.map((r) => (r.id === 4 ? executed : r)) } })
+    await act(async () => {
+      await qc.invalidateQueries()
+    })
+    await waitFor(() => expect(screen.getByText('3 open · 7 in total')).toBeInTheDocument())
+    // the row of the open form stays rendered, read as the server now serves it; nothing is recorded yet
+    const acting = screen.getByText('#4').closest('tr') as HTMLElement
+    expect(within(acting).getByText('executed')).toBeInTheDocument()
+    expect(within(acting).getByText('no longer open')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
+    expect(screen.getByRole('form', { name: 'Execute approval #4' })).toBe(form)
+    // the confirmation lands: the status line says so, the form closes and the row is kept under Open
+    await act(async () => {
+      land({ data: executed })
+    })
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/^Execute recorded for #4 as Desk \(buyer\) — the row stays in view/))
+    expect(screen.queryByRole('form', { name: 'Execute approval #4' })).toBeNull()
+    expect(within(screen.getByText('#4').closest('tr') as HTMLElement).getByText('No further action: executed')).toBeInTheDocument()
+  })
+
+  it('a form opened under one filter never carries its row into another, before or after its confirmation', async () => {
+    mount('approvals')
+    const row1 = (await screen.findByText('#1')).closest('tr') as HTMLElement
+    fireEvent.click(within(row1).getByRole('button', { name: 'Withdraw' }))
+    const form = screen.getByRole('form', { name: 'Withdraw approval #1' })
+    // the form stays open under Closed, but its submitted row does not show there (it would read 'no longer closed')
+    fireEvent.click(screen.getByRole('button', { name: 'Closed' }))
+    const queue = () => screen.getByRole('table', { name: 'Approvals queue' })
+    expect(within(queue()).queryByText('#1')).toBeNull()
+    expect(screen.queryByText(/^no longer /)).toBeNull()
+    expect(screen.getByRole('form', { name: 'Withdraw approval #1' })).toBe(form)
+    // confirmed there, a row the server still holds open is not kept under Closed either
+    post.mockResolvedValueOnce({ data: book.approvals[0] })
+    fireEvent.change(within(form).getByLabelText('Reason'), { target: { value: 'Re-tendering the parcel' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/^Withdraw recorded for #1 as Desk \(buyer\)/))
+    expect(within(queue()).queryByText('#1')).toBeNull()
+    expect(screen.queryByText(/^no longer /)).toBeNull()
   })
 
   it('never tells the desk it cannot approve: the refused-approval sentence shows only to a persona on the ladder chain', async () => {
@@ -458,7 +623,16 @@ describe('book-helpers (PURE)', () => {
     expect(filterApprovals(book.approvals, 'closed').map((r) => r.id)).toEqual([2, 5, 7])
     expect(filterApprovals(book.approvals, 'all')).toHaveLength(7)
     // the server headline wins; a decision a chain persona may not approve surfaces the refused approval; off the chain, or otherwise, nothing
-    expect(actionNote({ state: 'executed', allowedActions: [], blockedReason: 'executed: no further transitions', blocked: { approve: 'x' } }, false)).toBe('executed: no further transitions')
+    // a terminal state: the chain has ended for every persona, whatever headline the row carries (the server's is its
+    // invalid_transition sentence for the approval), on the ladder's chain or off it
+    for (const state of ['executed', 'rejected', 'withdrawn', 'superseded'] as const) {
+      const served = servedTerminal(book.approvals[0], state)
+      expect(actionNote(served, true)).toBe(`No further action: ${state}`)
+      expect(actionNote(served, false)).toBe(`No further action: ${state}`)
+    }
+    expect(actionNote({ state: 'executed', allowedActions: [], blockedReason: null }, true)).toBe('No further action: executed')
+    // a state still open keeps the server's headline when the persona can do nothing
+    expect(actionNote({ state: 'escalated', allowedActions: [], blockedReason: 'Escalated — requires CFO' }, true)).toBe('Escalated — requires CFO')
     expect(actionNote({ state: 'submitted', allowedActions: ['reject', 'escalate'], blockedReason: null, blocked: { approve: 'Exceeds the limit — requires CFO' } }, true)).toBe('Exceeds the limit — requires CFO')
     expect(actionNote({ state: 'submitted', allowedActions: ['withdraw'], blockedReason: null, blocked: { approve: 'Desk (buyer) cannot approve physical purchases' } }, false)).toBeNull()
     expect(actionNote({ state: 'submitted', allowedActions: ['withdraw'], blockedReason: null }, true)).toBeNull()

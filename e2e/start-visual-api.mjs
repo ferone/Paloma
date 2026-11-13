@@ -48,6 +48,7 @@ try {
 
 // OPENROUTER_API_KEY and DATABENTO_API_KEY are set to '' on purpose: dotenv never overrides a variable that is already
 // set, so .env cannot re-inject a real key. MODULES names both modules, so a developer's .env cannot hide procurement.
+// API_RATE_LIMIT 0 switches the API's per-address limiter off: the run's one browser outruns 600 requests a minute.
 const env = {
   ...process.env,
   DB_PATH: target,
@@ -56,6 +57,7 @@ const env = {
   OPENROUTER_API_KEY: '',
   DATABENTO_API_KEY: '',
   MODULES: 'fund,procurement',
+  API_RATE_LIMIT: '0',
   PORT: process.env.VISUAL_API_PORT || '3902',
 }
 const api = spawn('npx', ['tsx', 'server/index.ts'], { env, stdio: 'inherit', shell: process.platform === 'win32' })

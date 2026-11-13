@@ -15,8 +15,9 @@ for (const f of [db, `${db}-wal`, `${db}-shm`]) rmSync(f, { force: true })
 // OPENROUTER_API_KEY is set to '' on purpose: dotenv never overrides a variable that
 // is already set, so .env cannot re-inject a real key and the suite can never bill OpenRouter.
 // MODULES names both modules explicitly, so the procurement specs never depend on a
-// developer's .env having switched one off.
-const env = { ...process.env, DB_PATH: db, SCHEDULER: '0', OFFLINE: '1', OPENROUTER_API_KEY: '', MODULES: 'fund,procurement', PORT: process.env.E2E_API_PORT || '3901' }
+// developer's .env having switched one off. API_RATE_LIMIT 0 switches the API's per-address
+// limiter off: the suite's one browser outruns 600 requests a minute and would read 429s as failures.
+const env = { ...process.env, DB_PATH: db, SCHEDULER: '0', OFFLINE: '1', OPENROUTER_API_KEY: '', MODULES: 'fund,procurement', API_RATE_LIMIT: '0', PORT: process.env.E2E_API_PORT || '3901' }
 const shell = process.platform === 'win32'
 
 // The demo seed prices its trades from real Yahoo closes (free), so it runs online;

@@ -239,3 +239,18 @@ An open browser tab reloads itself once if it was showing the old version.
 - **Data leaving this machine:** only the requests to Databento, OpenRouter, FRED, CFTC and Yahoo. The AI features send a compact summary of the page you are viewing, never keys.
 - **Procurement module:** its data refresh also downloads public files from USDA, the BSP, the ECB (through Frankfurter), NOAA, the PSA and the SRA, and sends them nothing about the book. Its personas are demo roles chosen in the browser, not logins: anyone at this computer can pick any of them.
 - **AI and model output:** advisory only. It never places trades.
+
+---
+
+## 11. Running on Ubuntu (Linux)
+
+The program is the same on Linux; only the setup commands differ.
+
+1. **Tools:** `sudo apt install -y git build-essential python3 python3-venv python3-pip` (the build tools compile the SQLite driver). Node 22 through nvm: install nvm from https://github.com/nvm-sh/nvm, then `nvm install 22 && nvm use 22`.
+2. **Code:** clone the repository, then `npm ci` inside it.
+3. **Data:** put `gold.db` and `secret.key` in `data/` (and `demo.db` for the procurement demo); copy your `.env`. Keys saved in Settings decrypt only with the same `secret.key`. Then `chmod 600 .env data/secret.key`.
+4. **Python:** `python3 -m venv ml/.venv && ml/.venv/bin/pip install -r ml/requirements.txt` for the metals ML (pip installs the CPU build of torch unless you pick a CUDA wheel), and `npm run proc:venv` for the procurement forecasting stack. `ML_PYTHON` and `PROC_PYTHON` in `.env` override the interpreters.
+5. **Browser tests:** `npx playwright install --with-deps chromium`.
+6. **Check:** `npm run typecheck && npm test`, then `npm run dev` and open http://127.0.0.1:5173.
+7. **Differences from Windows:** `key=value` arguments still work (flags work too on Linux). The PowerShell helpers (Section 6's autostart, `scripts/demo/register-gate-task.ps1`) are Windows-only: use a systemd user service or cron instead. The commit-memory row in Troubleshooting is Windows-specific. `npm run data:import-cf` reads the sibling CommodityFutures checkout: set `CF_DATA_DIR` to its `data` folder.
+8. **Copying a running database:** take a consistent copy with SQLite's backup (for example `sqlite3 data/gold.db ".backup data/gold-copy.db"`) or stop the server first; a bare file copy of a live database can miss the `-wal` file's pages.

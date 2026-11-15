@@ -287,6 +287,10 @@ function compact(a: number): string {
 const php = (x: number | null | undefined): string => (fin(x) ? `${x < 0 ? MINUS : ''}₱${compact(Math.abs(x))}` : NA)
 /** fmtPhpCompactSigned: +₱9.6M / −₱31.2M / ₱0. */
 const phpSigned = (x: number | null | undefined): string => (fin(x) ? `${x > 0 ? '+' : x < 0 ? MINUS : ''}₱${compact(Math.abs(x))}` : NA)
+/** A cost-sign figure with its direction in words, '−₱20.3M favourable' (the readings of 15 Nov 2026 called it "adverse"). */
+const costSigned = (x: number | null | undefined): string => (fin(x) && x !== 0 ? `${phpSigned(x)} ${x < 0 ? 'favourable' : 'adverse'}` : phpSigned(x))
+/** A hedge result in the cost sign, where a gain lowers the cost and reads negative: '−₱2.8M (a gain)'. */
+const hedgeCost = (x: number | null | undefined): string => (fin(x) && x !== 0 ? `${phpSigned(x)} (a ${x < 0 ? 'gain' : 'loss'})` : phpSigned(x))
 /** fmtUsdCompact: $14.2M. */
 const usdCompact = (x: number | null | undefined): string => (fin(x) ? `${x < 0 ? MINUS : ''}$${compact(Math.abs(x))}` : NA)
 /** fmtPerTonne PHP: ₱22,265 /t (whole pesos). */
@@ -926,7 +930,7 @@ export function bookExposureBlock(b: BookViewResponse): ContextBlock {
       : 'Hedges: none.',
     `Stock on hand: ${tonnes(stock)} over ${plural(b.inventory.length, 'count')}${b.inventory.length ? ` (latest count ${latestDate(b.inventory.map((x) => x.asOf)) ?? NA})` : ''}.`,
     b.mtm.length
-      ? `MTM vs budget of the open book, MODELED, adverse-positive (a hedge gain reads negative): ${b.mtm.map((m) => `${PROC_COMMODITIES[m.line].short} net ${phpSigned(m.netPhp)} (physical ${phpSigned(m.physicalVariancePhp)}, hedges realised ${phpSigned(m.hedgeRealisedPhp)}, open hedge MTM ${phpSigned(m.hedgeMtmPhp)})`).join('; ')}.`
+      ? `MTM vs budget of the open book, MODELED, cost sign (negative = cost below budget, favourable; a hedge gain lowers the cost and reads negative): ${b.mtm.map((m) => `${PROC_COMMODITIES[m.line].short} net ${costSigned(m.netPhp)} (physical ${costSigned(m.physicalVariancePhp)}, hedges realised ${hedgeCost(m.hedgeRealisedPhp)}, open hedge MTM ${hedgeCost(m.hedgeMtmPhp)})`).join('; ')}.`
       : 'MTM vs budget: no line can be priced (budget, landed cost or spot missing).',
     `Approvals: ${b.approvals.length}${b.approvals.length ? ` (${countBy(b.approvals, (a) => a.state)})` : ''}; audit ${plural(b.audit.rows.length, 'row')}, ${chain}.`,
     { text: newest.length ? `Audit, the newest ${newest.length} of ${fixed(auditTotal, 0)} rows (highest id first): ${newest.map(auditItem).join('; ')}.` : 'Audit: no rows.', keep: 'row' },

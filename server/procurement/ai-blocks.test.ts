@@ -17,7 +17,7 @@
 // GAIN rows inserted by hand.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_PERSONA, DEFAULT_POLICY, PROC_COMMODITIES, addMonths, commoditiesForAsset, monthOf, monthRange, type ProcCommodityId } from '../../shared/procurement.js'
-import type { FanView, OutlookView, StrategyView } from '../../shared/procurement-views.js'
+import type { FanView, MtmRow, OutlookView, StrategyView } from '../../shared/procurement-views.js'
 import { MACRO_REFRESH_ACTION, dataRefreshAction, releaseAction } from '../../shared/procurement/dataApi.js'
 import { DRIVER_FIX } from '../../shared/procurement/drivers.js'
 import type { ReleaseRow } from '../../shared/procurement/releases.js'
@@ -884,6 +884,17 @@ describe('the provider on the seeded demo database', () => {
     const top = b.audit.rows.map((r) => r.id).sort((x, y) => y - x).slice(0, 6)
     expect(ids).toEqual(top)
     expect(line(served)).toContain(`the newest 6 of ${b.audit.verify?.rows ?? b.audit.rows.length} rows (highest id first)`)
+  })
+
+  it('Book exposure says the MTM direction in words: a negative net is favourable, a negative hedge result a gain (the readings of 15 Nov 2026 called −₱20.3M adverse)', () => {
+    const b = views.bookView({ persona: DEFAULT_PERSONA })
+    // the test database marks no line, so the row is written out (MtmRow; the split is the physical variance's)
+    const corn: MtmRow = { line: 'corn', asset: 'corn', physicalBudgetPhp: 8_800_000_000, physicalCurrentPhp: 8_782_600_000, physicalVariancePhp: -17_400_000, hedgeRealisedPhp: 0, hedgeMtmPhp: -2_800_000, netPhp: -20_300_000, varianceSplit: null, asOf: '2026-11-11' }
+    const mtm = bodyOf(bookExposureBlock({ ...b, mtm: [corn] })).find((r) => r.startsWith('MTM vs budget of the open book'))!
+    expect(mtm).toContain('cost sign (negative = cost below budget, favourable; a hedge gain lowers the cost and reads negative)')
+    expect(mtm).toContain(`${PROC_COMMODITIES.corn.short} net −₱20.3M favourable (physical −₱17.4M favourable, hedges realised ₱0, open hedge MTM −₱2.8M (a gain))`)
+    const adverse = bodyOf(bookExposureBlock({ ...b, mtm: [{ ...corn, netPhp: 4_100_000, physicalVariancePhp: 1_000_000, hedgeMtmPhp: 3_100_000 }] })).find((r) => r.startsWith('MTM vs budget of the open book'))!
+    expect(adverse).toContain('net +₱4.1M adverse (physical +₱1M adverse, hedges realised ₱0, open hedge MTM +₱3.1M (a loss))')
   })
 
   it('Recommendations: every card in brief (month, action, tonnes, instrument, confidence, approver) and each line’s nearest action card in full with its evidence chips', () => {

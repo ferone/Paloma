@@ -377,8 +377,8 @@ describe('procurement page summaries (pure)', () => {
       expect(s.summary).toMatch(/5 hedges \((4 open, 1 draft|1 draft, 4 open)\), none hedge-accounted \(PFRS 9: MTM through P&L\), all via SMC \(group treasury\); 7 suppliers; stock on hand 229,914 t over 6 counts\./)
       expect(s.summary).toContain('Coverage (price-protected % of P50, next 3m / 12m): Corn 80% / 49% (2 below minimum, 1 capped at P10 of 11 months); Milling wheat 93% / 93% (2 months in corridor)')
       expect(s.summary).toContain('Malt 97% / 97% (2 capped at P10 of 2 months)')
-      expect(s.summary).toContain('MTM, adverse-positive (cost above budget; a hedge result is the register P&L sign-flipped, beside the physical variance it offsets): Corn net +₱218.8M (physical +₱224.7M, hedges realised −₱12.4M, open MTM +₱6.5M); Milling wheat net +₱31.1M (physical +₱28.8M, hedges realised ₱0, open MTM +₱2.3M); Feed wheat net +₱15M (all physical)')
-      expect(s.summary).toContain('SBM net +₱35.8M (physical +₱36M, hedges realised +₱3.1M, open MTM −₱3.3M)')
+      expect(s.summary).toContain('MTM against budget, cost sign (negative = cost below budget, favourable; a hedge gain lowers the cost and reads negative): Corn net +₱218.8M adverse (physical +₱224.7M adverse, hedges realised −₱12.4M (a gain), open hedge MTM +₱6.5M (a loss)); Milling wheat net +₱31.1M adverse (physical +₱28.8M adverse, hedges realised ₱0, open hedge MTM +₱2.3M (a loss)); Feed wheat net +₱15M adverse (all physical)')
+      expect(s.summary).toContain('SBM net +₱35.8M adverse (physical +₱36M adverse, hedges realised +₱3.1M (a loss), open hedge MTM −₱3.3M (a gain))')
       expect(s.summary).toContain('Approvals: 7 (')
       expect(s.summary).toContain('1 submitted')
       expect(s.summary).toContain('1 escalated')
@@ -401,7 +401,7 @@ describe('procurement page summaries (pure)', () => {
     expect(coverage).toContain('Malt capped at P10 Nov ’26 – Dec ’26')
     expect(coverage).toContain('MTM table (open book at budget vs the current landed cost): Corn budget ₱8.5B, current ₱8.7B; ')
     expect(coverage).toContain('Feed-energy pool (corn-equivalent: Corn + Feed wheat): 2026-11 93% (121.6 kt of 130.5 kt), 2026-12 90%')
-    expect(coverage).toContain('Physical variance split (adverse-positive; price / basis / freight / FX / volume): Corn +₱139.3M / +₱18M / +₱27M / +₱33.7M / +₱6.7M; Milling wheat +₱17.9M / +₱2.3M / +₱3.5M / +₱4.3M / +₱864K')
+    expect(coverage).toContain('Physical variance split (cost sign, negative = favourable; price / basis / freight / FX / volume): Corn +₱139.3M / +₱18M / +₱27M / +₱33.7M / +₱6.7M; Milling wheat +₱17.9M / +₱2.3M / +₱3.5M / +₱4.3M / +₱864K')
     expect(coverage).toContain('Basis: Gulf corn basis (IMF FOB − CBOT front): local $215.6 /t vs reference $171.4 /t, spread $44.2 /t (2026-11), MODELED; HRW – SRW wheat spread (KE − ZW front): local 591.30¢ vs reference 546.50¢, spread 44.80¢ (2026-11).')
     expect(coverage).not.toContain('Largest open contracts')
     expect(coverage).not.toContain('Coverage ladder on screen')
@@ -2401,5 +2401,17 @@ describe('request-dated summaries keep their digest across a UTC midnight (pure)
   it("the strategy page keeps its as-of: the run's date, which a new day does not move", () => {
     const strategy = fixture['/views/strategy?asset=corn'] as unknown as StrategyView
     expect(strategySummary(strategy, 'windows').summary).toContain(`; as of ${strategy.asOf}; `)
+  })
+})
+
+// The cost sign (positive = cost above budget) is the opposite of a P&L sign, and the first live readings of the Book
+// pages (15 Nov 2026) called a −₱20.3M net "adverse": the summary says each direction in words.
+describe('MTM direction said in words (pure)', () => {
+  it('a negative net reads favourable and a negative hedge result reads as a gain; the hedges line names its opposite sign', () => {
+    expect(book.mtm[0].line).toBe('corn')
+    const corn = { ...book.mtm[0], netPhp: -20_300_000, physicalVariancePhp: -17_400_000, hedgeRealisedPhp: 0, hedgeMtmPhp: -2_800_000 }
+    const s = bookSummary({ ...book, mtm: [corn] }, 'coverage').summary
+    expect(s).toContain('MTM against budget, cost sign (negative = cost below budget, favourable; a hedge gain lowers the cost and reads negative): Corn net −₱20.3M favourable (physical −₱17.4M favourable, hedges realised ₱0, open hedge MTM −₱2.8M (a gain)).')
+    expect(bookSummary(book, 'positions').summary).toContain('MTM in P&L sign, gain positive, the opposite of the MTM line;')
   })
 })

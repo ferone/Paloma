@@ -240,6 +240,13 @@ const frac1 = (v: number | null | undefined) => na(v, (x) => fmtPct(x, 1))
 const num = (v: number | null | undefined, d = 2) => na(v, (x) => fmtNum(x, d))
 const php = (v: number | null | undefined) => na(v, fmtPhpCompact)
 const phpSigned = (v: number | null | undefined) => na(v, fmtPhpCompactSigned)
+/**
+ * A figure in the cost sign (positive = cost above budget) with its direction in words, '−₱20.3M favourable',
+ * '+₱4.1M adverse', so a reader never applies the sign rule: the readings of 15 Nov 2026 called a −₱20.3M net "adverse".
+ */
+const costSigned = (v: number | null | undefined) => (fin(v) && v !== 0 ? `${phpSigned(v)} ${v < 0 ? 'favourable' : 'adverse'}` : phpSigned(v))
+/** A hedge result in the cost sign, where a gain lowers the cost and reads negative: '−₱2.8M (a gain)'. */
+const hedgeCost = (v: number | null | undefined) => (fin(v) && v !== 0 ? `${phpSigned(v)} (a ${v < 0 ? 'gain' : 'loss'})` : phpSigned(v))
 const usd = (v: number | null | undefined) => na(v, fmtUsdCompact)
 const perTonne = (v: number | null | undefined) => na(v, (x) => fmtPerTonne(x, 'PHP'))
 const vsBudget = (landed: number | null | undefined, budget: number | null | undefined) => (fin(landed) && fin(budget) && budget > 0 ? fmtPctSigned((landed - budget) / budget, 1) : 'n/a')
@@ -694,8 +701,8 @@ function ladderText(l: LadderView): string {
 }
 
 function mtmLine(d: BookView): string {
-  const rows = d.mtm.map((m) => `${lineShort(m.line)} net ${phpSigned(m.netPhp)} (${m.hedgeRealisedPhp === 0 && m.hedgeMtmPhp === 0 ? 'all physical' : `physical ${phpSigned(m.physicalVariancePhp)}, hedges realised ${phpSigned(m.hedgeRealisedPhp)}, open MTM ${phpSigned(m.hedgeMtmPhp)}`})`).join('; ')
-  return `MTM, adverse-positive (cost above budget; a hedge result is the register P&L sign-flipped, beside the physical variance it offsets): ${rows || 'none'}.`
+  const rows = d.mtm.map((m) => `${lineShort(m.line)} net ${costSigned(m.netPhp)} (${m.hedgeRealisedPhp === 0 && m.hedgeMtmPhp === 0 ? 'all physical' : `physical ${costSigned(m.physicalVariancePhp)}, hedges realised ${hedgeCost(m.hedgeRealisedPhp)}, open hedge MTM ${hedgeCost(m.hedgeMtmPhp)}`})`).join('; ')
+  return `MTM against budget, cost sign (negative = cost below budget, favourable; a hedge gain lowers the cost and reads negative): ${rows || 'none'}.`
 }
 
 function chainText(v: BookView['audit']['verify']): string {
@@ -753,7 +760,7 @@ function positionsDetail(d: BookView): string[] {
     register.length ? `Contract register (id, line, origin, tonnes, pricing, delivery month, status; by shipment): ${within(register, CONTRACT_CHARS, '; ', 'contract')}.` : '',
     open.length ? `Largest open contracts, price terms: ${open.map((c) => `${c.id} ${lineShort(c.line)} ${kt(c.volumeT)} ${c.origin} ${c.incoterm}, ${c.priceDetail}, ${c.deliveryMonth}, ${c.status}`).join('; ')}.` : '',
     d.hedges.length
-      ? `Hedges (entry in the price terms; mark = the settle on or before the book's as-of (today), the spot for an FX leg, the close for a closed leg, each dated where the view dates it; MTM in P&L sign, gain positive; the physical variance each offsets is in the MTM line): ${d.hedges.map(hedgeText).join('; ')}.`
+      ? `Hedges (entry in the price terms; mark = the settle on or before the book's as-of (today), the spot for an FX leg, the close for a closed leg, each dated where the view dates it; MTM in P&L sign, gain positive, the opposite of the MTM line; the physical variance each offsets is in the MTM line): ${d.hedges.map(hedgeText).join('; ')}.`
       : 'Hedges: none.',
     suppliers.length ? `Suppliers (by 12-month share): ${within(suppliers, SUPPLIER_CHARS, '; ', 'supplier')}.` : '',
     stock.length ? `Stock on hand: ${stock.join('; ')}.` : '',
@@ -845,7 +852,7 @@ function coverageDetail(d: BookView, screen?: BookScreen): string[] {
     ...(line ? ladderOnScreen(d, line, on?.month ?? null) : []),
     otherLinesText(d, line),
     mtmTableText(d),
-    d.mtm.length ? `Physical variance split (adverse-positive; price / basis / freight / FX / volume): ${d.mtm.map((m) => (m.varianceSplit ? `${lineShort(m.line)} ${[m.varianceSplit.price, m.varianceSplit.basis, m.varianceSplit.freight, m.varianceSplit.fx, m.varianceSplit.volume].map(phpSigned).join(' / ')}` : `${lineShort(m.line)} no split`)).join('; ')}.` : '',
+    d.mtm.length ? `Physical variance split (cost sign, negative = favourable; price / basis / freight / FX / volume): ${d.mtm.map((m) => (m.varianceSplit ? `${lineShort(m.line)} ${[m.varianceSplit.price, m.varianceSplit.basis, m.varianceSplit.freight, m.varianceSplit.fx, m.varianceSplit.volume].map(phpSigned).join(' / ')}` : `${lineShort(m.line)} no split`)).join('; ')}.` : '',
     pool ? `Feed-energy pool (corn-equivalent: ${pool.lines.map(lineShort).join(' + ')}): ${pool.cells.slice(0, 6).map((c) => `${c.month} ${pct0(c.pct)} (${kt(c.cornEquivalentCoveredT)} of ${kt(c.cornEquivalentReqT)})`).join(', ') || 'no months'}.` : d.pool ? '' : 'Feed-energy pool: not served.',
     d.basis.length
       ? `Basis: ${d.basis

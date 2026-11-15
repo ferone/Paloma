@@ -457,10 +457,12 @@ export const regimeLabel = (regime: string): string => REGIME_LABEL[regime] ?? r
  * The Regime panel's eyebrow: the market state AS OF the view's as-of date. The server reads ENSO, the stocks-to-use
  * tercile and the release calendar at the as-of (views.ts outlookView), after the forecast origin, so the panel never
  * calls it the state the forecast starts from; the origin is named only to say the figures come after it. A line whose
- * asset lists no future (malt) runs no forecast. PURE.
+ * asset lists no future (malt) runs no forecast. `when` names the as-of: the page prints its date, the AI summary
+ * says 'today' (summaries-procurement.ts undated: the prompt states the date, so the summary's digest does not move at
+ * UTC midnight), as the server's forecast block does. PURE.
  */
-export function regimeEyebrow(v: Pick<OutlookView, 'asset' | 'asOf' | 'origin'>): string {
-  const head = `Market state as of ${fmtDate(v.asOf)}`
+export function regimeEyebrow(v: Pick<OutlookView, 'asset' | 'asOf' | 'origin'>, when: string = fmtDate(v.asOf)): string {
+  const head = `Market state as of ${when}`
   if (!hasListedFuture(v.asset)) return `${head} · no forecast is run for this line`
   const origin = originMonth(v.origin)
   return origin != null && origin < v.asOf.slice(0, 7) ? `${head} · after the ${monthLabel(origin)} forecast origin` : head

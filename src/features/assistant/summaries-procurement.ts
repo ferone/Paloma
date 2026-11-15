@@ -445,6 +445,19 @@ function alertLines(alerts: readonly ProcAlert[], maxBytes: number): string[] {
   return build(ks)
 }
 
+/**
+ * A request-dated page (overview, requirements, book, outlook, committee report) names its as-of as "today" in its
+ * summary, never as the date: the prompt states the date (todaySentence: the Manila date and the pages' UTC as-of),
+ * while a date printed here would change the summary's digest at every UTC midnight, and a cached reading whose data
+ * had not changed would read "Stale · data changed" the next day. The server's sentences quote the request date as
+ * "on or before <as-of>" (a missing settle, FX point or budget row), so they say "on or before today" here too. Each
+ * replacement is shorter than the date, so a summary stays inside its byte budget. Data dates stay dates, and the
+ * Strategy page's as-of, its run's date, stays one. PURE.
+ */
+export function undated(summary: string, asOf: string): string {
+  return summary.split(`on or before ${asOf}`).join('on or before today')
+}
+
 /** /procurement: the CFO cockpit (one row per asset), FX tile, open alerts and regime strip. */
 export function procurementOverviewSummary(d: ProcOverview): PageContextValue {
   const modeled = d.rows.some((r) => r.lines.some((l) => l.p50T != null && l.state === 'modeled'))
@@ -454,7 +467,7 @@ export function procurementOverviewSummary(d: ProcOverview): PageContextValue {
   const head = [
     modeled ? 'MODELED volumes (client override where flipped): an overridden figure reads CLIENT FIGURE.' : 'Volumes: client or actual figures only (no modeled requirement on this page).',
     personaLine(d.persona),
-    `Procurement overview as of ${d.asOf} (cover: price-protected % of P50, 3m / 12m); ${d.demo.seeded ? `demo book ${d.demo.db} (fictional)` : `database ${d.demo.db} not seeded`}.`,
+    `Procurement overview as of today (cover: price-protected % of P50, 3m / 12m); ${d.demo.seeded ? `demo book ${d.demo.db} (fictional)` : `database ${d.demo.db} not seeded`}.`,
     d.rows.length ? notesLine(d.provenance.note, WIDE_NOTE_CHARS) : '',
     ...(d.rows.length ? d.rows.map((r) => overviewRow(r, d.alerts)) : [`No requirement rows: ${emptyFix(d.provenance.note)}.`]),
     d.rows.length
@@ -466,7 +479,7 @@ export function procurementOverviewSummary(d: ProcOverview): PageContextValue {
   const room = PAGE_SUMMARY_MAX_BYTES.group - OVERVIEW_HEADROOM - utf8([...head, regime].join('\n')) - 1
   return {
     label: 'Procurement overview',
-    summary: lines('group', ...head, ...alertLines(d.alerts, room), regime),
+    summary: undated(lines('group', ...head, ...alertLines(d.alerts, room), regime), d.asOf),
   }
 }
 
@@ -610,14 +623,17 @@ export function requirementsSummary(d: RequirementsView, tab: string = 'plan'): 
   const drivers = [priorsText(d), coefficientsText(d), driversText(d), scorecardText(d)]
   return {
     label: `Requirements — ${assetLabel(d.asset)} · ${tabLabel}`,
-    summary: lines(
-      'asset',
-      modeled ? 'MODELED requirements (client plan where flipped): the cells are modeled from consumption coefficients and public anchors; a client plan row reads CLIENT FIGURE.' : 'Requirements: client plan or actual figures only (no modeled cell).',
-      personaLine(d.persona),
-      `Requirements for ${assetLabel(d.asset)} as of ${d.asOf}: lines ${d.lines.map(lineShort).join(', ')}; ${span.length ? `${span.length} months ${span[0]} → ${span[span.length - 1]}` : 'no months'} of ${d.months.length} served; tab ${tabLabel}.`,
-      cells.length ? notesLine(note) : '',
-      cells.length ? totalsText(d, cells) : `No requirement cells: ${emptyFix(note)}.`,
-      ...(plan ? [...planMatrixLines(d), client, share, overridesText(d), override, ...drivers] : [client, share, ...drivers, overridesText(d), override]),
+    summary: undated(
+      lines(
+        'asset',
+        modeled ? 'MODELED requirements (client plan where flipped): the cells are modeled from consumption coefficients and public anchors; a client plan row reads CLIENT FIGURE.' : 'Requirements: client plan or actual figures only (no modeled cell).',
+        personaLine(d.persona),
+        `Requirements for ${assetLabel(d.asset)} as of today: lines ${d.lines.map(lineShort).join(', ')}; ${span.length ? `${span.length} months ${span[0]} → ${span[span.length - 1]}` : 'no months'} of ${d.months.length} served; tab ${tabLabel}.`,
+        cells.length ? notesLine(note) : '',
+        cells.length ? totalsText(d, cells) : `No requirement cells: ${emptyFix(note)}.`,
+        ...(plan ? [...planMatrixLines(d), client, share, overridesText(d), override, ...drivers] : [client, share, ...drivers, overridesText(d), override]),
+      ),
+      d.asOf,
     ),
   }
 }
@@ -737,7 +753,7 @@ function positionsDetail(d: BookView): string[] {
     register.length ? `Contract register (id, line, origin, tonnes, pricing, delivery month, status; by shipment): ${within(register, CONTRACT_CHARS, '; ', 'contract')}.` : '',
     open.length ? `Largest open contracts, price terms: ${open.map((c) => `${c.id} ${lineShort(c.line)} ${kt(c.volumeT)} ${c.origin} ${c.incoterm}, ${c.priceDetail}, ${c.deliveryMonth}, ${c.status}`).join('; ')}.` : '',
     d.hedges.length
-      ? `Hedges (entry in the price terms; mark = the settle on or before the book's as-of ${d.asOf}, the spot for an FX leg, the close for a closed leg, each dated where the view dates it; MTM in P&L sign, gain positive; the physical variance each offsets is in the MTM line): ${d.hedges.map(hedgeText).join('; ')}.`
+      ? `Hedges (entry in the price terms; mark = the settle on or before the book's as-of (today), the spot for an FX leg, the close for a closed leg, each dated where the view dates it; MTM in P&L sign, gain positive; the physical variance each offsets is in the MTM line): ${d.hedges.map(hedgeText).join('; ')}.`
       : 'Hedges: none.',
     suppliers.length ? `Suppliers (by 12-month share): ${within(suppliers, SUPPLIER_CHARS, '; ', 'supplier')}.` : '',
     stock.length ? `Stock on hand: ${stock.join('; ')}.` : '',
@@ -924,14 +940,17 @@ export function bookSummary(d: BookView, tab: string, screen?: BookScreen): Page
       ]
   return {
     label: `Book — ${tabLabel}`,
-    summary: lines(
-      'group',
-      d.provenance.modeled
-        ? `MODELED marks and landed costs (snapshot prices) on a DEMO book (${d.demo.db}${d.demo.seeded ? '' : ', not seeded'}): fictional, never a statement about the client positions.`
-        : `DEMO book (${d.demo.db}${d.demo.seeded ? '' : ', not seeded'}): fictional, never a statement about the client positions.`,
-      personaLine(d.persona),
-      `Book as of ${d.asOf}; tab on screen: ${tabLabel}.`,
-      ...body,
+    summary: undated(
+      lines(
+        'group',
+        d.provenance.modeled
+          ? `MODELED marks and landed costs (snapshot prices) on a DEMO book (${d.demo.db}${d.demo.seeded ? '' : ', not seeded'}): fictional, never a statement about the client positions.`
+          : `DEMO book (${d.demo.db}${d.demo.seeded ? '' : ', not seeded'}): fictional, never a statement about the client positions.`,
+        personaLine(d.persona),
+        `Book as of today; tab on screen: ${tabLabel}.`,
+        ...body,
+      ),
+      d.asOf,
     ),
   }
 }
@@ -1104,7 +1123,7 @@ function outlookRegimeText(d: OutlookView, scorecard: boolean): string {
   const g = d.regime
   const mae = g.errorByRegime.map((r) => `${regimeLabel(r.regime)} ${usdT(r.mae)} (n ${r.n})`).join(', ')
   const flags = scorecard ? '' : ` flags: ${g.flags.length ? within(g.flags, FLAG_CHARS, '; ', 'flag') : 'none'};`
-  return `${regimeEyebrow(d)}: ENSO ${g.enso ? ops(g.enso) : 'n/a'}; US stocks-to-use ${g.stocksToUseTercile ? TERCILE_LABEL[g.stocksToUseTercile].toLowerCase() : 'tercile not served (no WASDE table, or under three visible vintages)'};${flags} MAE by ENSO regime: ${mae || 'not scored'}.`
+  return `${regimeEyebrow(d, 'today')}: ENSO ${g.enso ? ops(g.enso) : 'n/a'}; US stocks-to-use ${g.stocksToUseTercile ? TERCILE_LABEL[g.stocksToUseTercile].toLowerCase() : 'tercile not served (no WASDE table, or under three visible vintages)'};${flags} MAE by ENSO regime: ${mae || 'not scored'}.`
 }
 
 /** The ensemble's rRMSE vs futures per horizon for the line in focus, from the grid the heatmap opens on; a cell scored over fewer origins than required is its n only, as the heatmap shows it. */
@@ -1169,8 +1188,8 @@ export function outlookSummary(d: OutlookView, unit: FanUnit, tab: string): Page
   const run = `${d.runId != null ? `run #${d.runId}` : 'no run'}${d.ensembleVersion ? `, ${ensembleVersionLabel(d.ensembleVersion)}` : ''}`
   // A line whose asset lists no future (malt) has no forecast origin: none is quoted.
   const header = hasListedFuture(d.asset)
-    ? `Price outlook for ${assetLabel(d.asset)}: run line ${lineLabel(d.line)}${shared.length ? ` (also read by ${shared.map(lineShort).join(', ')})` : ''}, ${contractName(d.asset) ?? 'no listed future'}; origin ${originMonth(d.origin) ?? 'n/a'}, data through ${d.dataThrough ?? 'n/a'}, as of ${d.asOf}; ${run}; tab ${tabLabel}, unit ${FAN_UNIT_LABEL[unit]}.`
-    : `Price outlook for ${assetLabel(d.asset)}: line ${lineLabel(d.line)}, no listed future (a cost build-up prices it); data through ${d.dataThrough ?? 'n/a'}, as of ${d.asOf}; ${run}; tab ${tabLabel}, unit ${FAN_UNIT_LABEL[unit]}.`
+    ? `Price outlook for ${assetLabel(d.asset)}: run line ${lineLabel(d.line)}${shared.length ? ` (also read by ${shared.map(lineShort).join(', ')})` : ''}, ${contractName(d.asset) ?? 'no listed future'}; origin ${originMonth(d.origin) ?? 'n/a'}, data through ${d.dataThrough ?? 'n/a'}, as of today; ${run}; tab ${tabLabel}, unit ${FAN_UNIT_LABEL[unit]}.`
+    : `Price outlook for ${assetLabel(d.asset)}: line ${lineLabel(d.line)}, no listed future (a cost build-up prices it); data through ${d.dataThrough ?? 'n/a'}, as of today; ${run}; tab ${tabLabel}, unit ${FAN_UNIT_LABEL[unit]}.`
   const detail = scorecard ? [outlookSkillText(d), scored ? outlookLeaderText(d, true) : '', scored ? outlookFvaText(d) : '', scored ? outlookHedgehogText(d) : ''] : [scored ? outlookLeaderText(d, false) : '']
   const head = [outlookLead(d, unit, scorecard), personaLine(d.persona), header]
   const rest = [latestSettleText(d), world ? `World reference only: ${world}.` : '', outlookStateText(d), outlookGateText(d, scorecard), outlookFanText(d, unit, !scorecard), outlookReliabilityText(d, scorecard), outlookRegimeText(d, scorecard), ...detail]
@@ -1178,7 +1197,7 @@ export function outlookSummary(d: OutlookView, unit: FanUnit, tab: string): Page
   const room = PAGE_SUMMARY_MAX_BYTES.asset - OUTLOOK_HEADROOM - utf8(others) - 1
   return {
     label: `Price outlook — ${assetLabel(d.asset)} · ${tabLabel}`,
-    summary: lines('asset', ...head, outlookNotesLine(d.provenance.note, room), ...rest),
+    summary: undated(lines('asset', ...head, outlookNotesLine(d.provenance.note, room), ...rest), d.asOf),
   }
 }
 
@@ -2015,7 +2034,7 @@ export function committeeSummary(d: CommitteeReportView): PageContextValue {
   const head = [
     d.provenance.modeled ? 'MODELED: requirements, landed costs, cost at risk and card sizing; card validation and savings are as the strategy runs stored them.' : 'Report figures: client or actual figures only.',
     personaLine(d.persona),
-    `Committee report for ${d.period}: as of ${d.asOf}; delivery window ${w ? `${w.from} → ${w.to}` : 'n/a'}; prepared by ${personaName(d.preparedBy)}; ${isDemoReport(d) ? 'DEMO book (fictional)' : 'book not tagged DEMO'}.`,
+    `Committee report for ${d.period}: as of today; delivery window ${w ? `${w.from} → ${w.to}` : 'n/a'}; prepared by ${personaName(d.preparedBy)}; ${isDemoReport(d) ? 'DEMO book (fictional)' : 'book not tagged DEMO'}.`,
     notesLine(notes.join(NOTE_SEPARATOR), REPORT_NOTE_CHARS),
     committeeSixText(d),
     `FX: BSP ${num(fx.bspRate, 3)} (${fx.bspDate ?? 'n/a'}); budget rate ${num(fx.budgetRate, 2)} MODELED; 12M forward ${num(fx.forward12m, 3)}; ${fx.source}.`,
@@ -2030,7 +2049,7 @@ export function committeeSummary(d: CommitteeReportView): PageContextValue {
   const method = committeeMethodologyLine(statements, room - utf8(decisions.join('\n')) - 1)
   return {
     label: COMMITTEE_LABEL,
-    summary: clipBytes([...head, ...decisions, ...tail, method].filter(Boolean).join('\n'), COMMITTEE_SUMMARY_MAX_BYTES),
+    summary: undated(clipBytes([...head, ...decisions, ...tail, method].filter(Boolean).join('\n'), COMMITTEE_SUMMARY_MAX_BYTES), d.asOf),
   }
 }
 

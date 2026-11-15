@@ -49,7 +49,10 @@ fix"), while the Book's corn tile, Breach months, drops from 5 to 4.
   the pages once before the meeting as Desk (buyer). A reading is keyed to the page's data and to the persona in its
   summary, so a cached one is shown again without a new call only while both are unchanged: after the walk of beat 5
   the Overview, Book and report readings show "Stale · data changed". Beat 7 therefore uses the corn Price outlook,
-  which the walk does not touch. Without credits, beats 4 and 7 take their second branch.
+  which the walk does not touch. Without credits, beats 4 and 7 take their second branch. A new day alone no longer
+  stales a reading (since 15 November the summaries say "as of today", and the prompt states the date); new data do,
+  and so does a release coming within 24 hours, when the Outlook's regime line gains its blackout flag (the COT of
+  16 November 20:30 UTC, the WASDE of 10 December 17:00 UTC).
 - **Fallback deck.** `npm run e2e:visual` (Stage 11, S11-2) copies the demo database to `data/e2e-visual.db`,
   serves the copy with the scheduler off and both paid keys blank, and writes PNGs of the 13 procurement routes,
   desktop and Pixel 7, to `data/visual/`, with the report as an A4 print too. Run it the day before, after the last

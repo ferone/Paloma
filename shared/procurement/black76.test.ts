@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { black76Call, black76Put, capAtBudget, collarCost, normCdf, zeroCostPutStrike } from './black76'
+import { black76Call, black76CallDelta, black76Delta, black76Put, capAtBudget, collarCost, impliedVol, normCdf, zeroCostPutStrike } from './black76'
 import { HEDGE_ROOT_SPECS, lotTonnes } from '../procurement'
 import { UNIVERSE } from '../universe'
 
@@ -140,5 +140,35 @@ describe('capAtBudget', () => {
     expect(() => capAtBudget({ ...base, usdPhp: Infinity })).toThrow(/usdPhp/)
     expect(capAtBudget({ ...base, usdPhp: undefined }).premiumPhpTotal).toBeNull()
     expect(capAtBudget({ ...base, usdPhp: null }).premiumPhpTotal).toBeNull()
+  })
+})
+
+describe('black76Delta and impliedVol (the book and the strategy share them)', () => {
+  it('put delta = call delta − e^{−rT} (parity), both bounded', () => {
+    const c = black76Delta('call', F, K, SIGMA, T, 0.04)
+    const p = black76Delta('put', F, K, SIGMA, T, 0.04)
+    expect(c).toBeCloseTo(black76CallDelta(F, K, SIGMA, T, 0.04), 15)
+    expect(c).toBeCloseTo(0.388945446, 6)
+    expect(c - p).toBeCloseTo(Math.exp(-0.04 * T), 12)
+    expect(p).toBeLessThan(0)
+    expect(black76Delta('put', 110, 100, 0.2, 0, 0.04)).toBe(0) // expired out of the money
+    expect(black76Delta('put', 90, 100, 0.2, 0, 0.04)).toBe(-1) // expired in the money
+  })
+
+  it('round-trips the pinned scipy prices back to σ = 0.25 (call and put)', () => {
+    expect(impliedVol('call', 0.208044, F, K, T, 0.04)).toBeCloseTo(SIGMA, 5)
+    expect(impliedVol('put', 0.502104, F, K, T, 0.04)).toBeCloseTo(SIGMA, 5)
+    for (const s of [0.08, 0.2, 0.45, 1.2]) {
+      expect(impliedVol('call', black76Call(441.5, 480, s, 0.3, 0.041), 441.5, 480, 0.3, 0.041)).toBeCloseTo(s, 7)
+      expect(impliedVol('put', black76Put(441.5, 420, s, 0.3, 0.041), 441.5, 420, 0.3, 0.041)).toBeCloseTo(s, 7)
+    }
+  })
+
+  it('null when no σ explains the premium: at or below intrinsic, above the bracket, no time left; throws on a negative premium', () => {
+    expect(impliedVol('call', 0.0, F, K, T, 0.04)).toBeNull()
+    expect(impliedVol('put', 0.29, F, K, T, 0.04)).toBeNull() // below the discounted intrinsic 0.2941
+    expect(impliedVol('call', 4.69, F, K, T, 0.04)).toBeNull()
+    expect(impliedVol('call', 0.2, F, K, 0, 0.04)).toBeNull()
+    expect(() => impliedVol('call', -1, F, K, T, 0.04)).toThrow(RangeError)
   })
 })

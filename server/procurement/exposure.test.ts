@@ -6,7 +6,7 @@ import { DEFAULT_POLICY, HEDGE_ROOT_SPECS, monthRange, type BudgetRow, type Cont
 import { black76Call } from '../../shared/procurement/black76.js'
 import { landedCost } from '../../shared/procurement/landedCost.js'
 import { coverageFor } from './coverage.js'
-import { EXPIRED_WORTHLESS_NOTE, LINEAR_DELTA_NOTE, OPTION_RATE, STORED_DELTA_NOTE, commodityHedgeMtm, exposureView, fiscalYearOf, fxLegMtmPhp, ppvAttribution, realisedPnlUsd, type PpvComponents } from './exposure.js'
+import { EXPIRED_WORTHLESS_NOTE, LINEAR_DELTA_NOTE, OPTION_RATE, STORED_DELTA_NOTE, commodityHedgeMtm, exposureView, optionMarketOf, fiscalYearOf, fxLegMtmPhp, ppvAttribution, realisedPnlUsd, type PpvComponents } from './exposure.js'
 import { FX_FIX } from './fx.js'
 import { resolveLandedInput } from './landedCost.js'
 import { ensureProcurement, upsertBudgets, upsertContract, upsertHedge, upsertRequirements } from './repo.js'
@@ -139,12 +139,22 @@ describe('exposureView: hedge marks', () => {
     yahoo('PHP=X', PHP)
     bar('ZCH27', 441.5)
     const call = hedge({ id: 'C1', instrument: 'option_call', lots: 100, strike: 480, premium: 12.5, delta: 0.4, deltaSource: 'black76' })
-    const value = black76Call(441.5, 480, DEFAULT_POLICY.options.volMultiplier * DEFAULT_VOLS_ANNUAL.corn, 4 / 12, OPTION_RATE)
-    expect(commodityHedgeMtm(call, 441.5, DEFAULT_POLICY, '2026-11')).toEqual({ mtmUsd: (value - 12.5) * ZC * 100, method: 'black76', note: null })
-    expect(commodityHedgeMtm({ ...call, deltaSource: 'linear' }, 441.5, DEFAULT_POLICY, '2026-11')).toEqual({ mtmUsd: (441.5 - 455.25) * 0.4 * ZC * 100, method: 'linear_delta', note: LINEAR_DELTA_NOTE })
-    expect(commodityHedgeMtm({ ...call, deltaSource: 'manual', delta: 0.3 }, 441.5, DEFAULT_POLICY, '2026-11')).toEqual({ mtmUsd: (441.5 - 455.25) * 0.3 * ZC * 100, method: 'linear_delta', note: STORED_DELTA_NOTE })
-    expect(commodityHedgeMtm({ ...call, contractMonth: '2026-10' }, 441.5, DEFAULT_POLICY, '2026-11').mtmUsd).toBeCloseTo((Math.max(441.5 - 480, 0) - 12.5) * ZC * 100, 9)
-    expect(commodityHedgeMtm({ ...call, premium: null }, 441.5, DEFAULT_POLICY, '2026-11')).toMatchObject({ mtmUsd: null, note: expect.stringContaining('without strike or premium') })
+    // The pricer's chain on this db: one bar (no realised vol) and no factors → the default vol; no ^IRX → OPTION_RATE; T to the ZCH27 option's last trade (2027-02-19).
+    const sigma = DEFAULT_POLICY.options.volMultiplier * DEFAULT_VOLS_ANNUAL.corn
+    const T = (Date.parse('2027-02-19') - Date.parse(AS_OF)) / 86_400_000 / 365
+    const value = black76Call(441.5, 480, sigma, T, OPTION_RATE)
+    const market = optionMarketOf(call, AS_OF, DEFAULT_POLICY, new Map())
+    expect(market).toMatchObject({ sigma, r: OPTION_RATE, sigmaSource: 'default', expiry: { lastTrade: '2027-02-19' } })
+    expect(commodityHedgeMtm(call, 441.5, market).mtmUsd).toBeCloseTo((value - 12.5) * ZC * 100, 9)
+    expect(commodityHedgeMtm({ ...call, deltaSource: 'linear' }, 441.5)).toEqual({ mtmUsd: (441.5 - 455.25) * 0.4 * ZC * 100, method: 'linear_delta', note: LINEAR_DELTA_NOTE })
+    expect(commodityHedgeMtm({ ...call, deltaSource: 'manual', delta: 0.3 }, 441.5)).toEqual({ mtmUsd: (441.5 - 455.25) * 0.3 * ZC * 100, method: 'linear_delta', note: STORED_DELTA_NOTE })
+    // Past the option's expiry the mark is the intrinsic value.
+    const expired = optionMarketOf(call, '2027-02-22', DEFAULT_POLICY, new Map())
+    expect(commodityHedgeMtm(call, 500, expired).mtmUsd).toBeCloseTo((500 - 480 - 12.5) * ZC * 100, 9)
+    expect(commodityHedgeMtm({ ...call, premium: null }, 441.5, market)).toMatchObject({ mtmUsd: null, note: expect.stringContaining('without strike or premium') })
+    // A month the root lists no option for cannot be marked, said.
+    const serial = optionMarketOf({ ...call, contractMonth: '2027-04' }, AS_OF, DEFAULT_POLICY, new Map())
+    expect(commodityHedgeMtm(call, 441.5, serial)).toMatchObject({ mtmUsd: null, note: expect.stringContaining('no listed standard option') })
     upsertHedge(call)
     const b76 = corn()
     expect(b76.line.hedgeMtmUsd).toBeCloseTo((value - 12.5) * ZC * 100, 6)

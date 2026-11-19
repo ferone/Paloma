@@ -204,7 +204,8 @@ import { SEASON_CENTRE_MONTH, ensoState } from './data/enso.js'
 import { readReleases, readSeries } from './data/repo.js'
 import { STOCKS_TO_USE, wasdeSeriesKey } from './data/wasde.js'
 import { recordDecision } from './decisions.js'
-import { commodityHedgeMtm, expiredWorthless, exposureView, fiscalYearOf, fxLegMtmPhp, ppvAttribution, realisedPnlUsd, type PpvComponents } from './exposure.js'
+import type { OptionMarketCache } from './optionPricer.js'
+import { commodityHedgeMtm, expiredWorthless, exposureView, optionMarketOf, fiscalYearOf, fxLegMtmPhp, ppvAttribution, realisedPnlUsd, type PpvComponents } from './exposure.js'
 import { wasdeStocksToUseCovariate } from './forecast/covariates.js'
 import { gateByBucket, gateByHorizon, getRun, latestLiveOrigin, latestRun, readFva, readLive, readPoints, readScores, type BucketGate, type ForecastRunRecord, type HorizonGate } from './forecast/repo.js'
 import { WASDE_COMMODITY_BY_ASSET, futuresStrip } from './forecast/strip.js'
@@ -1102,7 +1103,7 @@ function hedgePriceDetail(h: Hedge): string {
 const REALISED_HEDGE = new Set<Hedge['status']>(['closed', 'expired'])
 
 /** A hedge's mark on one basis with the entry (header): the settle for futures, the premium-basis value for options, the spot for FX legs; a closed or expired leg marks at its close (0 for an option that expired worthless, as exposure.ts values it) with its realised P&L converted at the as-of spot. */
-function hedgeRow(h: Hedge, ctx: { asOf: string; asOfMonth: string; fx: BookFx; policy: ProcPolicyVersion['policy'] }): HedgeRow {
+function hedgeRow(h: Hedge, ctx: { asOf: string; asOfMonth: string; fx: BookFx; policy: ProcPolicyVersion['policy']; optionMarkets: OptionMarketCache }): HedgeRow {
   const spec = HEDGE_ROOT_SPECS[h.root]
   const fxLeg = isFxHedge(h)
   const entry = isOption(h) ? (h.premium ?? h.price) : h.price
@@ -1127,7 +1128,7 @@ function hedgeRow(h: Hedge, ctx: { asOf: string; asOfMonth: string; fx: BookFx; 
   } else {
     const settle = settleFor(h.root, h.contractMonth, ctx.asOf)
     if (settle) {
-      const m = commodityHedgeMtm(h, settle.price, ctx.policy, ctx.asOfMonth)
+      const m = commodityHedgeMtm(h, settle.price, optionMarketOf(h, ctx.asOf, ctx.policy, ctx.optionMarkets))
       mtmUsd = m.mtmUsd
       const scale = spec.pointValue * h.lots * (h.side === 'buy' ? 1 : -1)
       mark = isOption(h) ? (m.mtmUsd == null ? null : entry + m.mtmUsd / scale) : settle.price
@@ -1313,13 +1314,14 @@ export function bookView(opts: ViewOptions): BookViewResponse {
   const approvals = repo.listApprovals().map((a) => approvalRow(a, opts.persona, gfx))
   const audit = repo.listAudit({ limit: 500 })
   const seeded = seededDemo()
+  const optionMarkets: OptionMarketCache = new Map()
   if (contracts.length === 0 && hedges.length === 0) notes.unshift(`No book yet: ${SEED_FIX} or enter contracts and hedges`)
   return {
     ...stamp(opts.persona),
     asOf,
     demo: { db: basename(dbPath()), seeded },
     contracts: contracts.map((c) => contractRow(c, fixations, suppliers, asOf, fx)),
-    hedges: hedges.map((h) => hedgeRow(h, { asOf, asOfMonth, fx, policy: policy.policy })),
+    hedges: hedges.map((h) => hedgeRow(h, { asOf, asOfMonth, fx, policy: policy.policy, optionMarkets })),
     inventory: repo.listInventory({ asOfMax: asOf }),
     suppliers: supplierRows(contracts, asOfMonth),
     ladders,

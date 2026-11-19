@@ -8,10 +8,12 @@
 //   a fixed purchase gains when the market rises ((current − fixed) × tonnes). The page view
 //   (shared/procurement-views.ts MtmRow) flips hedges into its adverse-positive register itself.
 // - Options are marked on the premium basis: entry = the premium, value = the Black-76 price on the
-//   contract month's settle (σ = the policy's vol multiplier × the module's default annual vol of
-//   the line's factor, T = months to the contract month ÷ 12, r = OPTION_RATE; no implied vols are
-//   loaded) when deltaSource is 'black76', else the linear-delta approximation (mark − trade price)
-//   × delta, labelled 'approximate (linear delta)'. Both are modeled.
+//   contract month's settle with σ, r and T from optionPricer.ts (the strategy's own chain: a
+//   broker's implied vol when stored, else the contract's realised vol × the policy multiplier,
+//   else the default; the ^IRX rate; T to the standard option's last trading day) when deltaSource
+//   is 'black76', else the linear-delta approximation (mark − trade price) × delta, labelled
+//   'approximate (linear delta)'. Both are modeled. A black76 option whose root lists no option for
+//   its month cannot be marked (null, noted).
 // - FX legs are marked at the USD/PHP spot, never through a contract settle: a forward or NDF at
 //   (spot − contracted rate) × notional × side; an FX option by its delta on the reference rate it
 //   was struck against (h.price): (spot − price) × notional × delta × side — the first-order
@@ -55,7 +57,6 @@ import {
   isFxHedge,
   monthEnd,
   monthOf,
-  monthsAhead,
   type BudgetRow,
   type BusinessUnitId,
   type Contract,
@@ -74,18 +75,18 @@ import {
   type ProcCommodityId,
   type ProcPolicy,
 } from '../../shared/procurement.js'
-import { black76Call, black76Put } from '../../shared/procurement/black76.js'
 import { landedCost } from '../../shared/procurement/landedCost.js'
 import { usdPerTonne } from '../../shared/universe.js'
 import { coverageFor } from './coverage.js'
 import { FX_FIX, dateOf, fxQuoteFor, fxRate } from './fx.js'
 import { BUDGET_ORIGINS, PRICE_BASIS_OF_INCOTERM, complete, resolveLandedInput } from './landedCost.js'
+import { cachedOptionMarket, priceOption, type OptionMarket, type OptionMarketCache } from './optionPricer.js'
 import { contractSymbol, frontPrice, priceSnapshot, settleFor, type PricePoint } from './prices.js'
 import { budgetFor, currentPolicy, ensureProcurement, listContracts, listFixations, listHedges } from './repo.js'
-import { DEFAULT_VOLS_ANNUAL, factorOfLine, marginStress } from './risk.js'
+import { marginStress } from './risk.js'
 
-/** Continuously compounded rate of the Black-76 option marks (assumption; no curve is loaded). */
-export const OPTION_RATE = 0.04
+/** The fallback rate of every option price lives with the σ/r chain (strategy/options.ts). */
+export { OPTION_RATE } from './strategy/options.js'
 export const LINEAR_DELTA_NOTE = 'approximate (linear delta)'
 export const STORED_DELTA_NOTE = 'approximate (stored manual delta)'
 /** The note on an expired commodity option valued without a close price (header). */
@@ -133,30 +134,28 @@ export interface HedgeMtm {
   note: string | null
 }
 
-/** Annualised vol of an option mark: the policy multiplier on the module's default vol of the line's factor (realised-vol proxy). */
-export function optionSigma(h: Hedge, policy: ProcPolicy): number {
-  return policy.options.volMultiplier * DEFAULT_VOLS_ANNUAL[factorOfLine(h.commodity)]
-}
-
-/** Years to the contract month (0 once it has arrived: the option is marked at its intrinsic value). */
-export function optionYears(asOfMonth: string, contractMonth: string): number {
-  return Math.max(0, monthsAhead(asOfMonth, contractMonth)) / 12
+/** The option market (σ, r, T) a black76 option is marked on, from optionPricer.ts through a pass's cache; null for any other hedge. */
+export function optionMarketOf(h: Hedge, asOf: string, policy: ProcPolicy, cache: OptionMarketCache): OptionMarket | string | null {
+  if (!isOption(h) || h.deltaSource !== 'black76') return null
+  const res = cachedOptionMarket(cache, { root: h.root, contractMonth: h.contractMonth, commodity: h.commodity, asOf, policy })
+  return res.ok ? res.market : res.reason
 }
 
 /**
  * MTM of a commodity hedge at a mark in the root's quote unit, USD, gain positive: futures and
  * swaps (mark − price) × pointValue × lots × side; options on the premium basis — Black-76 value
- * at the mark less the premium when deltaSource is 'black76', else (mark − price) × delta
- * (approximate, the note saying whether the delta is linear or a stored manual one). An option
- * without strike or premium cannot be marked.
+ * at the mark on `market` (optionMarketOf) less the premium when deltaSource is 'black76', else
+ * (mark − price) × delta (approximate, the note saying whether the delta is linear or a stored
+ * manual one). An option without strike or premium, or a black76 option without a market (a string
+ * says why), cannot be marked. PURE.
  */
-export function commodityHedgeMtm(h: Hedge, mark: number, policy: ProcPolicy, asOfMonth: string): HedgeMtm {
+export function commodityHedgeMtm(h: Hedge, mark: number, market: OptionMarket | string | null = null): HedgeMtm {
   const scale = HEDGE_ROOT_SPECS[h.root].pointValue * h.lots * sideSign(h)
   if (!isOption(h)) return { mtmUsd: (mark - h.price) * scale, method: 'futures', note: null }
   if (h.strike == null || h.premium == null) return { mtmUsd: null, method: h.deltaSource === 'black76' ? 'black76' : 'linear_delta', note: `${h.id}: option without strike or premium` }
   if (h.deltaSource === 'black76') {
-    const price = h.instrument === 'option_call' ? black76Call : black76Put
-    const value = price(mark, h.strike, optionSigma(h, policy), optionYears(asOfMonth, h.contractMonth), OPTION_RATE)
+    if (market == null || typeof market === 'string') return { mtmUsd: null, method: 'black76', note: `${h.id}: cannot price the option — ${market ?? 'no option market given'}` }
+    const value = priceOption(h.instrument === 'option_call' ? 'call' : 'put', mark, h.strike, market).premium
     return { mtmUsd: (value - h.premium) * scale, method: 'black76', note: null }
   }
   return { mtmUsd: (mark - h.price) * h.delta * scale, method: 'linear_delta', note: h.deltaSource === 'manual' ? STORED_DELTA_NOTE : LINEAR_DELTA_NOTE }
@@ -418,6 +417,8 @@ interface ViewContext {
   entityId?: BusinessUnitId
   fixations: Fixation[]
   settles: Map<string, PricePoint | null>
+  /** σ, r and T of the book's black76 options, one read per contract (optionPricer.ts). */
+  optionMarkets: OptionMarketCache
   notes: string[]
   /** Latest observation date behind any figure (provenance.asOf). */
   latest: string | null
@@ -454,7 +455,7 @@ function commodityMtmUsd(line: ProcCommodityId, legs: Hedge[], ctx: ViewContext)
       continue
     }
     touch(ctx, settle.asOf)
-    const m = commodityHedgeMtm(h, settle.price, ctx.policy, ctx.asOfMonth)
+    const m = commodityHedgeMtm(h, settle.price, optionMarketOf(h, ctx.asOf, ctx.policy, ctx.optionMarkets))
     if (m.method !== 'futures') ctx.modeled = true
     if (m.note) ctx.notes.push(`${line}: ${h.id} ${m.note}`)
     if (m.mtmUsd == null) ok = false
@@ -618,7 +619,7 @@ export function exposureView(asOf: string, scope: ExposureScope = {}): ExposureV
   const coverage = scope.coverage ?? coverageFor({ asOf: d, commodity: scope.commodity, entityId: scope.entityId })
   for (const l of coverage.ladders) if (l.asOf !== d) throw new Error(`exposureView: the given coverage is as of ${l.asOf}, not ${d}`)
   const spot = fxRate(d)
-  const ctx: ViewContext = { asOf: d, asOfMonth: monthOf(d), fiscalYear: fiscalYearOf(d), spot, policy: currentPolicy().policy, entityId: scope.entityId, fixations: listFixations(), settles: new Map(), notes: [], latest: spot?.asOf ?? null, modeled: false }
+  const ctx: ViewContext = { asOf: d, asOfMonth: monthOf(d), fiscalYear: fiscalYearOf(d), spot, policy: currentPolicy().policy, entityId: scope.entityId, fixations: listFixations(), settles: new Map(), optionMarkets: new Map(), notes: [], latest: spot?.asOf ?? null, modeled: false }
   const byCommodity = coverage.ladders.map((ladder) => lineExposure(ladder, ctx))
   const prices: PriceSnapshot[] = coverage.ladders.map((l) => {
     const snapshot = priceSnapshot(l.commodity, d)

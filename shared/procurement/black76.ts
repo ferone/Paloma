@@ -68,6 +68,63 @@ export function black76Put(F: number, K: number, sigma: number, T: number, r: nu
   return d == null ? disc * Math.max(K - F, 0) : disc * (K * normCdf(-d[1]) - F * normCdf(-d[0]))
 }
 
+export type OptionKind = 'call' | 'put'
+
+/** Black-76 price of a call or a put (the dispatch the book and the strategy share). */
+export function black76Price(kind: OptionKind, F: number, K: number, sigma: number, T: number, r: number): number {
+  return kind === 'call' ? black76Call(F, K, sigma, T, r) : black76Put(F, K, sigma, T, r)
+}
+
+/**
+ * Black-76 delta of a call on a forward, ∂C/∂F = e^{−rT}·N(d1). Where black76Call prices the
+ * intrinsic value (T ≤ 0, σ ≤ 0 or a zero strike) the delta is that payoff's slope: e^{−r·max(T, 0)}
+ * when F > K, 0 when F < K and half of it at F = K (the mean of the two one-sided slopes). Throws
+ * RangeError, as the pricing functions do, on a non-finite input, a non-positive forward or a
+ * negative strike.
+ */
+export function black76CallDelta(F: number, K: number, sigma: number, T: number, r: number): number {
+  for (const x of [F, K, sigma, T, r]) if (!Number.isFinite(x)) throw new RangeError('black76CallDelta: every input must be a finite number')
+  if (F <= 0) throw new RangeError('black76CallDelta: the forward must be positive')
+  if (K < 0) throw new RangeError('black76CallDelta: the strike must not be negative')
+  const disc = Math.exp(-r * Math.max(T, 0))
+  const d = d12(F, K, sigma, T)
+  if (d == null) return disc * (F > K ? 1 : F < K ? 0 : 0.5)
+  return disc * normCdf(d[0])
+}
+
+/** Delta of a call (in [0, e^{−rT}]) or a put (call delta − e^{−rT}, in [−e^{−rT}, 0]) by put–call parity. */
+export function black76Delta(kind: OptionKind, F: number, K: number, sigma: number, T: number, r: number): number {
+  const call = black76CallDelta(F, K, sigma, T, r)
+  return kind === 'call' ? call : call - Math.exp(-r * Math.max(T, 0))
+}
+
+/** Bracket of the implied-vol search (annualised): a grain or soft never trades outside it. */
+export const IMPLIED_VOL_BRACKET = [0.005, 3] as const
+
+/**
+ * The σ at which Black-76 returns `premium` (a broker's quote), by bisection on IMPLIED_VOL_BRACKET
+ * to 1e-8: the price is increasing in σ, so the root is unique. Null when no σ in the bracket
+ * reaches the premium — at or below the discounted intrinsic value (no time value to explain), above
+ * the price at the bracket's top, or with no time left (T ≤ 0). Throws as black76Price does on a
+ * non-finite input, a non-positive forward or a negative strike, and on a negative premium.
+ */
+export function impliedVol(kind: OptionKind, premium: number, F: number, K: number, T: number, r: number): number | null {
+  assertFinite('impliedVol', premium, F, K, T, r)
+  assertPrices('impliedVol', F, K)
+  if (premium < 0) throw new RangeError('impliedVol: the premium must not be negative')
+  if (T <= 0 || K <= 0) return null
+  let lo: number = IMPLIED_VOL_BRACKET[0]
+  let hi: number = IMPLIED_VOL_BRACKET[1]
+  const f = (s: number): number => black76Price(kind, F, K, s, T, r) - premium
+  if (f(lo) >= 0 || f(hi) < 0) return null
+  for (let i = 0; i < 200 && hi - lo > 1e-8; i++) {
+    const mid = 0.5 * (lo + hi)
+    if (f(mid) < 0) lo = mid
+    else hi = mid
+  }
+  return 0.5 * (lo + hi)
+}
+
 /** Net premium of a collar for a buyer: long call at `Kcall` minus short put at `Kput`. */
 export function collarCost(F: number, Kcall: number, Kput: number, sigma: number, T: number, r: number): number {
   return black76Call(F, Kcall, sigma, T, r) - black76Put(F, Kput, sigma, T, r)

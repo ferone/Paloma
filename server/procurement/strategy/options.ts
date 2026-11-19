@@ -38,19 +38,18 @@
 //   never move is stale data, not an estimate. Else the line's factor vol from estimateFactors (risk.ts)
 //   when that factor was ESTIMATED from stored history (estimateFactors hands back the default for a
 //   factor without enough history: that is the third rung, named as such); else DEFAULT_VOLS_ANNUAL.
-//   × policy.options.volMultiplier on every rung, as exposure.ts optionSigma does. The rung used and
-//   why each earlier rung was skipped are named.
+//   × policy.options.volMultiplier on every rung. The rung used and why each earlier rung was
+//   skipped are named. The book's marks read the same chain (server/procurement/optionPricer.ts).
 // - r = the last ^IRX close (13-week T-bill, percent; prices.ts dailyLatest reads positive closes
-//   only) on or before the as-of ÷ 100, else OPTION_RATE (exposure.ts, 0.04), named.
-// - T = (the contract's last trade − the as-of) ÷ 365 (blueprint D's rule; the exchange calendar of
-//   server/quant/universe/contracts.ts). The listed option expires a few weeks before the future it
-//   is written on, so T and the premium are upper bounds (modeled). T ≤ 0 → no overlay.
+//   only) on or before the as-of ÷ 100, else OPTION_RATE (0.04, defined here), named.
+// - T = (the standard option's last trading day − the as-of) ÷ 365: the option on the covering
+//   contract (shared/procurement/optionExpiry.ts, the CBOT and ICE rules), which expires weeks
+//   before the future itself. T ≤ 0 → no overlay.
 // - capAtBudget (shared/procurement/black76.ts) prices the call and the zero-cost collar in USD/t;
 //   the strike, the forward and the premium are also given in the root's quote unit (the hedge is
-//   booked in it). The delta e^{−rT}·N(d1), which black76.ts does not export, is computed here on
-//   black76.ts's own normCdf so it agrees with the priced call.
-// - exposure.ts still marks a booked option at DEFAULT_VOLS_ANNUAL × the multiplier, OPTION_RATE and
-//   months ÷ 12, so a call priced here shows a day-one mark difference until the marks read this.
+//   booked in it). The delta e^{−rT}·N(d1) is black76.ts's black76CallDelta, on the same normCdf.
+// - exposure.ts marks a booked option through optionPricer.ts with the same σ chain, r and option
+//   expiry, so a call priced here marks at its premium on day one (no model gap).
 // Every figure is modeled (a realised-vol proxy: no listed implied vols are loaded). PURE cores take
 // rows (realisedVol, sigmaChain, rateFromIrx, policyVersionAt, strikeFromBudget, budgetPricedLine,
 // overlayRefusal, optionOverlay, black76CallDelta); optionOverlayFor is the thin reader.
@@ -66,16 +65,18 @@ import {
   type ProcPolicy,
   type ProcPolicyVersion,
 } from '../../../shared/procurement.js'
-import { capAtBudget, normCdf, type CapAtBudgetResult } from '../../../shared/procurement/black76.js'
+import { black76CallDelta, capAtBudget, type CapAtBudgetResult } from '../../../shared/procurement/black76.js'
+import { optionExpiry } from '../../../shared/procurement/optionExpiry.js'
 import { TBILL_13W, UNIVERSE } from '../../../shared/universe.js'
-import { contractExpiry } from '../../quant/universe/contracts.js'
-import { OPTION_RATE } from '../exposure.js'
 import { readRootContractBars } from '../forecast/targets.js'
 import { dateOf } from '../fx.js'
 import { BUDGET_ORIGINS } from '../landedCost.js'
 import { contractSymbol, coveringMonth, dailyLatest, rootOf, settleFor } from '../prices.js'
 import { budgetFor, currentPolicy, listAudit, listPolicyVersions, policyVersion } from '../repo.js'
 import { DEFAULT_VOLS_ANNUAL, estimateFactors, factorOfLine, type FactorEstimate } from '../risk.js'
+
+/** Continuously compounded rate of an option price when no ^IRX close is stored (assumption; exposure.ts re-exports it). */
+export const OPTION_RATE = 0.04
 
 /** Trading sessions a year: the annualisation of the realised vol (forecast/covariates.ts rv60, server/ml/features.ts). */
 const SESSIONS_PER_YEAR = 252
@@ -91,22 +92,8 @@ const fmt = (x: number, dp = 4): string => String(+x.toFixed(dp))
 // Black-76 delta
 // ---------------------------------------------------------------------------
 
-/**
- * Black-76 delta of a call on a forward, ∂C/∂F = e^{−rT}·N(d1) with d1 = (ln(F/K) + ½σ²T) / (σ√T),
- * on black76.ts's normCdf. Where black76Call prices the intrinsic value (T ≤ 0, σ ≤ 0 or a zero
- * strike) the delta is that payoff's slope: e^{−r·max(T, 0)} when F > K, 0 when F < K and half of
- * it at F = K (the mean of the two one-sided slopes). Throws RangeError, as the pricing functions do,
- * on a non-finite input, a non-positive forward or a negative strike. PURE.
- */
-export function black76CallDelta(F: number, K: number, sigma: number, T: number, r: number): number {
-  for (const x of [F, K, sigma, T, r]) if (!Number.isFinite(x)) throw new RangeError('black76CallDelta: every input must be a finite number')
-  if (F <= 0) throw new RangeError('black76CallDelta: the forward must be positive')
-  if (K < 0) throw new RangeError('black76CallDelta: the strike must not be negative')
-  const disc = Math.exp(-r * Math.max(T, 0))
-  if (T <= 0 || sigma <= 0 || K === 0) return disc * (F > K ? 1 : F < K ? 0 : 0.5)
-  const sT = sigma * Math.sqrt(T)
-  return disc * normCdf((Math.log(F / K) + 0.5 * sT * sT) / sT)
-}
+/** The call delta lives in shared/procurement/black76.ts (the book's marks use it too); re-exported for the strategy's callers. */
+export { black76CallDelta }
 
 /** Years from the as-of to a last trading day: (last trade − as-of) ÷ 365, negative once it has passed. PURE. */
 export function yearsToExpiry(asOf: string, lastTrade: string): number {
@@ -346,7 +333,7 @@ export interface CoveringContract {
   month: string
   /** Canonical symbol ('ZCH27'). */
   symbol: string
-  /** Last trading day (server/quant/universe/contracts.ts); null when the calendar does not know the root. */
+  /** Last trading day of the standard OPTION on this contract (shared/procurement/optionExpiry.ts); null when the root lists no option for the month. */
   lastTrade: string | null
 }
 
@@ -420,8 +407,8 @@ export function overlayRefusal(input: Pick<OptionOverlayInput, 'commodity' | 'de
   if (!input.strike.ok) return input.strike.reason
   if (!input.settle) return `${head}: no settle of the covering contract ${input.contract.symbol} on or before ${input.asOf}`
   if (!Number.isFinite(input.settle.price) || !(input.settle.price > 0)) return `${head}: the ${input.contract.symbol} settle ${input.settle.price} is not a price`
-  if (input.contract.lastTrade == null) return `${head}: no exchange calendar for ${input.contract.symbol} (no last trading day, no time to expiry)`
-  if (!(yearsToExpiry(input.asOf, input.contract.lastTrade) > 0)) return `${head}: ${input.contract.symbol} stopped trading on ${input.contract.lastTrade} (no time left on an option on it)`
+  if (input.contract.lastTrade == null) return `${head}: no listed option on ${input.contract.symbol} (no option expiry, no time to expiry)`
+  if (!(yearsToExpiry(input.asOf, input.contract.lastTrade) > 0)) return `${head}: the ${input.contract.symbol} option expired on ${input.contract.lastTrade} (no time left on it)`
   return null
 }
 
@@ -449,7 +436,7 @@ export function optionOverlay(input: OptionOverlayInput): OptionOverlay {
     OVERLAY_MODELED_NOTE,
     `σ ${fmt(sigma.sigma)} = ${sigma.label} × ${sigma.multiplier} (policy volMultiplier)${sigma.fallbacks.length ? `; fallback: ${sigma.fallbacks.join('; ')}` : ''}`,
     `r ${fmt(rate.r, 5)}: ${rate.label}`,
-    `T ${fmt(T)} y to ${input.contract.symbol}'s last trade ${lastTrade}: the listed option on it expires a few weeks earlier, so T and the premium are upper bounds`,
+    `T ${fmt(T)} y to the ${input.contract.symbol} option's last trading day ${lastTrade}`,
     `strike = budget ${strike.budgetId} contract-price leg ${fmt(strike.contractPriceUsdT)} USD/t FOB less the ${strike.origin} basis ${fmt(strike.basisUsdT)} USD/t (policy v${strike.policyVersion})`,
   ]
   const pricedOff = pricedSymbol(input.budgetPriced, root)
@@ -519,8 +506,7 @@ export function optionOverlayFor(commodity: ProcCommodityId, deliveryMonth: stri
   const policy = opts.policy ?? currentPolicy().policy
   const month = coveringMonth(root, deliveryMonth)
   const symbol = contractSymbol(root, month)
-  const [year, m] = month.split('-').map(Number)
-  const contract: CoveringContract = { month, symbol, lastTrade: contractExpiry(root, m, year)?.lastTrade ?? null }
+  const contract: CoveringContract = { month, symbol, lastTrade: optionExpiry(root, month)?.lastTrade ?? null }
   const policies = listPolicyVersions().flatMap((v) => {
     const full = policyVersion(v.version)
     return full ? [full] : []

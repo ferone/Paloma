@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { getDb, useTestDb } from '../../db/client.js'
 import { upsertDailyBars } from '../../db/repo.js'
 import { upsertContractBars } from '../../db/shared-repo.js'
-import { DEFAULT_POLICY, lotTonnes, type BudgetRow, type LandedCostResult, type ProcPolicy, type ProcPolicyVersion } from '../../../shared/procurement.js'
+import { DEFAULT_POLICY, lotTonnes, type BudgetRow, type Hedge, type LandedCostResult, type ProcPolicy, type ProcPolicyVersion } from '../../../shared/procurement.js'
 import { black76Call, capAtBudget } from '../../../shared/procurement/black76.js'
-import { OPTION_RATE } from '../exposure.js'
+import { OPTION_RATE, commodityHedgeMtm } from '../exposure.js'
+import { optionMarketFor } from '../optionPricer.js'
 import { budgetsFromStrip } from '../landedCost.js'
-import { auditProc, ensureProcurement, listAudit, upsertBudgets, upsertPriceSnapshots } from '../repo.js'
+import { auditProc, currentPolicy, ensureProcurement, listAudit, upsertBudgets, upsertPriceSnapshots } from '../repo.js'
 import { DEFAULT_VOLS_ANNUAL, defaultFactors, type FactorEstimate } from '../risk.js'
 import {
   black76CallDelta,
@@ -334,8 +335,8 @@ describe('optionOverlay (pure): capAtBudget wrapped, every figure in USD/t and t
     }
     expect(refused({ strike: strikeFromBudget('corn', '2027-01', null, policies), settle: null })).toBe('no budget futures leg for corn 2027-01: no budget for corn 2027-01')
     expect(refused({ settle: null })).toBe('no option overlay for corn 2027-01: no settle of the covering contract ZCH27 on or before 2026-11-12')
-    expect(refused({ contract: { month: '2027-03', symbol: 'ZCH27', lastTrade: null } })).toMatch(/no exchange calendar for ZCH27/)
-    expect(refused({ asOf: '2027-03-12' })).toBe('no option overlay for corn 2027-01: ZCH27 stopped trading on 2027-03-12 (no time left on an option on it)')
+    expect(refused({ contract: { month: '2027-03', symbol: 'ZCH27', lastTrade: null } })).toMatch(/no listed option on ZCH27/)
+    expect(refused({ asOf: '2027-03-12' })).toBe('no option overlay for corn 2027-01: the ZCH27 option expired on 2027-03-12 (no time left on it)')
     expect(overlayRefusal(input())).toBeNull()
   })
 
@@ -383,12 +384,12 @@ describe('optionOverlayFor (reader) on an in-memory database', () => {
     upsertBudgets([budgetRow()])
   })
 
-  it('prices corn 2027-01 off ZCH27: the settle and the realised vol on or before the as-of, ^IRX on or before it, T to the last trade', () => {
+  it('prices corn 2027-01 off ZCH27: the settle and the realised vol on or before the as-of, ^IRX on or before it, T to the ZCH27 option expiry', () => {
     const o = optionOverlayFor('corn', '2027-01', AS_OF, { tonnes: 12_700, usdPhp: 63.04 })
     expect(o.priced).toBe(true)
     if (!o.priced) return
     const last = zch27[zch27.length - 1]
-    expect(o.contract).toEqual({ month: '2027-03', symbol: 'ZCH27', lastTrade: '2027-03-12' })
+    expect(o.contract).toEqual({ month: '2027-03', symbol: 'ZCH27', lastTrade: '2027-02-19' })
     expect(o.forward).toEqual({ usdT: last.close * CORN, quote: last.close, date: '2026-11-11', source: 'databento' })
     const rv = realisedVol(zch27, 60, AS_OF)
     expect(rv.ok).toBe(true)
@@ -399,11 +400,25 @@ describe('optionOverlayFor (reader) on an in-memory database', () => {
     expect(o.rate.r).toBeCloseTo(0.04115, 12)
     expect(o.strike).toMatchObject({ policyVersion: 1, basisUsdT: 50, origin: 'US', budgetId: 'B-2027-v1-corn-2027-01' })
     expect(o.strike.quote).toBeCloseTo(441.5, 9)
-    expect(o.years).toBeCloseTo(120 / 365, 12)
+    expect(o.years).toBeCloseTo(99 / 365, 12) // 2026-11-12 → the ZCH27 option's 2027-02-19
     expect(o.premium.usdT).toBeCloseTo(black76Call(o.forward.usdT, o.strike.strikeUsdT, o.sigma.sigma, o.years, o.rate.r), 12)
     expect(o.cap.premiumPhpTotal).toBeCloseTo(o.premium.usdT * 12_700 * 63.04, 6)
     // A budget row set by hand has no audit line: nothing is said about what it was priced off.
     expect(o.notes.some((n) => n.startsWith('the budget priced'))).toBe(false)
+  })
+
+  it('parity with the book: the marks read the same σ, r and T, so a call booked at the overlay premium marks at 0 on the day', () => {
+    const o = optionOverlayFor('corn', '2027-01', AS_OF, { tonnes: 12_700 })
+    expect(o.priced).toBe(true)
+    if (!o.priced) return
+    const res = optionMarketFor({ root: 'ZC', contractMonth: '2027-03', commodity: 'corn', asOf: AS_OF, policy: currentPolicy().policy })
+    expect(res.ok).toBe(true)
+    if (!res.ok) return
+    expect(res.market.sigma).toBe(o.sigma.sigma)
+    expect(res.market.r).toBe(o.rate.r)
+    expect(res.market.T).toBe(o.years)
+    const booked: Hedge = { id: 'P1', entityId: null, commodity: 'corn', instrument: 'option_call', root: 'ZC', contractMonth: '2027-03', side: 'buy', lots: 100, notionalUsd: null, price: o.forward.quote, strike: o.strike.quote, premium: o.premium.quote, delta: o.delta, deltaSource: 'black76', tradeDate: AS_OF, counterparty: null, linkedMonths: [{ month: '2027-01', share: 1 }], status: 'open', closePrice: null, closeDate: null, approvalId: null, executedVia: 'SMC', hedgeAccounted: false, docThresholdMet: null, ndfNoPreterminate: false, notes: null, tag: 'live' }
+    expect(commodityHedgeMtm(booked, o.forward.quote, res.market).mtmUsd).toBeCloseTo(0, 6)
   })
 
   it('names the later contract a budget was priced off when its covering contract had no settle at the build, and still writes the call on the covering contract', () => {

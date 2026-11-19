@@ -83,6 +83,8 @@ import {
   isFxHedge,
   isoDateSchema,
   lotTonnes,
+  monthOf,
+  monthsAhead,
   type AlertKind,
   type ApprovalLadder,
   type Contract,
@@ -98,7 +100,7 @@ import {
 } from '../../../shared/procurement.js'
 import { ARTIFACTS, type ProcurementStrategyLite } from '../../../shared/artifacts.js'
 import type { CfarSide, CfarView, WindowCalendarView } from '../../../shared/procurement-views.js'
-import { SIGNAL_WEIGHTS, type BuyWindow, type CarryRead, type EvidenceChip, type RecommendationAction, type SignalKey } from '../../../shared/procurement/strategy.js'
+import { SIGNAL_WEIGHTS, type BuyWindow, type CarryRead, type EvidenceChip, type RecommendationAction, type RecommendationHedge, type SignalKey } from '../../../shared/procurement/strategy.js'
 import { writeArtifact } from '../../db/repo.js'
 import { bookTag } from '../alerts.js'
 import { coverageFor, referenceUsdTFor, type ReferencePrices } from '../coverage.js'
@@ -113,6 +115,7 @@ import { readCarrySignal, type CarrySignal } from './carry.js'
 import { readCotSignal, type CotSignal } from './cot.js'
 import { STRATEGY_MONTHS, coverageGapAt } from './coverage.js'
 import { optionOverlayFor } from './options.js'
+import { compareStructures, hedgeBlock, structureWanted } from './structure.js'
 import { MIN_TONNES, isBinding, type HeldCalls, type ReleaseBlackout } from './policy.js'
 import { recommend, strategyBacktestRead, windowScore, type AwaitingSubject, type BacktestAttemptRead, type BacktestRead, type RecommendInput, type RecommendSignals, type UnfixedBasis } from './recommend.js'
 import { completeStrategyRun, createStrategyRun, failStrategyRun, insertRecommendations, latestRecommendations, latestStrategyBacktests, latestStrategyRun, type RecommendationInput, type StoredRecommendation } from './repo.js'
@@ -672,13 +675,30 @@ function computeLine(line: ProcCommodityId, sh: Shared, runId: number): LineOutp
       source: `proc_strategy_runs #${runId} (recommend ${line} as of ${asOf}): coverage ladder v${sh.policy.version} and the window signals`,
     }
     let r = recommend(input)
-    if (r.ok && r.detail.callWanted) {
-      // A wait's top-up at a restrictive value: price the cap-at-budget call (decision 4), then decide again.
-      const overlay = optionOverlayFor(line, cell.month, asOf, { tonnes: r.detail.callWanted.tonnes, usdPhp: sh.fx.usdPhp, policy: p, factors: sh.factors() })
-      r = recommend({ ...input, overlay })
+    // Options program Stage 4 (structure.ts): a month that wants price protection compares a futures lock, a
+    // cap-at-budget call and a zero-cost collar on the priced overlay; an option pick decides the month again.
+    let hedge: RecommendationHedge | null = null
+    if (r.ok) {
+      const lead = monthsAhead(monthOf(asOf), cell.month)
+      const wanted = structureWanted({ line, lead, rule: r.detail.rule, tonnes: r.detail.proposed.tonnes, policy: p, bucket: gap.bucket })
+      if (wanted.ok) {
+        const overlay = optionOverlayFor(line, cell.month, asOf, { tonnes: r.detail.proposed.tonnes, usdPhp: sh.fx.usdPhp, policy: p, factors: sh.factors() })
+        if (overlay.priced) {
+          const compared = compareStructures(overlay, { rule: r.detail.rule, valuePct: value.pct, policy: p, forecast, allowed: wanted.allowed })
+          const pick = compared.choice.pick
+          if (pick !== 'lock') {
+            const again = recommend({ ...input, overlay, structure: pick })
+            if (again.ok) r = again
+          }
+          if (r.ok) {
+            const fell = pick !== 'lock' && r.recommendation.instrument !== pick ? (r.detail.instrumentNotes.find((n) => n.startsWith(`no ${pick}`)) ?? null) : null
+            hedge = hedgeBlock(compared, { instrument: r.recommendation.instrument, tonnes: r.recommendation.tonnes, fallbackNote: fell }, sh.fx.usdPhp)
+          }
+        }
+      }
     }
     if (r.ok) {
-      recs.push(r.recommendation)
+      recs.push(hedge ? { ...r.recommendation, hedge } : r.recommendation)
       const d = r.detail
       covers.push({ month: cell.month, coverT: d.coverT })
       sizing.push({

@@ -56,6 +56,8 @@
 import {
   HEDGE_ROOT_SPECS,
   MONTH_RE,
+  OPTIONS_DEFAULTS,
+  optionsPolicy,
   PROC_COMMODITIES,
   isCalendarDate,
   type BudgetRow,
@@ -65,7 +67,7 @@ import {
   type ProcPolicy,
   type ProcPolicyVersion,
 } from '../../../shared/procurement.js'
-import { black76CallDelta, capAtBudget, type CapAtBudgetResult } from '../../../shared/procurement/black76.js'
+import { black76Call, black76CallDelta, black76Delta, black76Put, capAtBudget, zeroCostPutStrike, type CapAtBudgetResult } from '../../../shared/procurement/black76.js'
 import { optionExpiry } from '../../../shared/procurement/optionExpiry.js'
 import { TBILL_13W, UNIVERSE } from '../../../shared/universe.js'
 import { readRootContractBars } from '../forecast/targets.js'
@@ -352,6 +354,8 @@ export interface OptionOverlayInput {
   tonnes: number
   /** Pesos per dollar for the peso premium total; null leaves it null. */
   usdPhp: number | null
+  /** The collar's cap at least this % above the forward (policy options.collarCapPct; default OPTIONS_DEFAULTS). */
+  collarCapPct?: number
   /**
    * What budgetsFromStrip priced the delivery month off (budgetPricedLine); null or absent when no
    * audit line says (a budget set by hand). Read only to say when it names another contract than the
@@ -379,6 +383,23 @@ export interface PricedOverlay {
   premium: { usdT: number; quote: number }
   /** e^{−rT}·N(d1): the hedge's delta (deltaSource 'black76'). */
   delta: number
+  /**
+   * The zero-cost collar on the same contract (options program): the call above plus a SOLD put at the
+   * strike that pays for it (capAtBudget's collarPutStrike); null when no such put exists (the budget
+   * below the forward). netDelta = the call's delta − the put's (negative) delta: the cover the ladder
+   * counts for the two legs together.
+   */
+  collar: {
+    /** The collar's cap: max(the budget's futures leg, the forward × (1 + collarCapPct)). */
+    callStrike: { usdT: number; quote: number }
+    callPremium: { usdT: number; quote: number }
+    callDelta: number
+    putStrike: { usdT: number; quote: number }
+    putPremium: { usdT: number; quote: number }
+    putDelta: number
+    netPremium: { usdT: number; quote: number }
+    netDelta: number
+  } | null
   /** capAtBudget's result: the call, the zero-cost collar, the totals for `tonnes` and the unrounded lots. */
   cap: CapAtBudgetResult
   /** The root's quote unit ('¢/bu', '$/st', '¢/lb'). */
@@ -459,11 +480,24 @@ export function optionOverlay(input: OptionOverlayInput): OptionOverlay {
     years: T,
     premium: { usdT: cap.callPremiumUsdT, quote: cap.callPremiumUsdT / tonneFactor },
     delta: black76CallDelta(F, K, sigma.sigma, T, rate.r),
+    collar: collarOf(F, Math.max(K, F * (1 + (input.collarCapPct ?? OPTIONS_DEFAULTS.collarCapPct) / 100)), sigma.sigma, T, rate.r, tonneFactor),
     cap,
     unit: spec.unitLabel,
     modeled: true,
     notes,
   }
+}
+
+/** The zero-cost collar's put leg and the pair's net figures, in USD/t and the quote unit; null without a put strike. */
+function collarOf(F: number, Kc: number, sigma: number, T: number, r: number, tonneFactor: number): PricedOverlay['collar'] {
+  const Kp = zeroCostPutStrike(F, Kc, sigma, T, r)
+  if (Kp == null) return null
+  const put = black76Put(F, Kp, sigma, T, r)
+  const call = black76Call(F, Kc, sigma, T, r)
+  const callDelta = black76CallDelta(F, Kc, sigma, T, r)
+  const putDelta = black76Delta('put', F, Kp, sigma, T, r)
+  const both = (usdT: number) => ({ usdT, quote: usdT / tonneFactor })
+  return { callStrike: both(Kc), callPremium: both(call), callDelta, putStrike: both(Kp), putPremium: both(put), putDelta, netPremium: both(call - put), netDelta: callDelta - putDelta }
 }
 
 /** A BudgetStrike without the result's `ok` flag. */
@@ -524,5 +558,5 @@ export function optionOverlayFor(commodity: ProcCommodityId, deliveryMonth: stri
   const sigma = sigmaChain({ commodity, symbol, realised, factors, multiplier: policy.options.volMultiplier })
   const irx = dailyLatest(TBILL_13W, d)
   const rate = rateFromIrx(irx ? [{ date: irx.date, close: irx.value }] : [], d)
-  return optionOverlay({ commodity, deliveryMonth, asOf: d, root, contract, settle, strike, sigma, rate, tonnes: opts.tonnes ?? 0, usdPhp: opts.usdPhp ?? null, budgetPriced })
+  return optionOverlay({ commodity, deliveryMonth, asOf: d, root, contract, settle, strike, sigma, rate, tonnes: opts.tonnes ?? 0, usdPhp: opts.usdPhp ?? null, budgetPriced, collarCapPct: optionsPolicy(policy).collarCapPct })
 }

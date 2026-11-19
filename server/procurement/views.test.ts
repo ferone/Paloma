@@ -1821,7 +1821,8 @@ describe('strategyView, the seam and the next action (Stage 9)', () => {
     expect(nothingToSubmit({ action: 'wait', tonnes: 0, instrument: 'none' })).toBe('No tonnes to submit: the recommendation is to wait')
     expect(nothingToSubmit({ action: 'restrict', tonnes: 0, instrument: 'none' })).toBe('No tonnes to submit: the recommendation is to hold the minimum')
     expect(nothingToSubmit({ action: 'wait', tonnes: 12_000, instrument: 'call' })).toBeNull() // a wait's top-up to the minimum is submitted
-    expect(nothingToSubmit({ action: 'layer', tonnes: 500, instrument: 'collar' })).toMatch(/^Nothing to submit: a collar recommendation has no draft/)
+    expect(nothingToSubmit({ action: 'layer', tonnes: 500, instrument: 'collar' })).toBeNull() // options program: a collar drafts its two legs
+    expect(nothingToSubmit({ action: 'layer', tonnes: 500, instrument: 'futures' })).toMatch(/^Nothing to submit: a futures recommendation has no draft/)
 
     seedPlan('corn', 'bmeg', 100_000, 94_000)
     // A flat 400 history and ZCZ26 at 600: value at the restrict percentile, so Mar-27 tops up to its minimum through a call.
@@ -1873,6 +1874,43 @@ describe('strategyView, the seam and the next action (Stage 9)', () => {
     // The card now follows its approval; a second submit is refused.
     expect(cardOf(strategyView('corn', null, 'spot', deskS), '2027-03')).toMatchObject({ approvalId: out.approval.id, state: 'submitted', allowedActions: ['withdraw'] })
     expect(() => approvalFromRecommendation({ recommendationId: mar.id }, 'desk')).toThrow(RecommendationSeamError)
+  })
+
+  it('options program: the seam drafts a collar as both legs (bought call at the budget leg or 5 % above the forward, sold zero-cost put)', async () => {
+    seedPlan('corn', 'bmeg', 100_000, 94_000)
+    const bar = (symbol: string, date: string, close: number) => ({ symbol, date, open: null, high: null, low: null, close, volume: null, openInterest: null, source: 'databento' })
+    const rows = []
+    for (let m = '2022-08'; m <= '2026-10'; m = addMonths(m, 1)) {
+      const symbol = contractSymbol('ZC', tradingCoverMonth('ZC', m))
+      for (const day of [3, 4, 5, 6, 7]) rows.push(bar(symbol, `${m}-0${day}`, 400))
+    }
+    rows.push(bar('ZCZ26', '2026-11-11', 600), bar('ZCH27', '2026-11-11', 610))
+    upsertContractBars(rows)
+    upsertMacro(monthRange('2021-01', 70).map((m) => ({ seriesId: 'CPIAUCSL', date: `${m}-01`, value: 300, source: 'fred' })))
+    upsertMacro([{ seriesId: 'USDPHP_BSP', date: '2026-11-11', value: 63.04, source: 'bsp' }])
+    listPolicyVersions()
+    getDb().prepare('UPDATE proc_policy_versions SET set_at = ? WHERE version = 1').run(`${S_AS_OF}T00:00:00Z`)
+    const setAt = new Date(Date.parse(`${listPolicyVersions()[0].setAt.replace(' ', 'T').replace(/Z?$/, 'Z')}`) + 1_000).toISOString().replace(/\.\d{3}Z$/, 'Z')
+    // The budget's futures leg 280 USD/t (330 less the 50 basis) sits above the ZCH27 forward (≈ 240 USD/t): a zero-cost put exists.
+    upsertBudgets([{ id: 'BUD-TEST-corn-2027-03', fiscalYear: 2027, version: 1, commodity: 'corn', month: '2027-03', budgetUsdT: 340, budgetPhpT: 340 * 63.65, fxAssumption: 63.65, components: { route: 'import', steps: [{ key: 'contract_price', usdT: 330 }], fobUsdT: 330 } as never, setAt, setBy: 'test', tag: 'live' }])
+    await runStrategy(S_NOOP, { asOf: S_AS_OF, today: S_AS_OF, line: 'corn', paths: 200 })
+    const mar = cornCard('2027-03')
+    const d = seamDraft({ ...mar, instrument: 'collar' }, S_AS_OF)
+    if (!d.ok) throw d.error
+    expect(d.draft).toMatchObject({ subjectType: 'collar', action: 'collar', input: { commodity: 'corn', root: 'ZC', contractMonth: '2027-03', price: 610, quoteSource: 'model', linkedMonths: [{ month: '2027-03', share: 1 }] } })
+    if (d.draft.subjectType !== 'collar') return
+    expect(d.draft.input.callStrike).toBeCloseTo(280 / UNIVERSE.corn.tonneFactor!, 4)
+    expect(d.draft.input.putStrike).toBeLessThan(d.draft.input.price)
+    expect(Math.abs(d.draft.input.callPremium - d.draft.input.putPremium)).toBeLessThan(0.01) // zero-cost
+    expect(d.draft.priceSource).toMatch(/^zero-cost collar on ZCH27: .* buy the .* call .* sell the .* put/)
+    // A budget leg under the forward: the collar's cap is the forward + 5 % (policy collarCapPct), never a lock at the budget.
+    upsertBudgets([{ id: 'BUD-TEST-corn-2027-03', fiscalYear: 2027, version: 1, commodity: 'corn', month: '2027-03', budgetUsdT: 250, budgetPhpT: 250 * 63.65, fxAssumption: 63.65, components: { route: 'import', steps: [{ key: 'contract_price', usdT: 250 }], fobUsdT: 250 } as never, setAt, setBy: 'test', tag: 'live' }])
+    const low = seamDraft({ ...mar, instrument: 'collar' }, S_AS_OF)
+    if (!low.ok) throw low.error
+    if (low.draft.subjectType === 'collar') {
+      expect(low.draft.input.callStrike).toBeCloseTo(610 * 1.05, 6)
+      expect(low.draft.input.putStrike).toBeLessThan(610)
+    }
   })
 
   it('a linked card names its approval’s tier and ladder, which bind once submitted (an escalation included), where the run sized the card on another price; its notional stays the run’s', async () => {

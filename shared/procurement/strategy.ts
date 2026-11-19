@@ -15,6 +15,8 @@ export const RECOMMENDATION_ACTION_LABEL: Record<RecommendationAction, string> =
 }
 
 /** How the uncovered tonnes should be secured. */
+import type { Outlook, StructureKind, StructureMetrics } from './hedgeStructure'
+
 export type StrategyInstrument = 'cfr_basis_fix_futures' | 'physical_fixed' | 'futures' | 'call' | 'collar' | 'none'
 export const STRATEGY_INSTRUMENT_LABEL: Record<StrategyInstrument, string> = {
   cfr_basis_fix_futures: 'CFR basis contract, fix futures',
@@ -76,6 +78,44 @@ export interface Recommendation {
   text: string
   modeled: true
   provenance: Provenance
+  /** Options program: the price-protection structures compared for the month (lock, call, collar) and the one picked; null/absent when none were compared. */
+  hedge?: RecommendationHedge | null
+}
+
+/** One option leg of a recommended structure, in the root's quote unit and USD/t. */
+export interface HedgeLeg {
+  kind: 'call' | 'put'
+  side: 'buy' | 'sell'
+  strikeQuote: number
+  strikeUsdT: number
+  premiumQuote: number
+  premiumUsdT: number
+  delta: number
+}
+
+/** The structures compared for a month and the one picked (options program Stage 4; every figure modeled). */
+export interface RecommendationHedge {
+  pick: StructureKind
+  why: string
+  /** The covering contract the options are written on ('ZCK27') and its last option trading day. */
+  contract: string
+  optionExpiry: string
+  /** The root's quote unit ('¢/bu'). */
+  unit: string
+  forwardUsdT: number
+  budgetUsdT: number
+  outlook: Outlook
+  /** Lock, call and collar on one footing: premium, worst / best case, expected and P90 cost, scenarios (USD/t of the futures leg). */
+  candidates: StructureMetrics[]
+  /** The picked structure's option legs (empty for a lock). */
+  legs: HedgeLeg[]
+  /** The picked structure's net premium for the card's tonnes; null for a lock or without an FX rate (PHP). */
+  premiumUsdTotal: number | null
+  premiumPhpTotal: number | null
+  /** The net premium per tonne of requirement covered (PHP/t); null for a lock or without an FX rate. */
+  premiumPhpPerT: number | null
+  usdPhp: number | null
+  modeled: true
 }
 
 /** A recommendation's coverage figures, percent of the month's P50 requirement. */

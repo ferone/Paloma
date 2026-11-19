@@ -50,6 +50,7 @@ import type {
   StrategyBacktestResult,
   StrategyId,
   StrategyInstrument,
+  RecommendationHedge,
 } from '../../../shared/procurement/strategy.js'
 import { getDb } from '../../db/client.js'
 import { ProcInvariantError, ProcNotFoundError, type ProcTag } from '../repo.js'
@@ -616,12 +617,13 @@ interface RecDbRow {
   decisionId: string | null
   tag: ProcTag
   createdAt: string
+  hedge: string | null
 }
 
 const REC_COLS = `id, run_id AS runId, commodity, as_of AS asOf, delivery_month AS deliveryMonth, horizon, lead, action, tonnes, tonnes_range AS tonnesRange, instrument,
   tranches, confidence, expected_saving AS expectedSaving, worst_case_php_t AS worstCasePhpT, validation, evidence, counter_argument AS counterArgument,
   agreement_score AS agreementScore, clips, coverage, policy_version AS policyVersion, text, provenance, score, required_tier AS requiredTier,
-  approval_id AS approvalId, decision_id AS decisionId, tag, created_at AS createdAt`
+  approval_id AS approvalId, decision_id AS decisionId, tag, created_at AS createdAt, hedge`
 
 function toStored(r: RecDbRow): StoredRecommendation {
   return {
@@ -656,6 +658,7 @@ function toStored(r: RecDbRow): StoredRecommendation {
     decisionId: r.decisionId,
     tag: r.tag,
     createdAt: r.createdAt,
+    hedge: parseOrNull<RecommendationHedge>(r.hedge),
   }
 }
 
@@ -685,6 +688,7 @@ export function toRecommendation(s: StoredRecommendation): Recommendation {
     text: s.text,
     modeled: true,
     provenance: s.provenance,
+    hedge: s.hedge ?? null,
   }
 }
 
@@ -728,6 +732,7 @@ function savingOf(x: unknown, what: string): Recommendation['expectedSavingVsRat
 /** The named parameters of one recommendation row (run id and tag added at insert). */
 interface RecParams {
   commodity: ProcCommodityId
+  hedge: string | null
   asOf: string
   deliveryMonth: string
   horizon: number | null
@@ -808,6 +813,8 @@ function recParams(input: RecommendationInput, what: string): RecParams {
     provenance: JSON.stringify(provenanceOf(r.provenance, `${what}.provenance`)),
     score: finite(r.score, `${what}.score`),
     requiredTier: vocab<Persona>(PERSONA_SET, r.requiredTier, `${what}.requiredTier`),
+    // The structures compared (options program): an object or nothing; its figures are the engine's, stored as given.
+    hedge: r.hedge == null ? null : JSON.stringify(record(r.hedge, `${what}.hedge`)),
   }
 }
 
@@ -842,10 +849,10 @@ export function insertRecommendations(runId: number, recs: readonly Recommendati
       const stmt = db.prepare(
         `INSERT INTO proc_recommendations (run_id, commodity, as_of, delivery_month, horizon, lead, action, tonnes, tonnes_range, instrument, tranches, confidence,
            expected_saving, worst_case_php_t, validation, evidence, counter_argument, agreement_score, clips, coverage, policy_version, text, provenance, score,
-           required_tier, tag)
+           required_tier, tag, hedge)
          VALUES (@runId, @commodity, @asOf, @deliveryMonth, @horizon, @lead, @action, @tonnes, @tonnesRange, @instrument, @tranches, @confidence,
            @expectedSaving, @worstCasePhpT, @validation, @evidence, @counterArgument, @agreementScore, @clips, @coverage, @policyVersion, @text, @provenance, @score,
-           @requiredTier, @tag)`,
+           @requiredTier, @tag, @hedge)`,
       )
       return rows.map((r) => toStored(recById(Number(stmt.run({ ...r, runId, tag: run.tag }).lastInsertRowid))!))
     })(),

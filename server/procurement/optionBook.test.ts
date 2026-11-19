@@ -59,14 +59,16 @@ describe('the option fields of a hedge (migration 088)', () => {
 })
 
 describe('refreshOptionDeltas: the daily mark reprices every live option delta on the marks chain', () => {
-  it('stores the Black-76 delta at the settle (a manual delta included); a leg without a settle is left and named', () => {
+  it('stores the Black-76 delta at the settle (never over a manual delta); a leg without a settle is left and named', () => {
     upsertContractBars([{ symbol: 'ZCH27', date: '2026-11-06', open: null, high: null, low: null, close: 480, volume: null, openInterest: null, source: 'yahoo' }])
-    upsertHedge(option({ id: 'C1' }))
-    upsertHedge(option({ id: 'P1', instrument: 'option_put', side: 'sell', strike: 430, delta: -0.1, structureId: 'ST-1', structureKind: 'collar' }))
-    upsertHedge(option({ id: 'K1', contractMonth: '2027-05', linkedMonths: [{ month: '2027-05', share: 1 }] }))
+    upsertHedge(option({ id: 'C1', deltaSource: 'black76' }))
+    upsertHedge(option({ id: 'P1', instrument: 'option_put', side: 'sell', strike: 430, delta: -0.1, deltaSource: 'black76', structureId: 'ST-1', structureKind: 'collar' }))
+    upsertHedge(option({ id: 'K1', deltaSource: 'black76', contractMonth: '2027-05', linkedMonths: [{ month: '2027-05', share: 1 }] }))
     upsertHedge(option({ id: 'D1', status: 'draft' }))
+    upsertHedge(option({ id: 'M1' })) // a manual delta stays the desk's
     const r = refreshOptionDeltas(AS_OF, DEFAULT_POLICY)
     expect(r.refreshed).toBe(2)
+    expect(getHedge('M1')).toMatchObject({ delta: 0.9, deltaSource: 'manual' })
     expect(r.skipped).toEqual(['K1: no ZCK27 settle on or before 2026-11-10'])
     const m = optionMarketFor({ root: 'ZC', contractMonth: '2027-03', commodity: 'corn', asOf: AS_OF, policy: DEFAULT_POLICY })
     if (!m.ok) throw new Error(m.reason)

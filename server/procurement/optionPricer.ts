@@ -152,8 +152,8 @@ export interface DeltaRefresh {
 }
 
 /**
- * Reprice the delta of every approved or open commodity option at the as-of and store it with
- * delta_source 'black76', so the coverage ladder counts each option at its live delta (a call
+ * Reprice the delta of every approved or open commodity option at the as-of (a manual delta, entered
+ * by the desk, excepted) and store it with delta_source 'black76', so the coverage ladder counts each option at its live delta (a call
  * drifting into the money protects more tonnes, one drifting out protects fewer). The daily mark
  * calls it on its live run only — a mark replayed at a past as-of never rewrites a stored delta.
  * A delta is market data, not a decision: the change is not audited. Returns the count and the
@@ -165,7 +165,8 @@ export function refreshOptionDeltas(asOf: string, policy: ProcPolicy): DeltaRefr
   let refreshed = 0
   for (const h of listHedges({ status: ['approved', 'open'] })) {
     if (h.instrument !== 'option_call' && h.instrument !== 'option_put') continue
-    if (h.strike == null) continue
+    // A delta the desk entered by hand (deltaSource 'manual') is the desk's: never repriced over.
+    if (h.strike == null || h.deltaSource === 'manual') continue
     const settle = settleFor(h.root, h.contractMonth, asOf)
     if (!settle) {
       skipped.push(`${h.id}: no ${contractSymbol(h.root, h.contractMonth)} settle on or before ${asOf}`)

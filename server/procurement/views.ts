@@ -82,6 +82,8 @@ import {
   doaLimitPhp,
   figureState,
   hedgeInputSchema,
+  collarInputSchema,
+  type CollarInput,
   isFxHedge,
   isProcCommodity,
   lotTonnes,
@@ -205,6 +207,7 @@ import { SEASON_CENTRE_MONTH, ensoState } from './data/enso.js'
 import { readReleases, readSeries } from './data/repo.js'
 import { STOCKS_TO_USE, wasdeSeriesKey } from './data/wasde.js'
 import { recordDecision } from './decisions.js'
+import { collarLegs, optionFieldsAtBooking } from './optionBook.js'
 import type { OptionMarketCache } from './optionPricer.js'
 import { commodityHedgeMtm, expiredWorthless, exposureView, optionMarketOf, fiscalYearOf, fxLegMtmPhp, ppvAttribution, realisedPnlUsd, type PpvComponents } from './exposure.js'
 import { wasdeStocksToUseCovariate } from './forecast/covariates.js'
@@ -2258,9 +2261,9 @@ export class RecommendationSeamError extends Error {
   }
 }
 
-/** The instruments the seam drafts (decisions 11 and 12): one contract or one call. */
-type SeamInstrument = 'physical_fixed' | 'cfr_basis_fix_futures' | 'call'
-const isSeamInstrument = (i: StrategyInstrument): i is SeamInstrument => i === 'physical_fixed' || i === 'cfr_basis_fix_futures' || i === 'call'
+/** The instruments the seam drafts (decisions 11 and 12, options program Stage 4): one contract, one call, or a collar's two legs. */
+type SeamInstrument = 'physical_fixed' | 'cfr_basis_fix_futures' | 'call' | 'collar'
+const isSeamInstrument = (i: StrategyInstrument): i is SeamInstrument => i === 'physical_fixed' || i === 'cfr_basis_fix_futures' || i === 'call' || i === 'collar'
 const ACTION_PHRASE: Record<RecommendationAction, string> = { buy_now: 'buy now', layer: 'layer in', wait: 'wait', restrict: 'hold the minimum' }
 const round2 = (x: number): number => Math.round(x * 100) / 100
 const cut = (s: string, n: number): string => (s.length <= n ? s : `${s.slice(0, n - 1)}…`)
@@ -2272,6 +2275,8 @@ export type HedgeDraftInput = z.output<typeof hedgeInputSchema>
 export type SeamDraft =
   | { subjectType: 'contract'; input: ContractDraftInput; action: DecisionAction; priceSource: string }
   | { subjectType: 'hedge'; input: HedgeDraftInput; action: DecisionAction; priceSource: string }
+  /** A collar: both legs written with one structure id; the approval's subject is the bought call. */
+  | { subjectType: 'collar'; input: CollarInput; action: DecisionAction; priceSource: string }
 
 export type SeamDraftResult = { ok: true; draft: SeamDraft } | { ok: false; error: RecommendationSeamError }
 
@@ -2282,7 +2287,7 @@ export type SeamDraftResult = { ok: true; draft: SeamDraft } | { ok: false; erro
  */
 export function nothingToSubmit(rec: Pick<StoredRecommendation, 'action' | 'tonnes' | 'instrument'>): string | null {
   if (rec.instrument === 'none' || !(rec.tonnes >= MIN_TONNES)) return `No tonnes to submit: the recommendation is to ${ACTION_PHRASE[rec.action]}`
-  if (!isSeamInstrument(rec.instrument)) return `Nothing to submit: a ${rec.instrument} recommendation has no draft (the seam drafts a fixed-price or CFR basis contract, or a call)`
+  if (!isSeamInstrument(rec.instrument)) return `Nothing to submit: a ${rec.instrument} recommendation has no draft (the seam drafts a fixed-price or CFR basis contract, a call or a collar)`
   return null
 }
 
@@ -2347,10 +2352,33 @@ export function seamDraft(rec: StoredRecommendation, asOf: string, ctx: { policy
   if (!hasRate(fx.usdPhp)) return refusal(422, 'no_reference_price', `no USD/PHP rate to size the peso notional: none stored on or before ${asOf} — ${FX_FIX}`)
   const policy = ctx.policy ?? repo.currentPolicy()
   const from = `recommendation #${rec.id} (strategy run #${rec.runId} as of ${rec.asOf})`
-  if (instrument === 'call') {
+  if (instrument === 'call' || instrument === 'collar') {
     const ov = optionOverlayFor(line, month, asOf, { tonnes: rec.tonnes, usdPhp: fx.usdPhp, policy: policy.policy })
     if (!ov.priced) return refusal(422, 'no_reference_price', ov.reason)
     const lots = Math.max(1, Math.round(rec.tonnes / lotTonnes(ov.root)))
+    if (instrument === 'collar') {
+      if (ov.collar == null) return refusal(422, 'no_reference_price', `no zero-cost collar on ${ov.contract.symbol} as of ${asOf}: no put strike pays for the cap`)
+      const priceSource = `zero-cost collar on ${ov.contract.symbol}: forward ${num(ov.forward.quote)} ${ov.unit} (${ov.forward.source}, ${ov.forward.date}), buy the ${num(ov.collar.callStrike.quote)} call (premium ${num(ov.collar.callPremium.quote)}), sell the ${num(ov.collar.putStrike.quote)} put (premium ${num(ov.collar.putPremium.quote)}) ${ov.unit}, net delta ${num(ov.collar.netDelta, 4)} (Black-76, modeled); ${lots} lots`
+      const input = collarInputSchema.parse({
+        entityId: buyer.id,
+        commodity: line,
+        root: ov.root,
+        contractMonth: ov.contract.month,
+        lots,
+        price: ov.forward.quote,
+        callStrike: ov.collar.callStrike.quote,
+        callPremium: ov.collar.callPremium.quote,
+        putStrike: ov.collar.putStrike.quote,
+        putPremium: ov.collar.putPremium.quote,
+        tradeDate: asOf,
+        counterparty: null,
+        linkedMonths: [{ month, share: 1 }],
+        executedVia: 'SMC',
+        quoteSource: 'model',
+        notes: cut(`Drafted from ${from}: ${priceSource}`, 1000),
+      })
+      return { ok: true, draft: { subjectType: 'collar', input, action: 'collar', priceSource } }
+    }
     const priceSource = `cap-at-budget call on ${ov.contract.symbol}: forward ${num(ov.forward.quote)} ${ov.unit} (${ov.forward.source}, ${ov.forward.date}), strike ${num(ov.strike.quote)} ${ov.unit} (the budget's futures leg), premium ${num(ov.premium.quote)} ${ov.unit}, Black-76 delta ${num(ov.delta, 4)} (modeled); ${lots} lots`
     const input = hedgeInputSchema.parse({
       entityId: buyer.id,
@@ -2371,6 +2399,7 @@ export function seamDraft(rec: StoredRecommendation, asOf: string, ctx: { policy
       linkedMonths: [{ month, share: 1 }],
       executedVia: 'SMC',
       docThresholdMet: null,
+      quoteSource: 'model',
       notes: cut(`Drafted from ${from}: ${priceSource}`, 1000),
     })
     return { ok: true, draft: { subjectType: 'hedge', input, action: 'buy_call', priceSource } }
@@ -2441,8 +2470,25 @@ function writeSeamDraft(draft: SeamDraft, persona: Persona, tag: repo.ProcTag, r
     repo.auditProc({ entity: 'contract', entityId: id, action: 'create', actorPersona: persona, before: null, after: created, context, tag })
     return { type: 'contract', id }
   }
-  const id = repo.nextBookId('HG', new Set(repo.listHedges().map((h) => h.id)))
-  const created = repo.upsertHedge({ id, ...draft.input, status: 'draft', closePrice: null, closeDate: null, approvalId: null, hedgeAccounted: false, tag })
+  const taken = new Set(repo.listHedges().map((h) => h.id))
+  // Every option leg is booked as POST /hedges books it (optionBook.ts): its expiry, quote source and Black-76 delta.
+  if (draft.subjectType === 'collar') {
+    const legs = collarLegs(draft.input)
+    if (!legs.ok) throw new RecommendationSeamError(422, 'no_reference_price', legs.reason)
+    const structureId = repo.nextBookId('ST', new Set(repo.listHedges().flatMap((h) => (h.structureId ? [h.structureId] : []))))
+    const ids = legs.legs.map((leg) => {
+      const id = repo.nextBookId('HG', taken)
+      taken.add(id)
+      const created = repo.upsertHedge({ ...leg, id, structureId, status: 'draft', closePrice: null, closeDate: null, approvalId: null, hedgeAccounted: false, tag })
+      repo.auditProc({ entity: 'hedge', entityId: id, action: 'create', actorPersona: persona, before: null, after: created, context: { ...context, structureId }, tag })
+      return id
+    })
+    return { type: 'hedge', id: ids[0] }
+  }
+  const booking = optionFieldsAtBooking(draft.input)
+  if (!booking.ok) throw new RecommendationSeamError(422, 'no_reference_price', booking.reason)
+  const id = repo.nextBookId('HG', taken)
+  const created = repo.upsertHedge({ id, ...draft.input, ...booking.fields, status: 'draft', closePrice: null, closeDate: null, approvalId: null, hedgeAccounted: false, tag })
   repo.auditProc({ entity: 'hedge', entityId: id, action: 'create', actorPersona: persona, before: null, after: created, context, tag })
   return { type: 'hedge', id }
 }

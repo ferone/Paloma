@@ -547,6 +547,46 @@ describe('recommend (PURE, decision 6): score, action, instrument, tranches', ()
     expect(refused.recommendation.provenance.note).toContain('no call: no budget futures leg for corn 2027-03: no budget for corn 2027-03')
   })
 
+  it('options program: a structure picked by the service makes a layer a collar (net delta, sold put margined) or a call — a cap that buys no grain, untested, never high confidence', () => {
+    // Budget leg 190 USD/t above the 181.6 forward: a zero-cost collar exists.
+    const priced = optionOverlay({
+      commodity: 'corn',
+      deliveryMonth: '2027-03',
+      asOf: AS_OF,
+      root: 'ZC',
+      contract: { month: '2027-03', symbol: 'ZCH27', lastTrade: '2027-02-19' },
+      settle: { price: 461.25, asOf: '2026-11-11', source: 'databento' },
+      strike: { ok: true, strikeUsdT: 190, contractPriceUsdT: 240, basisUsdT: 50, basisNote: 'test basis', origin: 'US', policyVersion: 1, budgetId: 'B-TEST', budgetSetAt: '2026-11-10T17:03:17Z' },
+      sigma: { sigma: 0.25, base: 0.25, multiplier: 1, source: 'default', label: 'test vol', fallbacks: [] },
+      rate: { r: 0.04, source: 'default', asOf: null, label: 'test rate', fallback: null },
+      tonnes: 15_000,
+      usdPhp: 63.65,
+    })
+    if (!priced.priced) throw new Error(priced.reason)
+    expect(priced.collar).not.toBeNull()
+    expect(priced.collar!.netDelta).toBeGreaterThan(priced.delta)
+    expect(priced.collar!.netDelta).toBeLessThanOrEqual(1)
+    expect(Math.abs(priced.collar!.netPremium.usdT)).toBeLessThan(1e-3) // zero-cost by construction
+    const layerFirst = ok(recommend(input({})))
+    expect(layerFirst.detail.rule).toBe('layer')
+    const collar = ok(recommend(input({ overlay: priced, structure: 'collar' })))
+    expect(collar.recommendation).toMatchObject({ action: 'layer', instrument: 'collar', validation: 'untested', expectedSavingVsRatablePhpPerT: null, worstCasePhpPerT: null })
+    expect(collar.recommendation.confidence).not.toBe('high')
+    expect(collar.detail.ladder).toBe('derivative')
+    expect(collar.detail.call!.delta).toBeCloseTo(priced.collar!.netDelta, 12)
+    expect(collar.detail.coverT).toBeCloseTo(priced.collar!.netDelta * collar.recommendation.tonnes, 6)
+    expect(collar.recommendation.text).toMatch(/^Cap the price of Mar-27 corn \(M\+4\): .* via a zero-cost collar on .* lots at delta .*; the physical tonnes are bought later on basis/)
+    expect(collar.recommendation.evidence.find((c) => c.label === 'Zero-cost collar (ZCH27)')!.value).toContain('the sold put is margined')
+    expect(collar.recommendation.provenance.note).toContain('options are not in the decision backtest yet')
+    const call = ok(recommend(input({ overlay: priced, structure: 'call' })))
+    expect(call.recommendation).toMatchObject({ instrument: 'call', validation: 'untested' })
+    expect(call.detail.call!.delta).toBeCloseTo(priced.delta, 12)
+    // A collar asked for where no put strike exists falls back to the lead rule, said.
+    const noPut = ok(recommend(input({ overlay: { ...priced, collar: null }, structure: 'collar' })))
+    expect(noPut.recommendation.instrument).toBe('cfr_basis_fix_futures')
+    expect(noPut.recommendation.provenance.note).toContain('no collar: no zero-cost put strike')
+  })
+
   it('tranches by parcel (1..10), the blackout start, the size range; months without a requirement are not recommended', () => {
     // 850,000 t is 28 parcels of corn: clamped to 10 tranches.
     const r = ok(recommend(input({ gap: coverageGap(cell({ r50: 1_000_000, r10: 940_000, priceProtectedT: 0 })), notional: null })))

@@ -114,9 +114,9 @@ const S_EPS = 1e-9
 const KEYS = Object.keys(SIGNAL_WEIGHTS) as SignalKey[]
 
 /** The instruments the engine proposes (decision 11); 'none' for 0 t. */
-export type ProposedInstrument = 'physical_fixed' | 'cfr_basis_fix_futures' | 'call'
+export type ProposedInstrument = 'physical_fixed' | 'cfr_basis_fix_futures' | 'call' | 'collar'
 /** The policy's name for each proposed instrument (a CFR basis contract is the policy's physical_basis). */
-export const POLICY_INSTRUMENT_OF: Readonly<Record<ProposedInstrument, PolicyInstrument>> = { physical_fixed: 'physical_fixed', cfr_basis_fix_futures: 'physical_basis', call: 'call' }
+export const POLICY_INSTRUMENT_OF: Readonly<Record<ProposedInstrument, PolicyInstrument>> = { physical_fixed: 'physical_fixed', cfr_basis_fix_futures: 'physical_basis', call: 'call', collar: 'collar' }
 
 // ---------------------------------------------------------------------------
 // Score
@@ -200,12 +200,21 @@ export function chooseInstrument(input: {
   wantsCall: boolean
   overlay: OptionOverlay | null | undefined
   bucket: string
+  /** Options program: the structure the service's chooser picked for this month (call or collar); null/absent: the lead rule. */
+  structure?: 'call' | 'collar' | null
 }): InstrumentChoice {
   const notes: string[] = []
   const feasible = (i: ProposedInstrument): boolean => i === 'physical_fixed' || futuresPriced(input.line)
   const allowed = (i: ProposedInstrument): boolean => input.allowed.includes(POLICY_INSTRUMENT_OF[i])
   const ok = (i: ProposedInstrument): boolean => feasible(i) && allowed(i)
   const why = (i: ProposedInstrument): string => (!feasible(i) ? `${PROC_COMMODITIES[input.line].short} carries no futures leg` : `the ${input.bucket} band does not allow ${POLICY_INSTRUMENT_OF[i]}`)
+  if (input.structure) {
+    const pick = input.structure
+    if (!ok(pick)) notes.push(`no ${pick}: ${why(pick)}`)
+    else if (!input.overlay?.priced) notes.push(input.overlay ? `no ${pick}: ${input.overlay.reason}` : `no ${pick}: no option overlay priced`)
+    else if (pick === 'collar' && input.overlay.collar == null) notes.push('no collar: no zero-cost put strike (the budget sits below the forward)')
+    else return { instrument: pick, notes }
+  }
   if (input.wantsCall) {
     if (!ok('call')) notes.push(`no call: ${why('call')}`)
     else if (input.overlay?.priced) return { instrument: 'call', notes }
@@ -223,7 +232,7 @@ export function chooseInstrument(input: {
   return { instrument: null, notes }
 }
 
-const STRATEGY_LABEL_SHORT: Record<ProposedInstrument, string> = { physical_fixed: 'fixed-price physical', cfr_basis_fix_futures: 'CFR basis contract', call: 'call' }
+const STRATEGY_LABEL_SHORT: Record<ProposedInstrument, string> = { physical_fixed: 'fixed-price physical', cfr_basis_fix_futures: 'CFR basis contract', call: 'call', collar: 'collar' }
 
 /** A call sized on its delta (5b B2, header). */
 export interface CallSize {
@@ -447,6 +456,8 @@ export interface RecommendInput {
   backtest: BacktestRead
   /** The cap-at-budget call priced for a wanted call (optionOverlayFor); undefined when not priced yet. */
   overlay?: OptionOverlay | null
+  /** Options program: the structure the service's chooser picked for the month (call or collar, priced in `overlay`); null/absent: the lead rule. */
+  structure?: 'call' | 'collar' | null
   release?: ReleaseBlackout | null
   /** The sizing price of the authority rule; null or absent: unpriced. */
   notional?: NotionalPrice | null
@@ -506,7 +517,12 @@ const INSTRUMENT_WORDS: Record<ProposedInstrument, { via: string; fix: string }>
   physical_fixed: { via: 'at a fixed price (physical)', fix: '' },
   cfr_basis_fix_futures: { via: 'via CFR basis', fix: ' and fix futures' },
   call: { via: 'via a cap-at-budget call', fix: '' },
+  collar: { via: 'via a zero-cost collar', fix: '' },
 }
+
+/** An option card's validation (options program): the decision backtest is physical-only until options join it (Stage 7). */
+const OPTION_UNTESTED = 'options are not in the decision backtest yet: the structure is priced (Black-76, modeled) but its saving is untested'
+const isOptionInstrument = (i: string | null | undefined): i is 'call' | 'collar' => i === 'call' || i === 'collar'
 
 /**
  * The recommendation of one line and delivery month (header): the action and its tonnes, the policy
@@ -554,7 +570,8 @@ export function recommend(input: RecommendInput): RecommendResult {
   // The instrument (decisions 6 and 11, 5a).
   const wantsCall = action === 'wait' && raw > 0 && valueRestrict
   const instrumentInput = { line, lead, allowed: band?.allowedInstruments ?? [], carryHint: signals.carry.gated ? null : signals.carry.instrumentHint, overlay: input.overlay, bucket }
-  let choice = chooseInstrument({ ...instrumentInput, wantsCall })
+  const structure = raw > 0 && input.overlay?.priced ? (input.structure ?? null) : null
+  let choice = chooseInstrument({ ...instrumentInput, wantsCall, structure })
   const callWanted = wantsCall && (band?.allowedInstruments ?? []).includes('call') && futuresPriced(line) ? { tonnes: raw } : null
   // 5b B2 (header): a call is sized on its delta, in whole lots, within the band max — the month's held calls counted
   // there at their full notional (cumulative); when not one lot fits, the lead rule.
@@ -563,23 +580,25 @@ export function recommend(input: RecommendInput): RecommendResult {
   const heldBeyondT = held ? Math.max(0, held.notionalT - held.coverT) : 0
   const bandRoomT = input.bandMaxPct != null && g.r50 > 0 ? Math.max(0, (input.bandMaxPct / 100) * g.r50 - g.protectedT - heldBeyondT) : null
   let call: CallSize | null = null
-  if (choice.instrument === 'call' && input.overlay?.priced) {
+  // A collar is sized and clipped like a call on its NET delta (the call's minus the sold put's), the cover the ladder counts for both legs.
+  const optionDelta = (i: ProposedInstrument | null): number | null => (!input.overlay?.priced ? null : i === 'call' ? input.overlay.delta : i === 'collar' ? (input.overlay.collar?.netDelta ?? null) : null)
+  if (isOptionInstrument(choice.instrument) && input.overlay?.priced && optionDelta(choice.instrument) != null) {
     if (held != null && held.notionalT > 0) notes.push(`calls already held for ${monthLabel(g.month)}: ${tt(held.notionalT)} t (${tt(held.coverT)} t of cover counted), at their full notional against a new call's band max (5b B2, cumulative)`)
-    const sized = callSize(raw, input.overlay.delta, lotTonnes(input.overlay.root), { bandRoomT, coverRoomT: Math.max(0, g.gapToMaxT!), heldNotionalT: heldBeyondT > 0 ? held!.notionalT : null })
+    const sized = callSize(raw, optionDelta(choice.instrument)!, lotTonnes(input.overlay.root), { bandRoomT, coverRoomT: Math.max(0, g.gapToMaxT!), heldNotionalT: heldBeyondT > 0 ? held!.notionalT : null })
     if (sized.ok) call = sized.size
     else {
       const fallback = chooseInstrument({ ...instrumentInput, wantsCall: false })
-      choice = { instrument: fallback.instrument, notes: [...choice.notes, `no call: ${sized.reason}`, ...fallback.notes] }
+      choice = { instrument: fallback.instrument, notes: [...choice.notes, `no ${choice.instrument}: ${sized.reason}`, ...fallback.notes] }
     }
   }
   const notional: NotionalPrice =
-    choice.instrument === 'call' && input.overlay?.priced
+    isOptionInstrument(choice.instrument) && input.overlay?.priced
       ? { priceUsdT: input.overlay.forward.usdT, usdPhp: input.notional?.usdPhp ?? null, label: `the ${input.overlay.contract.symbol} forward` }
       : (input.notional ?? { priceUsdT: null, usdPhp: null, label: 'sizing price' })
   // A call is judged on the line's hedge ceiling as governance judges the drafted hedge (header).
   const ceiling = policy.hedgeCeilingPct[line]
   const hedgeCeiling: HedgeCeilingCheck | null =
-    choice.instrument === 'call' && input.overlay?.priced && ceiling ? { pct: ceiling.pct, basis: ceiling.basis, derivativeT: input.derivativeT ?? 0, delta: input.overlay.delta, lotT: lotTonnes(input.overlay.root) } : null
+    isOptionInstrument(choice.instrument) && input.overlay?.priced && ceiling ? { pct: ceiling.pct, basis: ceiling.basis, derivativeT: input.derivativeT ?? 0, delta: optionDelta(choice.instrument) ?? input.overlay.delta, lotT: lotTonnes(input.overlay.root) } : null
 
   // The clips (decision 10); a band that allows no proposed instrument leaves nothing to execute.
   let clipped
@@ -621,10 +640,10 @@ export function recommend(input: RecommendInput): RecommendResult {
   const instrument: StrategyInstrument = tonnes > 0 && choice.instrument ? choice.instrument : 'none'
   const direction: 1 | -1 = action === 'buy_now' || action === 'layer' ? 1 : -1
   // 5b B2: a call's cover is delta × its own tonnes (the ladder's count); a physical tonne is a tonne of cover.
-  const callCard = instrument === 'call' && call != null ? call : null
+  const callCard = isOptionInstrument(instrument) && call != null ? call : null
   const coverT = callCard ? callCard.delta * tonnes : tonnes
   const lots = callCard ? Math.round(tonnes / callCard.lotT) : null
-  if (callCard) notes.push(`call: ${fmtNum(lots!, 0)} lots × ${fmtNum(callCard.lotT, 2)} t = ${tt(tonnes)} t at delta ${fmtNum(callCard.delta, 2)}: ${tt(coverT)} t of cover, as the ladder counts an option (5b B2)${callCard.capped ? `; ${callCard.capped}` : ''}`)
+  if (callCard) notes.push(`${instrument}: ${fmtNum(lots!, 0)} lots × ${fmtNum(callCard.lotT, 2)} t = ${tt(tonnes)} t at delta ${fmtNum(callCard.delta, 2)}: ${tt(coverT)} t of cover, as the ladder counts an option (5b B2)${callCard.capped ? `; ${callCard.capped}` : ''}`)
 
   // Tranches and the size range (a call's in its own tonnes: the smallest reaching the minimum, the largest within its bounds).
   const count = tonnes > 0 ? clamp(Math.round(tonnes / PARCEL_T[line]), 1, MAX_TRANCHES) : 0
@@ -643,8 +662,19 @@ export function recommend(input: RecommendInput): RecommendResult {
   const awaiting = awaitingChip(input.awaiting ?? [], asOf)
   const unfixed = unfixedBasisChip(input.unfixedBasis ?? [], asOf)
   const substitution = input.substitution ? orient(input.substitution.chip, input.substitution.lean) : null
+  const collarLeg = instrument === 'collar' && input.overlay?.priced ? input.overlay.collar : null
   const overlayChip: EvidenceChip | null =
-    instrument === 'call' && input.overlay?.priced
+    collarLeg && input.overlay?.priced
+      ? {
+          kind: 'value',
+          label: `Zero-cost collar (${input.overlay.contract.symbol})`,
+          value: `buy the ${fmtNum(collarLeg.callStrike.quote, 2)} call (premium ${fmtNum(collarLeg.callPremium.quote, 2)}), sell the ${fmtNum(collarLeg.putStrike.quote, 2)} put (premium ${fmtNum(collarLeg.putPremium.quote, 2)}) ${input.overlay.unit}: net ${fmtNum(collarLeg.netPremium.quote, 2)} ${input.overlay.unit}; cost capped at ${fmtNum(collarLeg.callStrike.quote, 2)} and floored at ${fmtNum(collarLeg.putStrike.quote, 2)}; net delta ${fmtNum(collarLeg.netDelta, 2)} — Black-76, modeled; ${fmtNum(lots ?? 0, 0)} lots (${tt(tonnes)} t) count as ${tt(coverT)} t of cover; the sold put is margined`,
+          asOf: input.overlay.forward.date,
+          stance: 'neutral',
+          modeled: true,
+          source: input.overlay.notes.join(' · '),
+        }
+      : instrument === 'call' && input.overlay?.priced
       ? {
           kind: 'value',
           label: `Cap-at-budget call (${input.overlay.contract.symbol})`,
@@ -664,8 +694,11 @@ export function recommend(input: RecommendInput): RecommendResult {
   const supportW = ws.components.reduce((s, c) => s + (c.score != null && Math.sign(c.score) === direction ? c.weight : 0), 0)
   const agreementScore = ws.sumW > 0 ? supportW / ws.sumW : 0
   const ciPositive = backtest.saving != null && backtest.saving.ciLo > 0
-  const confidence = supporting >= 3 && signals.forecast.allowed && ciPositive ? 'high' : supporting >= 2 && supportW > 0 ? 'medium' : 'low'
-  const validation: ValidationStatus = signals.forecast.allowed ? signals.forecast.gateStatus : backtest.status
+  // An option card borrows no track record (header): untested until options join the decision backtest, never 'high'.
+  const optionCard = isOptionInstrument(instrument)
+  const confidence = !optionCard && supporting >= 3 && signals.forecast.allowed && ciPositive ? 'high' : supporting >= 2 && supportW > 0 ? 'medium' : 'low'
+  const validation: ValidationStatus = optionCard ? 'untested' : signals.forecast.allowed ? signals.forecast.gateStatus : backtest.status
+  if (optionCard) notes.push(OPTION_UNTESTED)
 
   // The counter-argument: the strongest contradicting chip (signals first), else what the engine cannot see.
   const contra = [
@@ -688,17 +721,22 @@ export function recommend(input: RecommendInput): RecommendResult {
   let head: string
   switch (rule) {
     case 'buy':
-      head = words ? `Buy ${tt(tonnes)} t of ${mon} ${words.via} now${words.fix} ${trancheText}` : noInstrument
-      break
     case 'layer':
-      head = words ? `Layer in ${tt(tonnes)} t of ${mon} ${words.via}${words.fix} ${trancheText}` : noInstrument
+      // An option card caps the price of tonnes still to be bought: it buys no grain (one card, one approval on the derivative ladder).
+      head = !words
+        ? noInstrument
+        : callCard
+          ? `Cap the price of ${mon}${rule === 'buy' ? ' now' : ''}: ${tt(coverT)} t of cover ${words.via} on ${tt(tonnes)} t (${fmtNum(lots!, 0)} lots at delta ${fmtNum(callCard.delta, 2)}) ${trancheText}; the physical tonnes are bought later on basis`
+          : rule === 'buy'
+            ? `Buy ${tt(tonnes)} t of ${mon} ${words.via} now${words.fix} ${trancheText}`
+            : `Layer in ${tt(tonnes)} t of ${mon} ${words.via}${words.fix} ${trancheText}`
       break
     case 'wait_topup':
       // 5b B2: a call states its own tonnes and the cover they count for.
       head = !words
         ? noInstrument
         : callCard
-          ? `Wait on ${mon} but top up ${tt(coverT)} t of cover ${callCard.capped ? `of the ${tt(callCard.wantedT)} t to the minimum (${callCard.capped})` : 'to the minimum'} via a cap-at-budget call on ${tt(tonnes)} t (${fmtNum(lots!, 0)} lots at delta ${fmtNum(callCard.delta, 2)}) ${trancheText}`
+          ? `Wait on ${mon} but top up ${tt(coverT)} t of cover ${callCard.capped ? `of the ${tt(callCard.wantedT)} t to the minimum (${callCard.capped})` : 'to the minimum'} ${words.via} on ${tt(tonnes)} t (${fmtNum(lots!, 0)} lots at delta ${fmtNum(callCard.delta, 2)}) ${trancheText}`
           : `Wait on ${mon} but top up ${tt(tonnes)} t to the minimum ${words.via}${words.fix} ${trancheText}`
       break
     case 'wait_signals':
@@ -721,8 +759,8 @@ export function recommend(input: RecommendInput): RecommendResult {
       head = `Wait on ${mon}: the policy clips take the proposed ${tt(raw)} t to 0 (${[...binding, ...(clipped.belowFloorT != null ? ['the materiality floor'] : [])].join(', ')})`
     }
   }
-  const saving = backtest.saving ? `expected saving vs ratable ${php(backtest.saving.mean)} (CI ${fmtSigned(backtest.saving.ciLo, 0)}…${fmtSigned(backtest.saving.ciHi, 0)}, n=${backtest.saving.n})` : `no expected saving vs ratable (${lowerFirst(backtest.text)})`
-  const worst = backtest.worst12m != null ? `; worst case ${php(backtest.worst12m)}` : ''
+  const saving = optionCard ? `no expected saving vs ratable (${OPTION_UNTESTED})` : backtest.saving ? `expected saving vs ratable ${php(backtest.saving.mean)} (CI ${fmtSigned(backtest.saving.ciLo, 0)}…${fmtSigned(backtest.saving.ciHi, 0)}, n=${backtest.saving.n})` : `no expected saving vs ratable (${lowerFirst(backtest.text)})`
+  const worst = !optionCard && backtest.worst12m != null ? `; worst case ${php(backtest.worst12m)}` : ''
   const text = `${head}; confidence ${confidence}; ${saving}${worst}.`
 
   const gatedNote = gatedKeys.length ? `; gated: ${gatedKeys.map((c) => c.key).join(', ')}` : ''
@@ -739,8 +777,8 @@ export function recommend(input: RecommendInput): RecommendResult {
     instrument,
     tranches,
     confidence,
-    expectedSavingVsRatablePhpPerT: backtest.saving,
-    worstCasePhpPerT: backtest.worst12m,
+    expectedSavingVsRatablePhpPerT: optionCard ? null : backtest.saving,
+    worstCasePhpPerT: optionCard ? null : backtest.worst12m,
     validation,
     evidence,
     counterArgument,

@@ -136,7 +136,8 @@ function frozen(input: RecommendationInput, id: number, runId: number): Recommen
   void score
   void lead
   void requiredTier
-  return { id, runId, ...rest }
+  // A card without a compared structure reads its hedge block back as null (089).
+  return { id, runId, hedge: null, ...rest }
 }
 
 let subjectSeq = 0
@@ -339,7 +340,7 @@ describe('migration 087', () => {
 
     // Every other column, changed together with an otherwise valid link, aborts (the list comes from the table, so a column added later is covered).
     const columns = (db.prepare(`SELECT name FROM pragma_table_info('proc_recommendations')`).all() as { name: string }[]).map((c) => c.name)
-    expect(columns).toHaveLength(31)
+    expect(columns).toHaveLength(32) // 087's 31 + 089's hedge
     for (const c of columns.filter((x) => x !== 'approval_id' && x !== 'decision_id')) {
       const v = original[c]
       const changed = v === null ? 1 : typeof v === 'number' ? v + 1000 : `${String(v)}x`
@@ -472,6 +473,10 @@ describe('migration 087', () => {
     for (const t of added) expect(countOf(t), t).toBe(0)
     expect(old.pragma('foreign_key_check')).toEqual([])
     expect(old.pragma('integrity_check', { simple: true })).toBe('ok')
+
+    // The later migrations (088, 089 …) were only marked applied above: run them, so the schema compares with a fresh database's.
+    old.prepare(`DELETE FROM _migrations WHERE name >= '088'`).run()
+    runMigrations(old)
 
     // The schema is the one a fresh database gets.
     const schema = (d: Database.Database) => d.prepare(`SELECT type, name, sql FROM sqlite_master WHERE name LIKE 'proc_strategy%' OR name LIKE 'proc_reco%' OR name LIKE 'proc_lp%' OR name LIKE 'proc_window%' OR name LIKE 'idx_proc_sr%' OR name LIKE 'idx_proc_reco%' OR name LIKE 'idx_proc_sbt%' OR name LIKE 'idx_proc_lp%' OR name LIKE 'idx_proc_wc%' ORDER BY name`).all()

@@ -600,6 +600,31 @@ export interface OptionsParams {
   volMultiplier: number
   realizedVolWindowDays: number
   note: string
+  /**
+   * Options program: the most a cap may cost, as % of the forward — a call dearer than this gives way to
+   * a collar (whose put pays for it) or a lock. Optional: a policy version stored before it reads the
+   * default (optionsPolicy).
+   */
+  maxPremiumPct?: number
+  /** Options program: business days before an option's expiry that its exercise / sell / lapse card is raised. */
+  expiryWarnDays?: number
+  /**
+   * Options program: the zero-cost collar's cap sits at least this % above the forward (or at the budget's
+   * futures leg when that is higher). A cap at a forward-level budget would make the collar a lock: its
+   * put would land on the same strike.
+   */
+  collarCapPct?: number
+}
+
+/** The options block with the program's defaults filled in (a policy version stored before them lacks the two). */
+export const OPTIONS_DEFAULTS = { maxPremiumPct: 5, expiryWarnDays: 10, collarCapPct: 5 } as const
+export function optionsPolicy(p: Pick<ProcPolicy, 'options'>): Required<OptionsParams> {
+  return {
+    ...p.options,
+    maxPremiumPct: p.options.maxPremiumPct ?? OPTIONS_DEFAULTS.maxPremiumPct,
+    expiryWarnDays: p.options.expiryWarnDays ?? OPTIONS_DEFAULTS.expiryWarnDays,
+    collarCapPct: p.options.collarCapPct ?? OPTIONS_DEFAULTS.collarCapPct,
+  }
 }
 
 export interface MarginSpec {
@@ -1740,7 +1765,14 @@ export const policyInputSchema = z.object({
   fx: z.object({ ndfNoPreTerminate: z.literal(true), rollPeriodNotPredetermined: z.literal(true), docThresholdUsd: z.number().min(0), hedgeLeUnderlying: z.literal(true) }),
   doa: doaSchema,
   carry: z.object({ waccPct: z.number().min(0).max(1), storagePhpPerTMonth: z.number().min(0), shrinkPctPerMonth: z.number().min(0).max(0.1), insurancePctPerMonth: z.number().min(0).max(0.1) }),
-  options: z.object({ volMultiplier: z.number().positive().max(5), realizedVolWindowDays: z.number().int().min(10).max(500), note: z.string().max(300) }),
+  options: z.object({
+    volMultiplier: z.number().positive().max(5),
+    realizedVolWindowDays: z.number().int().min(10).max(500),
+    note: z.string().max(300),
+    maxPremiumPct: z.number().min(0).max(50).optional(),
+    expiryWarnDays: z.number().int().min(1).max(60).optional(),
+    collarCapPct: z.number().min(0).max(50).optional(),
+  }),
   margins: z.partialRecord(hedgeRootSchema, z.object({ initialUsdPerLot: z.number().min(0), asOf: isoDateSchema, source: z.string().max(300), modeled: z.literal(true) })),
   defaultBasis: z.partialRecord(commoditySchema, z.record(z.string(), z.object({ usdT: z.number(), note: z.string().max(300) }))),
   hedgeCeilingPct: z.partialRecord(

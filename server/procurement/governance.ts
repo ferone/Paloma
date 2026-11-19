@@ -490,13 +490,16 @@ function coverageReasons(s: BookSubject, policy: ProcPolicyVersion, asOf: string
     referenceUsdT: {},
     horizonMonths: monthsAhead(asOfMonth, ahead[ahead.length - 1]),
   }
+  // A structure (a collar) is judged with every leg, as the ladder will count it once approved.
+  const legs = s.type === 'hedge' ? structureLegs(s.row) : []
+  const legIds = new Set(legs.map((l) => l.id))
   const contracts = listContracts({ commodity }).filter((c) => c.id !== s.id)
-  const hedges = listHedges({ commodity }).filter((h) => h.id !== s.id)
+  const hedges = listHedges({ commodity }).filter((h) => h.id !== s.id && !legIds.has(h.id))
   const before = coverageLadder({ ...base, contracts, hedges })
   const after = coverageLadder({
     ...base,
     contracts: s.type === 'contract' ? [...contracts, { ...s.row, status: 'approved' }] : contracts,
-    hedges: s.type === 'hedge' ? [...hedges, { ...s.row, status: 'approved' }] : hedges,
+    hedges: s.type === 'hedge' ? [...hedges, ...legs.map((l) => ({ ...l, status: 'approved' as const }))] : hedges,
   })
   for (const month of ahead) {
     const cell = after.cells.find((c) => c.month === month)

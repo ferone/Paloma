@@ -455,7 +455,8 @@ function commodityMtmUsd(line: ProcCommodityId, legs: Hedge[], ctx: ViewContext)
       continue
     }
     touch(ctx, settle.asOf)
-    const m = commodityHedgeMtm(h, settle.price, optionMarketOf(h, ctx.asOf, ctx.policy, ctx.optionMarkets))
+    // Valued at its settle's own date (time to expiry from there): the data's date, never the clock.
+    const m = commodityHedgeMtm(h, settle.price, optionMarketOf(h, settle.asOf.slice(0, 10), ctx.policy, ctx.optionMarkets))
     if (m.method !== 'futures') ctx.modeled = true
     if (m.note) ctx.notes.push(`${line}: ${h.id} ${m.note}`)
     if (m.mtmUsd == null) ok = false

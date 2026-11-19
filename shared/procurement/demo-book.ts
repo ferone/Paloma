@@ -57,6 +57,7 @@ import {
 } from '../procurement.js'
 import { MONTH_CODES } from '../universe.js'
 import { normCdf } from './black76.js'
+import { optionExpiry } from './optionExpiry.js'
 
 /** The snapshot date every price and stock count is dated at (the BSP tick and the CME settles of 2026-11-06). */
 export const DEMO_AS_OF = '2026-11-06'
@@ -316,3 +317,21 @@ export const DEMO_HEDGES: Hedge[] = [
 
 /** The KC HRW strip hedge of milling wheat the seed books beside the ZW call (header: seed only, the fixture predates the KE strip). */
 export const DEMO_KE_HEDGE: Hedge = { ...HEDGE_BASE, id: 'DEMO-HG-0005', entityId: 'smmi', commodity: 'milling_wheat', instrument: 'futures', root: 'KE', contractMonth: '2027-03', side: 'buy', lots: 40, notionalUsd: null, price: 596.5, strike: null, premium: null, delta: 1, deltaSource: 'linear', tradeDate: '2026-10-28', linkedMonths: [{ month: '2027-03', share: 1 }], status: 'open', approvalId: null }
+
+/** An option's last trading day, as a booking stamps it (optionExpiry.ts). */
+const expiryOf = (root: HedgeRoot, month: string): string | null => optionExpiry(root, month)?.lastTrade ?? null
+
+/**
+ * Options program Stage 8 (seed only, like the KE hedge: the fixture predates them):
+ * - a corn zero-cost collar on ZCK27 for May-27, 40 lots — the 480 call bought, the 425 put sold (DEMO-ST-0001), advised by
+ *   the Head of Procurement, approved by the CFO, executed by Treasury;
+ * - a corn call on ZCN27 for Jul-27, 30 lots at 470, submitted and advised, waiting for a derivative signatory;
+ * - a corn call on ZCZ26 for Dec-26, 30 lots at 430, its expiry 20 Nov 2026: the Expiry watch's live case (its settle is the demo's).
+ * Deltas are the desk's Black-76 figures at the trade (deltaSource 'black76'; the live mark reprices them).
+ */
+export const DEMO_OPTIONS_HEDGES: Hedge[] = [
+  { ...HEDGE_BASE, id: 'DEMO-HG-0006', entityId: 'bmeg', commodity: 'corn', instrument: 'option_call', root: 'ZC', contractMonth: '2027-05', side: 'buy', lots: 40, notionalUsd: null, price: 450, strike: 480, premium: 11.5, delta: 0.33, deltaSource: 'black76', tradeDate: '2026-11-04', linkedMonths: [{ month: '2027-05', share: 1 }], status: 'open', approvalId: null, structureId: 'DEMO-ST-0001', structureKind: 'collar', optionExpiry: expiryOf('ZC', '2027-05'), quoteSource: 'model' },
+  { ...HEDGE_BASE, id: 'DEMO-HG-0007', entityId: 'bmeg', commodity: 'corn', instrument: 'option_put', root: 'ZC', contractMonth: '2027-05', side: 'sell', lots: 40, notionalUsd: null, price: 450, strike: 425, premium: 11.5, delta: -0.27, deltaSource: 'black76', tradeDate: '2026-11-04', linkedMonths: [{ month: '2027-05', share: 1 }], status: 'open', approvalId: null, structureId: 'DEMO-ST-0001', structureKind: 'collar', optionExpiry: expiryOf('ZC', '2027-05'), quoteSource: 'model' },
+  { ...HEDGE_BASE, id: 'DEMO-HG-0008', entityId: 'bmeg', commodity: 'corn', instrument: 'option_call', root: 'ZC', contractMonth: '2027-07', side: 'buy', lots: 30, notionalUsd: null, price: 457.75, strike: 470, premium: 16.25, delta: 0.42, deltaSource: 'black76', tradeDate: DEMO_AS_OF, linkedMonths: [{ month: '2027-07', share: 1 }], status: 'open', approvalId: null, optionExpiry: expiryOf('ZC', '2027-07'), quoteSource: 'model' },
+  { ...HEDGE_BASE, id: 'DEMO-HG-0009', entityId: 'bmeg', commodity: 'corn', instrument: 'option_call', root: 'ZC', contractMonth: '2026-12', side: 'buy', lots: 30, notionalUsd: null, price: 418, strike: 430, premium: 9.5, delta: 0.55, deltaSource: 'black76', tradeDate: '2026-09-02', linkedMonths: [{ month: '2026-12', share: 1 }], status: 'open', approvalId: null, optionExpiry: expiryOf('ZC', '2026-12'), quoteSource: 'model' },
+]

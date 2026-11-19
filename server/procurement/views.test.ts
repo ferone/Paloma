@@ -515,7 +515,7 @@ describe('seeded demo database', () => {
     expect(c8.valuePhp).toBe(17_500 * 9_000)
     expect(c8.valueUsd).toBeCloseTo((17_500 * 9_000) / BSP, 3)
     expect(c8.priceDetail).toMatch(/^₱17,500\/t [A-Z]{3} fixed$/) // grouped without a locale, as the approval titles are
-    expect(book.hedges).toHaveLength(5)
+    expect(book.hedges).toHaveLength(9) // Stage 8: the collar's two legs, the Jul call awaiting a signatory, the Dec call near expiry
     expect(book.hedges.every((h) => h.executedVia === 'SMC' && h.hedgeAccounted === false)).toBe(true)
     const futures = book.hedges.find((h) => h.id === 'DEMO-HG-0001')!
     expect(futures).toMatchObject({ entry: 455.25, mark: 441.5, mtmUsd: -103_125, premium: null, priceDetail: 'ZCH27 buy 150 lots at 455.25 ¢/bu' })
@@ -559,7 +559,10 @@ describe('seeded demo database', () => {
     expect(m.netPhp).toBeCloseTo(m.physicalVariancePhp + m.hedgeRealisedPhp + m.hedgeMtmPhp, 6)
     // The register's hedge P&L (gain positive) is served sign-flipped: the ZC futures loss raises the cost.
     const exposure = exposureView(AS_OF).byCommodity.find((x) => x.commodity === 'corn')!
-    expect(exposure.hedgeMtmPhp).toBeCloseTo(-103_125 * BSP, 6)
+    // The ZC futures (−103,125 USD) and, since Stage 8, the corn options of the demo (the collar, the Jul call awaiting a signatory is not counted, the Dec call): the sum of the counted corn legs' marks.
+    const cornLegs = book.hedges.filter((h) => h.line === 'corn' && h.asset != null && (h.status === 'open' || h.status === 'approved'))
+    expect(cornLegs.some((h) => h.id === 'DEMO-HG-0001' && Math.abs(h.mtmUsd! + 103_125) < 1e-6)).toBe(true)
+    expect(exposure.hedgeMtmPhp).toBeCloseTo(cornLegs.reduce((s, h) => s + h.mtmPhp!, 0), 4)
     expect(m.hedgeMtmPhp).toBeCloseTo(-exposure.hedgeMtmPhp!, 6)
     expect(m.hedgeRealisedPhp).toBe(0)
     const split = m.varianceSplit!
@@ -574,7 +577,7 @@ describe('seeded demo database', () => {
   })
 
   it('bookView: approvals carry the persona\'s actions (desk vs CFO differ on #1), the audit chain verifies and policy v1 carries both ladders\' limits', () => {
-    expect(book.approvals).toHaveLength(6)
+    expect(book.approvals).toHaveLength(8)
     const first = book.approvals.find((a) => a.subjectId === 'DEMO-CT-0011')!
     expect(first).toMatchObject({ state: 'submitted', requiredTier: 'cfo', ladder: 'physical', makerPersona: 'desk', line: 'corn', asset: 'corn', allowedActions: ['withdraw'], blockedReason: null, tag: 'DEMO' })
     expect(first.title).toMatch(/^Corn 60,000 t US FOB, ZCK27 \+ \$59\.5\/t, Apr-2027$/)

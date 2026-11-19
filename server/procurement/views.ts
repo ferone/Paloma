@@ -1172,7 +1172,8 @@ function hedgeRow(h: Hedge, ctx: { asOf: string; asOfMonth: string; fx: BookFx; 
   } else {
     const settle = settleFor(h.root, h.contractMonth, ctx.asOf)
     if (settle) {
-      const m = commodityHedgeMtm(h, settle.price, optionMarketOf(h, ctx.asOf, ctx.policy, ctx.optionMarkets))
+      // An option is valued at the date of the settle it is marked at (its time to expiry from that date): a function of the data, never the clock.
+      const m = commodityHedgeMtm(h, settle.price, optionMarketOf(h, settle.asOf.slice(0, 10), ctx.policy, ctx.optionMarkets))
       mtmUsd = m.mtmUsd
       const scale = spec.pointValue * h.lots * (h.side === 'buy' ? 1 : -1)
       mark = isOption(h) ? (m.mtmUsd == null ? null : entry + m.mtmUsd / scale) : settle.price
@@ -2959,7 +2960,8 @@ function optionMarksOf(line: ProcCommodityId, day: string, policy: ProcPolicy, m
     const kind = h.instrument === 'option_call' ? 'call' : 'put'
     let valueQuote: number | null = null
     if (settle) {
-      const m = cachedOptionMarket(markets, { root: h.root, contractMonth: h.contractMonth, commodity: h.commodity, asOf: day, policy, impliedVol: h.impliedVol })
+      // Priced at the settle's own date (time to expiry from there), so the value is the data's, not the clock's.
+      const m = cachedOptionMarket(markets, { root: h.root, contractMonth: h.contractMonth, commodity: h.commodity, asOf: settle.date.slice(0, 10), policy, impliedVol: h.impliedVol })
       valueQuote = m.ok && m.market.T > 0 ? priceOption(kind, settle.quote, h.strike, m.market).premium : Math.max(kind === 'call' ? settle.quote - h.strike : h.strike - settle.quote, 0)
     }
     out.set(h.id, { settle, valueQuote, decidedBy: h.approvalId != null ? (repo.getApproval(h.approvalId)?.decidedBy ?? null) : null })

@@ -60,7 +60,7 @@ beforeEach(() => {
 describe('seedDemo', () => {
   it('writes the modeled dataset, the book, the snapshot prices, the governance history, the resolvable decision and the first mark, and reports the counts', async () => {
     const r = await seedDemo(OPTS)
-    expect(r).toMatchObject({ asOf: AS_OF, clock: CLOCK, prices: { snapshots: 17, stripSource: 'snapshot' }, requirements: { models: 8, modeled: 8 * DEMO_MONTHS.length, plan: 2 }, book: { suppliers: 7, inventory: 6, contracts: 21, fixations: 5, hedges: 5 } })
+    expect(r).toMatchObject({ asOf: AS_OF, clock: CLOCK, prices: { snapshots: 17, stripSource: 'snapshot' }, requirements: { models: 8, modeled: 8 * DEMO_MONTHS.length, plan: 2 }, book: { suppliers: 7, inventory: 6, contracts: 21, fixations: 5, hedges: 9 } })
     expect(DEMO_MONTHS).toHaveLength(25)
     expect(DEMO_MONTHS[0]).toBe('2026-11')
     expect(r.counts).toMatchObject({
@@ -70,9 +70,9 @@ describe('seedDemo', () => {
       proc_inventory: 6,
       proc_contracts: 21,
       proc_fixations: 5,
-      proc_hedges: 5,
+      proc_hedges: 9,
       proc_price_snapshots: 17,
-      proc_approvals: 6,
+      proc_approvals: 8,
       proc_decisions: 5,
       proc_marks: 8,
       proc_marks_group: 1,
@@ -82,7 +82,7 @@ describe('seedDemo', () => {
     expect(r.counts.proc_audit_log).toBeGreaterThan(10)
     expect(r.counts.proc_alerts).toBeGreaterThan(0)
     expect(r.counts).toEqual(demoCounts())
-    expect(r.governance.applied).toHaveLength(6 + 6) // six submits and six later steps
+    expect(r.governance.applied).toHaveLength(8 + 2 + 8) // eight submits, the two option approvals’ advice, eight later steps
     expect(r.governance.skipped).toEqual([])
     // The DEMO per-origin landed-params rows carry the modeled arrastre charge, so the strip-priced lines resolve on the first run.
     expect(r.landedParams).toBe(15)
@@ -132,7 +132,8 @@ describe('seedDemo', () => {
     expect(demoCounts()).toEqual(first.counts)
     expect(count('proc_audit_log')).toBe(audit)
     expect(second.governance.applied).toEqual([])
-    expect(second.governance.skipped).toHaveLength(12)
+    // six approvals' submit and steps, plus the two option approvals' submit, advice and steps (Stage 8)
+    expect(second.governance.skipped).toHaveLength(18)
     expect(second.governance.approvals).toEqual(first.governance.approvals)
     expect(second.decisions.recorded).toEqual([])
     expect(second.decisions.skipped).toHaveLength(5)
@@ -222,7 +223,7 @@ describe('seedDemo', () => {
     const r = clearDemo()
     expect(r.proc_audit_log_kept).toBe(audit)
     expect(count('proc_audit_log')).toBe(audit)
-    expect(r).toMatchObject({ proc_requirements: 8 * 25 + 2, proc_contracts: 21, proc_hedges: 5, proc_fixations: 5 })
+    expect(r).toMatchObject({ proc_requirements: 8 * 25 + 2, proc_contracts: 21, proc_hedges: 9, proc_fixations: 5 })
     const after = demoCounts()
     for (const [table, n] of Object.entries(after)) expect(n, table).toBe(table === 'proc_audit_log' ? audit : 0)
     expect(count('proc_requirements')).toBe(0)
@@ -276,14 +277,14 @@ describe('seedDemo', () => {
     expect(trail.length).toBeGreaterThan(0)
     clearDemo()
     const again = await seedDemo(OPTS)
-    expect(again.governance.approvals).toEqual({ 'DEMO-APR-0001': 7, 'DEMO-APR-0002': 8, 'DEMO-APR-0003': 9, 'DEMO-APR-0004': 10, 'DEMO-APR-0005': 11, 'DEMO-APR-0006': 12 })
+    expect(again.governance.approvals).toEqual({ 'DEMO-APR-0001': 9, 'DEMO-APR-0002': 10, 'DEMO-APR-0003': 11, 'DEMO-APR-0004': 12, 'DEMO-APR-0005': 13, 'DEMO-APR-0006': 14, 'DEMO-APR-0007': 15, 'DEMO-APR-0008': 16 })
     expect(getApproval(1)).toBeNull()
-    expect(getApproval(7)).toMatchObject({ subjectId: 'DEMO-CT-0011', state: 'submitted', requiredTier: 'cfo' })
-    expect(listApprovals({ subjectType: 'contract', subjectId: 'DEMO-CT-0011' }).map((a) => a.id)).toEqual([7])
-    expect(getContract('DEMO-CT-0011')).toMatchObject({ approvalId: 7 })
+    expect(getApproval(9)).toMatchObject({ subjectId: 'DEMO-CT-0011', state: 'submitted', requiredTier: 'cfo' })
+    expect(listApprovals({ subjectType: 'contract', subjectId: 'DEMO-CT-0011' }).map((a) => a.id)).toEqual([9])
+    expect(getContract('DEMO-CT-0011')).toMatchObject({ approvalId: 9 })
     expect(listAudit({ entity: 'approval', entityId: '1' })).toEqual(trail)
     // The chain keeps the first seeding's rows and gains the second's; the 'seed' row itself is written once per database.
-    expect(again.counts).toMatchObject({ proc_approvals: 6, proc_audit_log: first.counts.proc_audit_log * 2 - 1 })
+    expect(again.counts).toMatchObject({ proc_approvals: 8, proc_audit_log: first.counts.proc_audit_log * 2 - 1 })
     expect(listAudit({ entity: 'seed', entityId: 'DEMO' })).toHaveLength(1)
     expect(verifyChain().ok).toBe(true)
   })

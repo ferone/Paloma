@@ -70,6 +70,7 @@ import {
   isoDateSchema,
   monthOf,
   monthRange,
+  type AdviceStance,
   type ApprovalSubject,
   type Coefficient,
   type Contract,
@@ -86,11 +87,11 @@ import {
   type ResolvedRequirement,
 } from '../../shared/procurement.js'
 import { coverageLadder } from '../../shared/procurement/coverage.js'
-import { DEMO_AS_OF, DEMO_CONTRACTS, DEMO_FIXATIONS, DEMO_FX, DEMO_HEDGES, DEMO_INVENTORY, DEMO_KE_HEDGE, DEMO_PLAN, DEMO_REQUIREMENT_MODELS, DEMO_SETTLES, DEMO_SUPPLIERS, type DemoRequirementModel } from '../../shared/procurement/demo-book.js'
+import { DEMO_AS_OF, DEMO_CONTRACTS, DEMO_FIXATIONS, DEMO_FX, DEMO_HEDGES, DEMO_INVENTORY, DEMO_KE_HEDGE, DEMO_OPTIONS_HEDGES, DEMO_PLAN, DEMO_REQUIREMENT_MODELS, DEMO_SETTLES, DEMO_SUPPLIERS, type DemoRequirementModel } from '../../shared/procurement/demo-book.js'
 import { DEFAULT_HORIZON_MONTHS } from './coverage.js'
 import { preRegisteredBenchmarks, recordDecision, type DecisionBody, type PreRegistered } from './decisions.js'
 import { governanceFx } from './fx.js'
-import { submit, transition } from './governance.js'
+import { advise, submit, transition } from './governance.js'
 import { runMark } from './jobs.js'
 import { DEFAULT_ORIGINS, budgetsFromStrip, type BudgetsFromStrip } from './landedCost.js'
 import { contractSymbol, settleFor } from './prices.js'
@@ -107,6 +108,7 @@ import {
   getHedge,
   getSupplier,
   landedParamsFor,
+  listAdvice,
   listApprovals,
   listAudit,
   listBudgets,
@@ -182,7 +184,7 @@ export interface DemoBookInputs {
 }
 
 /** The seed's book: the shared contracts, fixations and stock on hand, the shared hedges plus the KE hedge. */
-export const DEMO_BOOK: DemoBookInputs = { contracts: DEMO_CONTRACTS, fixations: DEMO_FIXATIONS, hedges: [...DEMO_HEDGES, DEMO_KE_HEDGE], inventory: DEMO_INVENTORY }
+export const DEMO_BOOK: DemoBookInputs = { contracts: DEMO_CONTRACTS, fixations: DEMO_FIXATIONS, hedges: [...DEMO_HEDGES, DEMO_KE_HEDGE, ...DEMO_OPTIONS_HEDGES], inventory: DEMO_INVENTORY }
 
 /**
  * Why the CLI must not run against `path`: the real database (basename gold.db) or no DB_PATH at all
@@ -326,6 +328,8 @@ interface History {
   /** The evidence body of the submission: inputs and engine figures, narrative under `narrative` (header). */
   evidence: (ctx: SeedContext) => Record<string, unknown>
   note?: string
+  /** Advice recorded while the approval is open (options program Stage 3: the Head of Procurement on a derivative), before the steps. */
+  advice?: { persona: Persona; stance: AdviceStance; note: string }[]
   steps: HistoryStep[]
 }
 
@@ -378,10 +382,32 @@ const HISTORY: History[] = [
     note: 'Malt crop-year award 2026/27, 100,000 t, Maltster A (EU)',
     steps: [{ action: 'withdraw', persona: 'desk', from: 'submitted', reason: 'Withdrawn: re-tendered in two lots' }],
   },
+  // Options program Stage 8: a collar advised, approved by the CFO and executed by Treasury; a call advised and waiting.
+  {
+    label: 'DEMO-APR-0007',
+    subjectType: 'hedge',
+    subjectId: 'DEMO-HG-0006',
+    evidence: () => ({ pricesAsOf: DEMO_AS_OF, zck27: DEMO_SETTLES.ZC?.['2027-05'] ?? null, structure: 'zero-cost collar: buy the 480 call, sell the 425 put, 40 lots' }),
+    advice: [{ persona: 'head_procurement', stance: 'support', note: 'May corn is half fixed: the collar caps the open half without paying a premium' }],
+    steps: [
+      { action: 'approve', persona: 'cfo', from: 'submitted', reason: 'Zero-cost collar within the derivative limit' },
+      { action: 'execute', persona: 'treasury', from: 'approved', reason: 'Both legs filled through SMC treasury', actorNote: 'SMC treasury desk' },
+    ],
+  },
+  {
+    label: 'DEMO-APR-0008',
+    subjectType: 'hedge',
+    subjectId: 'DEMO-HG-0008',
+    evidence: () => ({ pricesAsOf: DEMO_AS_OF, zcn27: DEMO_SETTLES.ZC?.['2027-07'] ?? null, structure: 'bought call 470, 30 lots' }),
+    advice: [{ persona: 'head_procurement', stance: 'note', note: 'Prefer a collar if the premium stays above 4 % of the forward' }],
+    steps: [],
+  },
 ]
 
 /** Subjects the history moves: written as drafts on the first run, kept as governance left them afterwards. */
-const GOVERNED = new Set(HISTORY.filter((h) => h.subjectType === 'contract' || h.subjectType === 'hedge').map((h) => h.subjectId))
+const GOVERNED_SUBJECTS = HISTORY.filter((h) => h.subjectType === 'contract' || h.subjectType === 'hedge').map((h) => h.subjectId)
+/** The governed subjects and, for a structure, every leg sharing its id (a collar's sold put moves with its bought call). */
+const GOVERNED = new Set([...GOVERNED_SUBJECTS, ...DEMO_OPTIONS_HEDGES.filter((h) => h.structureId != null && DEMO_OPTIONS_HEDGES.some((g) => GOVERNED_SUBJECTS.includes(g.id) && g.structureId === h.structureId)).map((h) => h.id)])
 
 /** The six recommendations of the demo, recorded at the as-of with their benchmarks pre-registered off the snapshot; the book's references stay top-level, the narrative figures under `narrative`. */
 const DECISIONS: DecisionBody[] = [
@@ -521,6 +547,14 @@ function seedGovernance(ctx: SeedContext, clock: string): SeedReport['governance
     else {
       a = submit({ subjectType: h.subjectType, subjectId: h.subjectId, evidence: h.evidence(ctx), note: h.note }, 'desk', fx, { asOf: ctx.asOf, at: instant(clock, tick++), tag: TAG })
       out.applied.push(`${h.label} submit`)
+    }
+    for (const adv of h.advice ?? []) {
+      if (listAdvice({ approvalId: a.id }).some((x) => x.persona === adv.persona) || (a.state !== 'submitted' && a.state !== 'escalated')) {
+        out.skipped.push(`${h.label} advise`)
+        continue
+      }
+      advise(a.id, adv.persona, { stance: adv.stance, note: adv.note }, { at: instant(clock, tick++) })
+      out.applied.push(`${h.label} advise`)
     }
     for (const s of h.steps) {
       if (a.state !== s.from) {

@@ -157,7 +157,9 @@ describe('exposureView: hedge marks', () => {
     expect(commodityHedgeMtm(call, 441.5, serial)).toMatchObject({ mtmUsd: null, note: expect.stringContaining('no listed standard option') })
     upsertHedge(call)
     const b76 = corn()
-    expect(b76.line.hedgeMtmUsd).toBeCloseTo((value - 12.5) * ZC * 100, 6)
+    // The view values the option at its settle's own date (the snapshot day), never the clock: T from there.
+    const atSettle = black76Call(441.5, 480, sigma, (Date.parse('2027-02-19') - Date.parse(SNAP)) / 86_400_000 / 365, OPTION_RATE)
+    expect(b76.line.hedgeMtmUsd).toBeCloseTo((atSettle - 12.5) * ZC * 100, 6)
     expect(b76.view.provenance.modeled).toBe(true)
     upsertHedge({ ...call, deltaSource: 'linear' })
     const lin = corn()

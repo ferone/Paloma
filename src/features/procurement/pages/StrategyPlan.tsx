@@ -5,7 +5,7 @@ import { monthLabel } from '../../../charts/procurement-util'
 import { fmtDate, fmtKt, fmtNum, fmtPhp, fmtPhpCompact, fmtUsd } from '../../../design/format'
 import { Chip, DataTable, EmptyState, Panel, type Column } from '../../../ui'
 import { HedgeComparison } from '../components/HedgeComparison'
-import { PLAN_SEGMENTS, actionText, pickedOf, planSegments, segmentsText, thisMonthTitle, toDoGroups, toDoText } from './plan-helpers'
+import { LAYER_KIND_LABEL, PLAN_SEGMENTS, actionText, pickedOf, planSegments, segmentsText, thisMonthTitle, toDoGroups, toDoText } from './plan-helpers'
 
 // The Monthly plan tab (options program Stage 5): "what do I do this month, how am I covered, and what
 // does it cost". A to-do panel for the calendar month (grouped by who moves each item next), then one
@@ -106,13 +106,31 @@ const COLUMNS: Column<HedgePlanRow>[] = [
           <div className="text-foreground">{actionText(r.action)}</div>
           {r.action.tonnes > 0 && r.action.layer !== 'options' && <div className="text-2xs text-muted">{STRATEGY_INSTRUMENT_LABEL[r.action.instrument]}</div>}
           {r.action.dueNow && r.action.next.step !== 'done' && r.action.next.step !== 'none' && <Chip tone="watch">Due now</Chip>}
+          {r.pending.map((p) => (
+            <div key={p.approvalId} className="text-2xs text-muted">
+              Awaiting #{p.approvalId}: {fmtKt(p.tonnes)} {LAYER_KIND_LABEL[p.layer].toLowerCase()}
+            </div>
+          ))}
         </div>
       ),
   },
   {
     key: 'who',
     header: 'Who acts next',
-    cell: (r) => (r.action == null || r.action.next.step === 'none' ? <span className="text-muted">—</span> : <span className="text-xs">{r.action.state ? `${r.action.state} · ` : ''}{r.action.next.label}</span>),
+    cell: (r) => {
+      const own = r.action != null && r.action.next.step !== 'none' ? `${r.action.state ? `${r.action.state} · ` : ''}${r.action.next.label}` : null
+      if (own == null && r.pending.length === 0) return <span className="text-muted">—</span>
+      return (
+        <div className="space-y-1 text-xs">
+          {own && <div>{own}</div>}
+          {r.pending.map((p) => (
+            <div key={p.approvalId} className="text-muted">
+              <span className="text-foreground">#{p.approvalId}</span> {p.state} · {p.next.label}
+            </div>
+          ))}
+        </div>
+      )
+    },
   },
   { key: 'cost', header: 'Premium · cost fall / flat / rise (USD/t)', cell: (r) => <CostCell row={r} /> },
 ]
@@ -197,7 +215,7 @@ function LinePlan({ line, multi }: { line: HedgePlanLine; multi: boolean }) {
 function ThisMonth({ plan }: { plan: HedgePlanView }) {
   const groups = toDoGroups(plan.thisMonth.items)
   return (
-    <Panel density="dense" title={thisMonthTitle(plan)} eyebrow="Grouped by who moves each item next · physical, futures and options kept apart" provenance={{ source: 'latest strategy run per line · proc_approvals', asOf: plan.asOf, modeled: true }}>
+    <Panel density="dense" title={thisMonthTitle(plan)} eyebrow={`Grouped by who moves each item next · as of the strategy run, ${fmtDate(plan.asOf)} · physical, futures and options kept apart`} provenance={{ source: 'latest strategy run per line · proc_approvals', asOf: plan.asOf, modeled: true }}>
       {groups.length === 0 ? (
         <EmptyState compact title="Nothing to do this month">
           Every month is inside policy, waits for its window, or is already moving through approval.

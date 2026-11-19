@@ -225,7 +225,7 @@ import { backtestViewOf } from './strategy/backtest/engine.js'
 import { STRATEGY_MONTHS, coverageGapRow } from './strategy/coverage.js'
 import { optionOverlayFor } from './strategy/options.js'
 import { MIN_TONNES, ladderOfInstrument } from './strategy/policy.js'
-import { hedgePlan } from '../../shared/procurement/hedgePlan.js'
+import { hedgePlan, type PlanPendingInput } from '../../shared/procurement/hedgePlan.js'
 import { getRecommendation, latestRecommendations, latestStrategyBacktests, latestStrategyRun, linkRecommendation, type StoredRecommendation, type StrategyRun } from './strategy/repo.js'
 import { readSeasonalSignal } from './strategy/seasonal.js'
 import { STRATEGY_RUN_FIX, type StrategyRunSummary } from './strategy/service.js'
@@ -2664,6 +2664,23 @@ export function recommendationView(rec: StoredRecommendation, asset: AssetId, si
   }
 }
 
+/** A line's open approvals (submitted, escalated, approved) with their subject's delivery months, for the Monthly plan (a card of the latest run may link none of them). */
+function planPending(line: ProcCommodityId): PlanPendingInput[] {
+  return repo.listApprovals({ commodity: line, state: ['submitted', 'escalated', 'approved'] }).flatMap((a): PlanPendingInput[] => {
+    if (a.subjectType === 'contract') {
+      const c = repo.getContract(a.subjectId)
+      return c ? [{ approval: a, title: titleFor(a), layer: 'physical', months: [{ month: c.deliveryMonth, tonnes: c.quantityT }] }] : []
+    }
+    if (a.subjectType === 'hedge') {
+      const h = repo.getHedge(a.subjectId)
+      if (h == null || isFxHedge(h)) return []
+      const perLot = lotTonnes(h.root)
+      return [{ approval: a, title: titleFor(a), layer: h.instrument === 'futures' ? 'futures' : 'options', months: h.linkedMonths.map((m) => ({ month: m.month, tonnes: m.share * h.lots * perLot })) }]
+    }
+    return []
+  })
+}
+
 /** Consecutive months as spans ('2026-11 → 2027-01, 2027-03'). */
 function monthSpans(months: readonly string[]): string {
   const spans: string[][] = []
@@ -2953,6 +2970,7 @@ export function strategyView(asset: AssetId, origin: Origin | null, fx: FxMode, 
         submittable: (r: StoredRecommendation) => nothingToSubmit(r) == null,
         approvals,
         ladderOf: (r: StoredRecommendation) => ladderOfInstrument(r.instrument),
+        pending: planPending(l),
         cfar: summaryOf(latest?.run)?.cfar ?? null,
       }
     }),

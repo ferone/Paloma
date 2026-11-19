@@ -2088,7 +2088,7 @@ export function costAtRiskBlock(s: StrategyView, lineRuns: readonly StrategyLine
 }
 
 /** The plan's layer kinds in words. */
-const PLAN_LAYER_WORD: Record<PlanLayerKind, string> = { physical: 'physical', futures: 'futures lock', options: 'options' }
+const PLAN_LAYER_WORD: Record<PlanLayerKind, string> = { physical: 'physical', futures: 'futures hedge', options: 'options' }
 
 /**
  * Monthly plan (options program Stage 5): this month's to-dos with who moves each next; per line of the asset the priced
@@ -2101,7 +2101,7 @@ export function hedgePlanBlock(s: StrategyView): ContextBlock {
   const p = s.plan
   if (p.lines.length === 0 || p.lines.every((l) => l.runId == null)) return unavailableBlock(name, `No strategy run yet: ${STRATEGY_RUN_FIX}`)
   const kt = (t: number) => `${fixed(t / 1000, 1)} kt`
-  const todo = p.thisMonth.items.map((x) => `${label(x.line)} ${x.month}: ${RECOMMENDATION_ACTION_LABEL[x.action]} ${tonnes(x.tonnes)}${x.layer ? ` (${PLAN_LAYER_WORD[x.layer]})` : ''} — ${x.next.label}${x.premiumPhp != null ? `, premium ${php(x.premiumPhp)}` : ''}`)
+  const todo = p.thisMonth.items.map((x) => `${label(x.line)} ${x.month}: ${x.action == null ? `approval #${x.approvalId} (${x.title ?? tonnes(x.tonnes)})` : `${RECOMMENDATION_ACTION_LABEL[x.action]} ${tonnes(x.tonnes)}`}${x.layer ? ` (${PLAN_LAYER_WORD[x.layer]})` : ''} — ${x.next.label}${x.premiumPhp != null ? `, premium ${php(x.premiumPhp)}` : ''}`)
   const rows: Line[] = p.lines.map((l): Line => {
     const priced = l.rows.filter((r) => r.requirementT > 0).map((r) => `${r.month} ${pct(r.pricedPct)}${r.band ? `/${pct(r.band.targetPct)}` : ''}`)
     const acting = l.rows

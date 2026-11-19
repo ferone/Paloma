@@ -713,7 +713,7 @@ export interface PlanOption {
   capQuote: number | null
   floorQuote: number | null
   unit: string
-  /** Last trading day of the option (null when the book has none). */
+  /** Last trading day of the option: the book's, else the exchange calendar's for its root and month (null when neither knows it). */
   expiry: string | null
 }
 
@@ -753,6 +753,18 @@ export interface PlanAction {
   noHedgeReason: string | null
 }
 
+/** An open approval (submitted, escalated or approved, not yet executed) on a subject delivering in the month — linked to a card or not. */
+export interface PlanPending {
+  approvalId: number
+  state: ProcState
+  /** The book subject in one line ('Corn 30,000 t US CFR, basis +50, Apr ’27'). */
+  title: string
+  layer: PlanLayerKind
+  /** The month's tonnes of the subject (a contract's quantity; a hedge's linked share of its notional). */
+  tonnes: number
+  next: PlanNextStep
+}
+
 export interface HedgePlanRow {
   month: string
   monthsAhead: number
@@ -763,6 +775,8 @@ export interface HedgePlanRow {
   band: { minPct: number; targetPct: number; maxPct: number } | null
   layers: PlanLayers
   options: PlanOption[]
+  /** Open approvals delivering in the month, other than the action's own. */
+  pending: PlanPending[]
   action: PlanAction | null
 }
 
@@ -779,9 +793,14 @@ export interface HedgePlanLine {
 export interface HedgePlanToDo {
   line: ProcCommodityId
   month: string
-  recommendationId: number
+  /** The card behind the to-do; null for an open approval no card of the latest run links. */
+  recommendationId: number | null
+  approvalId: number | null
+  /** The book subject of an open approval no card links ('Corn 30,000 t US CFR, …'); null for a card's action. */
+  title: string | null
   layer: PlanLayerKind | null
-  action: RecommendationAction
+  /** The card's action; null for an open approval. */
+  action: RecommendationAction | null
   tonnes: number
   next: PlanNextStep
   /** Net option premium for the action (PHP); null for a lock or without an FX rate. */

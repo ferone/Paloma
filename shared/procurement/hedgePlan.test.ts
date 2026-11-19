@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_POLICY, lotTonnes, monthRange, type Contract, type Hedge, type ResolvedRequirement } from '../procurement'
+import { DEFAULT_POLICY, TRANSITIONS, lotTonnes, monthRange, type Contract, type Hedge, type ResolvedRequirement } from '../procurement'
 import { coverageLadder, type CoverageInputs } from './coverage'
 import { hedgePlan, nextStepOf, noHedgeReason, planLayers, planOptions, type PlanLineInput, type PlanRec } from './hedgePlan'
 
@@ -122,6 +122,9 @@ describe('planLayers: the ladder cell split by instrument', () => {
     expect(opts[0]).toMatchObject({ hedgeId: 'H-CALL', kind: 'call', capQuote: 480, floorQuote: null, unit: '¢/bu', expiry: '2027-02-19', notionalT: 100 * ZC })
     expect(opts[1]).toMatchObject({ hedgeId: 'H-COL-C', structureId: 'ST-1', kind: 'collar', capQuote: 500, floorQuote: 420, lots: 50 })
     expect(opts[1].coverT).toBeCloseTo(50 * ZC * 0.6, 6)
+    // A row booked before its expiry was stamped reads the exchange calendar (ZCH27: 19 Feb 2027).
+    const old = HEDGES.map((h) => (h.id === 'H-CALL' ? { ...h, optionExpiry: null } : h))
+    expect(planOptions(marOf(inputs({ hedges: old })), byId(old))[0].expiry).toBe('2027-02-19')
   })
 })
 
@@ -145,7 +148,7 @@ describe('hedgePlan: rows per delivery month, this month’s to-dos across them'
   const ladder = coverageLadder(inputs())
   const rec = (o: Partial<PlanRec> & Pick<PlanRec, 'id' | 'deliveryMonth'>): PlanRec => ({ action: 'layer', instrument: 'cfr_basis_fix_futures', tonnes: 10_000, text: 't', hedge: null, requiredTier: 'head_procurement', approvalId: null, ...o })
   const windows: Record<number, { from: string; to: string }> = { 1: { from: '2026-11-20', to: '2026-12-15' }, 2: { from: '2027-01-05', to: '2027-02-01' }, 3: { from: '2027-02-01', to: '2027-03-01' } }
-  const line = (recs: PlanRec[], approvals: PlanLineInput['approvals'] = new Map()): PlanLineInput => ({
+  const line = (recs: PlanRec[], approvals: PlanLineInput['approvals'] = new Map(), pending: PlanLineInput['pending'] = []): PlanLineInput => ({
     line: 'corn',
     cells: ladder.cells,
     hedges: HEDGES,
@@ -155,6 +158,7 @@ describe('hedgePlan: rows per delivery month, this month’s to-dos across them'
     submittable: (r) => r.tonnes > 0,
     approvals,
     ladderOf: (r) => (r.instrument === 'call' || r.instrument === 'collar' ? 'derivative' : 'physical'),
+    pending,
     cfar: null,
   })
 
@@ -168,9 +172,38 @@ describe('hedgePlan: rows per delivery month, this month’s to-dos across them'
     ])
     expect(plan.thisMonth.premiumPhp).toBeNull()
     const mar = plan.lines[0].rows.find((r) => r.month === '2027-03')!
-    expect(mar.action).toMatchObject({ layer: 'futures', dueNow: true, next: { label: 'Desk submits' } })
+    // A CFR basis contract grows the physical layer (bought on basis, priced as its futures are fixed).
+    expect(mar.action).toMatchObject({ layer: 'physical', dueNow: true, next: { label: 'Desk submits' } })
     // Lead ≥ 3 with tonnes and no comparison stored: said, not blank.
     expect(mar.action!.noHedgeReason).toContain('re-run the strategy')
+  })
+
+  it('an open approval no card links is on its delivery months and a to-do once, at its first; one a card links is the card’s', () => {
+    const pending: PlanLineInput['pending'] = [
+      { approval: { id: 1, state: 'submitted', ladder: 'physical', requiredTier: 'head_procurement', decidedBy: null }, title: 'Corn 60,000 t US FOB, Apr-2027', layer: 'physical', months: [{ month: '2027-04', tonnes: 60_000 }] },
+      { approval: { id: 9, state: 'approved', ladder: 'derivative', requiredTier: 'treasury', decidedBy: 'treasury' }, title: 'Corn ZCK27 collar', layer: 'options', months: [{ month: '2027-04', tonnes: 2_540 }, { month: '2027-05', tonnes: 2_540 }] },
+      { approval: { id: 40, state: 'submitted', ladder: 'physical', requiredTier: 'head_procurement', decidedBy: null }, title: 'linked', layer: 'physical', months: [{ month: '2027-06', tonnes: 10_000 }] },
+    ]
+    const plan = hedgePlan([line([rec({ id: 3, deliveryMonth: '2027-06', approvalId: 40 })], new Map([[40, { state: 'submitted', ladder: 'physical', requiredTier: 'head_procurement', decidedBy: null }]]), pending)], AS_OF, DEFAULT_POLICY)
+    const rows = plan.lines[0].rows
+    expect(rows.find((r) => r.month === '2027-04')!.pending.map((p) => [p.approvalId, p.tonnes, p.next.step])).toEqual([
+      [1, 60_000, 'approve'],
+      [9, 2_540, 'execute'],
+    ])
+    expect(rows.find((r) => r.month === '2027-05')!.pending.map((p) => p.approvalId)).toEqual([9])
+    expect(rows.find((r) => r.month === '2027-06')!.pending).toEqual([]) // the card's own approval
+    expect(plan.thisMonth.items.map((x) => [x.recommendationId, x.approvalId, x.month, x.next.label])).toEqual([
+      [3, 40, '2027-06', 'Head of Procurement, CFO or Risk Committee approves'],
+      [null, 1, '2027-04', 'Head of Procurement, CFO or Risk Committee approves'],
+      [null, 9, '2027-04', 'CFO or Risk Committee executes (not the Treasury, who approved)'],
+    ])
+  })
+
+  it('who acts is read off the transition table, never a copy of it', () => {
+    const approvers = (ladder: 'physical' | 'derivative') => TRANSITIONS.submitted.filter((t) => t.action === 'approve' && t.ladders?.includes(ladder)).flatMap((t) => t.personas)
+    for (const ladder of ['physical', 'derivative'] as const) expect(nextStepOf({ state: 'submitted', ladder, requiredTier: approvers(ladder)[0], decidedBy: null }, true).who).toEqual(approvers(ladder))
+    const executors = TRANSITIONS.approved.filter((t) => t.action === 'execute' && t.ladders?.includes('derivative')).flatMap((t) => t.personas)
+    expect(nextStepOf({ state: 'approved', ladder: 'derivative', requiredTier: 'treasury', decidedBy: 'risk_committee' }, true).who).toEqual(executors.filter((p) => p !== 'risk_committee'))
   })
 
   it('an option to-do carries its premium; the month total sums them; a near month says why no option was compared', () => {

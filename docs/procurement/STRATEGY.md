@@ -164,7 +164,7 @@ The three structures are priced on the same tonnes, σ, rate and option expiry (
 
 | Structure | Premium now | Worst case | Best case |
 |---|---|---|---|
-| Futures lock | none (margined) | the forward | the forward |
+| Lock (fix futures): a CFR basis contract, its futures fixed with the supplier | none | the forward | the forward |
 | Call capped at budget | the call's premium | budget leg + premium | no floor: a fall is passed on |
 | Zero-cost collar | about zero (the sold put is margined) | its cap | its floor (the put strike) |
 

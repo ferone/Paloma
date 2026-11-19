@@ -54,9 +54,9 @@ export function segmentsText(row: Pick<HedgePlanRow, 'layers' | 'requirementT' |
   return `${monthLabel(row.month)}: requirement ${fmtKt(row.requirementT)}${parts.length || short.length ? ` — ${[...parts, ...short].join(', ')}` : ''}`
 }
 
-export const LAYER_KIND_LABEL: Record<PlanLayerKind, string> = { physical: 'Physical', futures: 'Futures lock', options: 'Options' }
+export const LAYER_KIND_LABEL: Record<PlanLayerKind, string> = { physical: 'Physical', futures: 'Futures hedge', options: 'Options' }
 
-/** The action's short name: 'Layer 12.0 kt · Futures lock'. PURE. */
+/** The action's short name: 'Layer in 12.0 kt · Physical', 'Layer in 12.0 kt · Zero-cost collar'. PURE. */
 export function actionText(a: Pick<PlanAction, 'action' | 'tonnes' | 'layer' | 'hedge'>): string {
   const what = RECOMMENDATION_ACTION_LABEL[a.action]
   if (!(a.tonnes > 0)) return what
@@ -95,10 +95,12 @@ export function toDoGroups(items: readonly HedgePlanToDo[]): ToDoGroup[] {
     .sort((a, b) => rank(a.step) - rank(b.step) || a.label.localeCompare(b.label))
 }
 
-/** A to-do as one line: 'Corn · Mar-27: Layer 12.0 kt · Futures lock'. PURE. */
+/** A to-do as one line: a card's 'Corn · Mar ’27: Layer in 12.0 kt · Physical', an open approval's 'Corn · Apr ’27: approval #1, Corn 60,000 t US …'. PURE. */
 export function toDoText(x: HedgePlanToDo): string {
+  const head = `${PROC_COMMODITIES[x.line].short} · ${monthLabel(x.month)}: `
+  if (x.action == null) return `${head}approval #${x.approvalId}, ${x.title ?? `${fmtKt(x.tonnes)}`}`
   const how = x.layer ? ` · ${LAYER_KIND_LABEL[x.layer]}` : ''
-  return `${PROC_COMMODITIES[x.line].short} · ${monthLabel(x.month)}: ${RECOMMENDATION_ACTION_LABEL[x.action]} ${fmtKt(x.tonnes)}${how}`
+  return `${head}${RECOMMENDATION_ACTION_LABEL[x.action]} ${fmtKt(x.tonnes)}${how}`
 }
 
 /** The tab's headline: 'This month (Nov 2026): 3 things to do'. PURE. */

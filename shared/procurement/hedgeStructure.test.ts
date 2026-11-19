@@ -20,7 +20,7 @@ describe('evaluateStructures: lock, call and collar on one footing', () => {
     expect(call.expectedUsdT).toBeCloseTo(F, 6)
     expect(collar.expectedUsdT).toBeCloseTo(F, 6)
     // …and differ where it matters: the worst case, the floor, the cash now.
-    expect(lock).toMatchObject({ worstUsdT: F, bestUsdT: F, premiumUsdT: 0, margined: true })
+    expect(lock).toMatchObject({ worstUsdT: F, bestUsdT: F, premiumUsdT: 0, margined: false })
     expect(call.worstUsdT).toBeCloseTo(K + pricing.callPremiumUsdT, 9)
     expect(call).toMatchObject({ bestUsdT: null, margined: false })
     expect(collar.premiumUsdT).toBeCloseTo(0, 5)

@@ -1477,6 +1477,13 @@ const STRATEGY_CORN: StrategyView = {
         submittable: (r) => r.tonnes > 0 && r.instrument !== 'none',
         approvals: new Map(),
         ladderOf: (r) => (r.instrument === 'call' || r.instrument === 'collar' ? 'derivative' : 'physical'),
+        // The corn approvals still open, as the server reads them (views.ts planPending): the 60,000 t April contract awaiting its approver.
+        pending: APPROVALS.filter((a) => a.line === 'corn' && (a.state === 'submitted' || a.state === 'escalated' || a.state === 'approved')).flatMap((a) => {
+          const c = a.subjectType === 'contract' ? CONTRACTS.find((x) => x.id === a.subjectId) : undefined
+          const h = a.subjectType === 'hedge' ? HEDGE_INPUTS.find((x) => x.id === a.subjectId) : undefined
+          const months = c ? [{ month: c.deliveryMonth, tonnes: c.quantityT }] : h && h.instrument !== 'fx_forward' ? h.linkedMonths.map((m) => ({ month: m.month, tonnes: m.share * h.lots * lotTonnes(h.root) })) : []
+          return months.length ? [{ approval: { id: a.id, state: a.state, ladder: a.ladder, requiredTier: a.requiredTier, decidedBy: a.decidedBy }, title: a.title, layer: c ? ('physical' as const) : h?.instrument === 'futures' ? ('futures' as const) : ('options' as const), months }] : []
+        }),
         cfar: CFAR,
       },
     ],

@@ -22,6 +22,7 @@ import {
   HEDGE_ROOT_SPECS,
   PERSONA_LABEL,
   PROC_COMMODITIES,
+  TRANSITIONS,
   bandFor,
   isFxHedge,
   lotTonnes,
@@ -31,6 +32,7 @@ import {
   type CoverageCell,
   type Hedge,
   type Persona,
+  type ProcAction,
   type ProcCommodityId,
   type ProcPolicy,
   type ProcState,
@@ -38,6 +40,7 @@ import {
 import type { CfarView, HedgePlanLine, HedgePlanRow, HedgePlanToDo, HedgePlanView, PlanAction, PlanLayerKind, PlanLayers, PlanNextStep, PlanOption } from '../procurement-views.js'
 import { UNIVERSE } from '../universe.js'
 import { MIN_STRUCTURE_LEAD } from './hedgeStructure'
+import { optionExpiry } from './optionExpiry'
 import type { Recommendation, StrategyInstrument } from './strategy'
 
 /** What the plan reads of a stored recommendation (the server's StoredRecommendation is one). */
@@ -46,13 +49,12 @@ export type PlanRec = Pick<Recommendation, 'id' | 'deliveryMonth' | 'action' | '
 /** The months a plan shows (the strategy's twelve). */
 export const PLAN_MONTHS = 12
 
-/** The approvers of a ladder, junior first: an approval waits on its required tier and everyone above it. */
-const APPROVERS: Record<ApprovalLadder, readonly Persona[]> = {
-  physical: ['head_procurement', 'cfo', 'risk_committee'],
-  derivative: ['treasury', 'cfo', 'risk_committee'],
-}
-const ESCALATED: readonly Persona[] = ['cfo', 'risk_committee']
-const DERIVATIVE_EXECUTORS: readonly Persona[] = ['treasury', 'cfo', 'risk_committee']
+/** The personas the transition table lets take `action` from `state` on a ladder, in its order (junior first). */
+const personasFor = (state: ProcState, action: ProcAction, ladder: ApprovalLadder): Persona[] => [
+  ...new Set(TRANSITIONS[state].filter((t) => t.action === action && (t.ladders == null || t.ladders.includes(ladder))).flatMap((t) => t.personas)),
+]
+/** Whether the table forbids the approver to take the step (the four-eyes rule on a derivative's execute). */
+const notApprover = (state: ProcState, action: ProcAction, ladder: ApprovalLadder): boolean => TRANSITIONS[state].some((t) => t.action === action && (t.ladders == null || t.ladders.includes(ladder)) && t.requiresNotApprover === true)
 
 const names = (ps: readonly Persona[]): string => {
   const l = ps.map((p) => PERSONA_LABEL[p].replace(' (buyer)', ''))
@@ -71,17 +73,17 @@ export function nextStepOf(a: { state: ProcState | null; ladder: ApprovalLadder;
     case 'draft':
       return submittable || a.state === 'draft' ? { step: 'submit', who: ['desk'], label: 'Desk submits' } : { step: 'none', who: [], label: 'Nothing to submit' }
     case 'submitted': {
-      const who = fromTier(APPROVERS[a.ladder], a.requiredTier)
+      const who = fromTier(personasFor('submitted', 'approve', a.ladder), a.requiredTier)
       return { step: 'approve', who, label: `${names(who)} approves${advises}` }
     }
     case 'escalated': {
-      const who = fromTier(ESCALATED, a.requiredTier)
+      const who = fromTier(personasFor('escalated', 'approve', a.ladder), a.requiredTier)
       return { step: 'approve', who, label: `${names(who)} decides (escalated)${advises}` }
     }
     case 'approved': {
-      if (a.ladder === 'physical') return { step: 'execute', who: ['desk'], label: 'Desk executes' }
-      const who = DERIVATIVE_EXECUTORS.filter((p) => p !== a.decidedBy)
-      return { step: 'execute', who, label: `${names(who)} executes${a.decidedBy ? ` (not the ${PERSONA_LABEL[a.decidedBy]}, who approved)` : ''}` }
+      const fourEyes = notApprover('approved', 'execute', a.ladder) && a.decidedBy != null
+      const who = personasFor('approved', 'execute', a.ladder).filter((p) => !fourEyes || p !== a.decidedBy)
+      return { step: 'execute', who, label: `${names(who)} executes${fourEyes ? ` (not the ${PERSONA_LABEL[a.decidedBy!]}, who approved)` : ''}` }
     }
     case 'executed':
       return { step: 'done', who: [], label: 'Executed' }
@@ -90,9 +92,10 @@ export function nextStepOf(a: { state: ProcState | null; ladder: ApprovalLadder;
   }
 }
 
+/** The layer an action grows: a CFR basis contract is physical (bought on basis, then priced as its futures are fixed); only a futures hedge grows the futures layer. */
 const LAYER_OF: Record<StrategyInstrument, PlanLayerKind | null> = {
   physical_fixed: 'physical',
-  cfr_basis_fix_futures: 'futures',
+  cfr_basis_fix_futures: 'physical',
   futures: 'futures',
   call: 'options',
   collar: 'options',
@@ -169,7 +172,8 @@ export function planOptions(cell: CoverageCell, hedgeById: ReadonlyMap<string, H
       capQuote: bought.instrument === 'option_call' ? bought.strike : null,
       floorQuote: put?.strike ?? (bought.instrument === 'option_put' ? bought.strike : null),
       unit: unitOf(bought),
-      expiry: bought.optionExpiry ?? null,
+      // A row booked before the expiry was stamped (migration 088) reads the exchange calendar, as a booking would.
+      expiry: bought.optionExpiry ?? optionExpiry(bought.root, bought.contractMonth)?.lastTrade ?? null,
     })
   }
   return out
@@ -197,7 +201,16 @@ export interface PlanLineInput<R extends PlanRec = PlanRec> {
   submittable: (rec: R) => boolean
   approvals: ReadonlyMap<number, Pick<Approval, 'state' | 'ladder' | 'requiredTier' | 'decidedBy'>>
   ladderOf: (rec: R) => ApprovalLadder
+  /** The line's open approvals (submitted, escalated, approved) with their subject's delivery months. */
+  pending: readonly PlanPendingInput[]
   cfar: CfarView | null
+}
+
+export interface PlanPendingInput {
+  approval: Pick<Approval, 'id' | 'state' | 'ladder' | 'requiredTier' | 'decidedBy'>
+  title: string
+  layer: PlanLayerKind
+  months: readonly { month: string; tonnes: number }[]
 }
 
 function planAction<R extends PlanRec>(rec: R, cell: CoverageCell, i: PlanLineInput<R>, monthEndDay: string, policy: ProcPolicy): PlanAction {
@@ -244,6 +257,14 @@ export function hedgePlanLine<R extends PlanRec>(i: PlanLineInput<R>, asOf: stri
       band: cell.band ? { minPct: cell.band.minPct, targetPct: cell.band.targetPct, maxPct: cell.band.maxPct } : null,
       layers: planLayers(cell, hedgeById),
       options: planOptions(cell, hedgeById),
+      pending: i.pending
+        .filter((p) => p.approval.id !== rec?.approvalId)
+        .flatMap((p) => {
+          const tonnes = p.months.filter((m) => m.month === cell.month).reduce((s, m) => s + m.tonnes, 0)
+          if (!p.months.some((m) => m.month === cell.month)) return []
+          const a = p.approval
+          return [{ approvalId: a.id, state: a.state, title: p.title, layer: p.layer, tonnes, next: nextStepOf({ state: a.state, ladder: a.ladder, requiredTier: a.requiredTier, decidedBy: a.decidedBy }, true) }]
+        }),
       action: rec ? planAction(rec, cell, i, monthEndDay, policy) : null,
     }
   })
@@ -267,10 +288,20 @@ export function hedgePlan<R extends PlanRec>(inputs: readonly PlanLineInput<R>[]
   const lines = inputs.map((i) => hedgePlanLine(i, asOf, policy))
   const items: HedgePlanToDo[] = []
   for (const l of lines) {
+    const listed = new Set<number>()
     for (const r of l.rows) {
       const a = r.action
       if (a == null || !a.dueNow || !TODO_STEPS.has(a.next.step)) continue
-      items.push({ line: l.line, month: r.month, recommendationId: a.recommendationId, layer: a.layer, action: a.action, tonnes: a.tonnes, next: a.next, premiumPhp: a.layer === 'options' ? (a.hedge?.premiumPhpTotal ?? null) : null })
+      if (a.approvalId != null) listed.add(a.approvalId)
+      items.push({ line: l.line, month: r.month, recommendationId: a.recommendationId, approvalId: a.approvalId, title: null, layer: a.layer, action: a.action, tonnes: a.tonnes, next: a.next, premiumPhp: a.layer === 'options' ? (a.hedge?.premiumPhpTotal ?? null) : null })
+    }
+    // An open approval no card links waits on someone too: once, at its first delivery month.
+    for (const r of l.rows) {
+      for (const p of r.pending) {
+        if (listed.has(p.approvalId) || !TODO_STEPS.has(p.next.step)) continue
+        listed.add(p.approvalId)
+        items.push({ line: l.line, month: r.month, recommendationId: null, approvalId: p.approvalId, title: p.title, layer: p.layer, action: null, tonnes: p.tonnes, next: p.next, premiumPhp: null })
+      }
     }
   }
   const premiums = items.map((x) => x.premiumPhp).filter((x): x is number => x != null)

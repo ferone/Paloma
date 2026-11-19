@@ -24,7 +24,7 @@ import { black76Call } from './black76'
 export type StructureKind = 'lock' | 'call' | 'collar'
 /** Months nearer than this are bought physical at a fixed price (the lead rule): no structure is compared. */
 export const MIN_STRUCTURE_LEAD = 3
-export const STRUCTURE_LABEL: Record<StructureKind, string> = { lock: 'Futures lock', call: 'Call (cap)', collar: 'Zero-cost collar' }
+export const STRUCTURE_LABEL: Record<StructureKind, string> = { lock: 'Lock (fix futures)', call: 'Call (cap)', collar: 'Zero-cost collar' }
 
 /** z of the 90th percentile of a standard normal. */
 const Z90 = 1.2815515655446004
@@ -72,7 +72,7 @@ export interface StructureMetrics {
   p90UsdT: number
   /** Effective cost if prices fall 1σ, stay flat, rise 1σ by expiry. */
   scenarios: { downUsdT: number; flatUsdT: number; upUsdT: number }
-  /** A sold leg: margin is called on it (a lock's futures too). */
+  /** A sold leg: margin is called on it. The lock is fixed through the basis contract with the supplier (physical ladder), not an exchange position: not margined. */
   margined: boolean
 }
 
@@ -99,7 +99,7 @@ export function evaluateStructures(p: StructurePricing, outlook: Outlook, allowe
     const why = missing ?? (allowed[kind] ? null : `the band does not allow a ${STRUCTURE_LABEL[kind].toLowerCase()}`)
     return { kind, available: why == null, unavailable: why, premiumUsdT: premium, worstUsdT: worst, bestUsdT: best, expectedUsdT: expected, p90UsdT: effective(kind, q90, p), scenarios: scen(kind), margined }
   }
-  const lock = metric('lock', p.forwardUsdT, 0, p.forwardUsdT, p.forwardUsdT, true, null)
+  const lock = metric('lock', p.forwardUsdT, 0, p.forwardUsdT, p.forwardUsdT, false, null)
   const call = metric('call', m - callOn(m, K, s) + p.callPremiumUsdT, p.callPremiumUsdT, K + p.callPremiumUsdT, null, false, null)
   const net = (p.collarCallPremiumUsdT ?? 0) - (p.putPremiumUsdT ?? 0)
   const Kp = p.putStrikeUsdT ?? 0

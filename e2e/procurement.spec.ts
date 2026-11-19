@@ -352,13 +352,15 @@ test.describe('procurement', () => {
     const row = page.getByRole('row').filter({ has: page.getByText(`#${id}`, { exact: true }) })
 
     if (approval.state === 'submitted') {
-      // Head of Procurement: off the derivative chain — no button, the server's sentence, and the API refuses the approval.
+      // Head of Procurement (the Procurement Director): off the derivative chain — no decision, only Advise (options program
+      // Stage 3), the row saying so, and the API refuses the approval.
       await pickPersona(page, 'head_procurement', 'Head of Procurement')
       const head = await approvalAs(page, id, 'head_procurement')
       expect(head.allowedActions).toEqual([])
       expect(head.blockedReason, 'the Head reads why it cannot act').toBeTruthy()
-      await expect(row).toContainText(head.blockedReason!)
-      await expect(row.locator('button')).toHaveCount(0)
+      await expect(row).toContainText('Advice asked: no derivative authority')
+      await expect(row.getByRole('button', { name: 'Advise' })).toBeVisible()
+      await expect(row.getByRole('button', { name: /^(Approve|Reject|Escalate|Execute)$/ })).toHaveCount(0)
       const headRefused = await page.request.post(`/api/procurement/approvals/${id}/approve`, { headers: { 'X-Persona': 'head_procurement' }, data: { reason: 'e2e: no derivative authority' } })
       expect(headRefused.status()).toBe(403)
       expect(await headRefused.json()).toMatchObject({ error: 'persona_not_allowed', ladder: 'derivative', message: head.blocked.approve })

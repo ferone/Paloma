@@ -985,9 +985,13 @@ describe('StrategyPage · Monthly plan', () => {
     const registry = renderPage('plan')
     const plan = corn.plan
     const head = await panel(ph.thisMonthTitle(plan))
-    expect(ph.thisMonthTitle(plan)).toBe('This month (Nov 2026): 1 thing to do')
+    expect(ph.thisMonthTitle(plan)).toBe('This month (Nov 2026): 2 things to do')
     const desk = within(head).getByRole('region', { name: 'Desk submits' })
     expect(desk).toHaveTextContent(ph.toDoText(plan.thisMonth.items[0]))
+    // The April contract awaiting approval is a to-do though no card of the run links it, under its approvers.
+    const approval = plan.thisMonth.items.find((x) => x.recommendationId == null)!
+    expect(approval).toMatchObject({ approvalId: 1, month: '2027-04' })
+    expect(within(head).getByRole('region', { name: approval.next.label })).toHaveTextContent('Corn · Apr ’27: approval #1, Corn 60,000 t US Gulf FOB')
     expect(within(head).getByText(/Option premium due this month/)).toHaveTextContent('none')
     const table = screen.getByRole('table', { name: 'Monthly plan, Yellow corn' })
     expect(within(table).getAllByRole('row')).toHaveLength(1 + plan.lines[0].rows.length)
@@ -997,7 +1001,7 @@ describe('StrategyPage · Monthly plan', () => {
     // The month compared: the lock picked, the call and the collar beside it.
     const compared = screen.getByRole('table', { name: 'Structures compared' })
     const rows = within(compared).getAllByRole('row').slice(1)
-    expect(rows.map((r) => r.querySelector('th')?.textContent)).toEqual(['Futures lockPicked', 'Call (cap)', 'Zero-cost collar'])
+    expect(rows.map((r) => r.querySelector('th')?.textContent)).toEqual(['Lock (fix futures)Picked', 'Call (cap)', 'Zero-cost collar'])
     expect(rows[0]).toHaveAttribute('aria-current', 'true')
     expect(screen.getByText('No option is booked on these months.')).toBeInTheDocument()
     expect(registry.getSnapshot().find((e) => e.layer === 'page')).toMatchObject({ label: 'Strategy — Corn · Monthly plan', summary: expect.stringContaining('Monthly plan: rows are delivery months') })
@@ -1023,7 +1027,7 @@ describe('StrategyPage · Monthly plan', () => {
     const action = { ...row.action!, instrument: 'collar' as const, layer: 'options' as const, hedge, state: 'submitted' as const, approvalId: 77, ladder: 'derivative' as const, next: { ...next, who: [...next.who] } }
     const option = { hedgeId: 'DEMO-HG-0009', structureId: 'ST-0001', kind: 'collar' as const, root: 'ZC' as const, contractMonth: '2027-03', status: 'open' as const, lots: 40, notionalT: 40 * 127.006, coverT: 40 * 127.006 * 0.66, capQuote: 495.5, floorQuote: 430.25, unit: '¢/bu', expiry: '2027-02-19' }
     const rows = base.lines[0].rows.map((r) => (r.month === '2027-03' ? { ...r, action, options: [option] } : r))
-    served.corn = demoView({ plan: { ...base, lines: [{ ...base.lines[0], rows }], thisMonth: { items: [{ line: 'corn', month: '2027-03', recommendationId: action.recommendationId, layer: 'options', action: action.action, tonnes: action.tonnes, next: action.next, premiumPhp: 0 }], premiumPhp: 0 } } })
+    served.corn = demoView({ plan: { ...base, lines: [{ ...base.lines[0], rows }], thisMonth: { items: [{ line: 'corn', month: '2027-03', recommendationId: action.recommendationId, approvalId: 77, title: null, layer: 'options', action: action.action, tonnes: action.tonnes, next: action.next, premiumPhp: 0 }], premiumPhp: 0 } } })
     renderPage('plan')
     const head = await panel('This month (Nov 2026): 1 thing to do')
     expect(within(head).getByRole('region', { name: next.label })).toHaveTextContent('Corn · Mar ’27: Layer in 12.0 kt · Options')

@@ -166,7 +166,7 @@ function vocabularyFor(key: string, path: string): Vocabulary | null {
     case 'derivative':
       return under(/\.doa\.chains\./) ? PERSONAS : null
     case 'state':
-      return under(/(approvals|recommendations|decisions)\[\d+\]\.state$|\.(before|after)\.state$/) ? PROC_STATES : FIGURE_STATES
+      return under(/(approvals|recommendations|decisions|pending)\[\d+\]\.state$|\.(before|after|action)\.state$/) ? PROC_STATES : FIGURE_STATES
     case 'status':
       return under(/contracts\[/) ? CONTRACT_STATUSES : under(/hedges\[/) ? HEDGE_STATUSES : under(/cells\[|coverageGap\[/) ? COVERAGE_STATUSES : null
     case 'policyStatus':

@@ -732,6 +732,7 @@ describe('the provider on the seeded demo database', () => {
   })
 
   it('every line of a multi-line asset has its own rows: its requirement with its cover, its run head, and its featured card with the strongest case against', () => {
+    let planned = 0
     for (const asset of ['wheat', 'sugar'] as const) {
       const lines = commoditiesForAsset(asset)
       for (const route of [ROUTES.requirements, ROUTES.strategy]) {
@@ -759,7 +760,9 @@ describe('the provider on the seeded demo database', () => {
       const rows = bodyOf(plan)
       expect(rows.some((r) => r.startsWith('This month: ')), asset).toBe(true)
       for (const line of lines) expect(rows.some((r) => r.startsWith(`${labelOf(line)} (`)), `plan ${line}`).toBe(true)
+      planned++
     }
+    expect(planned, 'an asset with a strategy run reaches the plan rows').toBeGreaterThan(0)
   })
 
   it('Seasonality & windows and Cost at risk read every line, each from its own latest strategy run; Landed cost stays the line in focus the page serves', () => {

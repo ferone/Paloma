@@ -1485,10 +1485,12 @@ const STRATEGY_CORN: StrategyView = {
           return months.length ? [{ approval: { id: a.id, state: a.state, ladder: a.ladder, requiredTier: a.requiredTier, decidedBy: a.decidedBy }, title: a.title, layer: c ? ('physical' as const) : h?.instrument === 'futures' ? ('futures' as const) : ('options' as const), months }] : []
         }),
         cfar: CFAR,
+        optionMarks: new Map(),
       },
     ],
     ASOF,
     POLICY,
+    { today: ASOF, warnDays: 10, usdPhp: BUDGET_FX },
   ),
   provenance: prov('proc_strategy_runs #14 (2026-11-06) over coverage ladder v1 and forecast run #12', true),
 }

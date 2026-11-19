@@ -508,6 +508,8 @@
     "asOf": "2026-11-06",
     "plan": {
       "asOf": "2026-11-06",
+      "today": "2026-11-06",
+      "expiries": [],
       "month": "2026-11",
       "lines": [
         {
@@ -526,6 +528,7 @@
               "layers": { "inventoryT": 0, "physicalT": 62000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 24400, "netShortT": 0 },
               "options": [],
               "pending": [],
+              "unwind": null,
               "action": {
                 "recommendationId": 101,
                 "action": "layer",
@@ -544,7 +547,7 @@
                 "noHedgeReason": null
               }
             },
-            { "month": "2027-04", "monthsAhead": 5, "bucket": "M5-6", "requirementT": 85500, "priceProtectedT": 12000, "pricedPct": 14.0350877193, "band": { "minPct": 50, "targetPct": 65, "maxPct": 85 }, "layers": { "inventoryT": 0, "physicalT": 12000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 73500, "netShortT": 0 }, "options": [], "pending": [{ "approvalId": 1, "state": "submitted", "title": "Corn 60,000 t US Gulf FOB, ZCK27 + $59.5/t, Apr-2027", "layer": "physical", "tonnes": 60000, "next": { "step": "approve", "who": ["cfo", "risk_committee"], "label": "CFO or Risk Committee approves" } }], "action": null }
+            { "month": "2027-04", "monthsAhead": 5, "bucket": "M5-6", "requirementT": 85500, "priceProtectedT": 12000, "pricedPct": 14.0350877193, "band": { "minPct": 50, "targetPct": 65, "maxPct": 85 }, "layers": { "inventoryT": 0, "physicalT": 12000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 73500, "netShortT": 0 }, "options": [], "pending": [{ "approvalId": 1, "state": "submitted", "title": "Corn 60,000 t US Gulf FOB, ZCK27 + $59.5/t, Apr-2027", "layer": "physical", "tonnes": 60000, "next": { "step": "approve", "who": ["cfo", "risk_committee"], "label": "CFO or Risk Committee approves" } }], "unwind": null, "action": null }
           ],
           "cfar": { "beforeCfar95Php": 3260923642.94, "afterCfar95Php": 3201788911.01, "linear": true },
           "notes": []
@@ -1078,6 +1081,8 @@
     },
     "plan": {
       "asOf": "2026-11-06",
+      "today": "2026-11-06",
+      "expiries": [],
       "month": "2026-11",
       "lines": [
         {
@@ -1085,10 +1090,10 @@
           "runId": 14,
           "runAsOf": "2026-11-06",
           "rows": [
-            { "month": "2026-11", "monthsAhead": 0, "bucket": "M0-2", "requirementT": 96300, "priceProtectedT": 90000, "pricedPct": 93.4579439252, "band": { "minPct": 90, "targetPct": 100, "maxPct": 105 }, "layers": { "inventoryT": 90000, "physicalT": 0, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 6300, "netShortT": 0 }, "options": [], "pending": [], "action": null },
-            { "month": "2026-12", "monthsAhead": 1, "bucket": "M0-2", "requirementT": 94500, "priceProtectedT": 87000, "pricedPct": 92.0634920635, "band": { "minPct": 90, "targetPct": 100, "maxPct": 105 }, "layers": { "inventoryT": 0, "physicalT": 87000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 7500, "netShortT": 0 }, "options": [], "pending": [], "action": null },
-            { "month": "2027-01", "monthsAhead": 2, "bucket": "M0-2", "requirementT": 87300, "priceProtectedT": 45000, "pricedPct": 51.5463917526, "band": { "minPct": 90, "targetPct": 100, "maxPct": 105 }, "layers": { "inventoryT": 0, "physicalT": 45000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 42300, "netShortT": 0 }, "options": [], "pending": [], "action": null },
-            { "month": "2027-02", "monthsAhead": 3, "bucket": "M3-4", "requirementT": 85500, "priceProtectedT": 61550.8607179, "pricedPct": 71.9893107812, "band": { "minPct": 70, "targetPct": 85, "maxPct": 100 }, "layers": { "inventoryT": 0, "physicalT": 42500, "futuresT": 19050.8607179, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 7500, "openT": 23949.1392821, "netShortT": 0 }, "options": [], "pending": [], "action": null },
+            { "month": "2026-11", "monthsAhead": 0, "bucket": "M0-2", "requirementT": 96300, "priceProtectedT": 90000, "pricedPct": 93.4579439252, "band": { "minPct": 90, "targetPct": 100, "maxPct": 105 }, "layers": { "inventoryT": 90000, "physicalT": 0, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 6300, "netShortT": 0 }, "options": [], "pending": [], "unwind": null, "action": null },
+            { "month": "2026-12", "monthsAhead": 1, "bucket": "M0-2", "requirementT": 94500, "priceProtectedT": 87000, "pricedPct": 92.0634920635, "band": { "minPct": 90, "targetPct": 100, "maxPct": 105 }, "layers": { "inventoryT": 0, "physicalT": 87000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 7500, "netShortT": 0 }, "options": [], "pending": [], "unwind": null, "action": null },
+            { "month": "2027-01", "monthsAhead": 2, "bucket": "M0-2", "requirementT": 87300, "priceProtectedT": 45000, "pricedPct": 51.5463917526, "band": { "minPct": 90, "targetPct": 100, "maxPct": 105 }, "layers": { "inventoryT": 0, "physicalT": 45000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 42300, "netShortT": 0 }, "options": [], "pending": [], "unwind": null, "action": null },
+            { "month": "2027-02", "monthsAhead": 3, "bucket": "M3-4", "requirementT": 85500, "priceProtectedT": 61550.8607179, "pricedPct": 71.9893107812, "band": { "minPct": 70, "targetPct": 85, "maxPct": 100 }, "layers": { "inventoryT": 0, "physicalT": 42500, "futuresT": 19050.8607179, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 7500, "openT": 23949.1392821, "netShortT": 0 }, "options": [], "pending": [], "unwind": null, "action": null },
             {
               "month": "2027-03",
               "monthsAhead": 4,
@@ -1100,6 +1105,7 @@
               "layers": { "inventoryT": 0, "physicalT": 62000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 24400, "netShortT": 0 },
               "options": [],
               "pending": [],
+              "unwind": null,
               "action": {
                 "recommendationId": 101,
                 "action": "layer",
@@ -1134,11 +1140,11 @@
                 "noHedgeReason": null
               }
             },
-            { "month": "2027-04", "monthsAhead": 5, "bucket": "M5-6", "requirementT": 85500, "priceProtectedT": 12000, "pricedPct": 14.0350877193, "band": { "minPct": 50, "targetPct": 65, "maxPct": 85 }, "layers": { "inventoryT": 0, "physicalT": 12000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 73500, "netShortT": 0 }, "options": [], "pending": [{ "approvalId": 1, "state": "submitted", "title": "Corn 60,000 t US Gulf FOB, ZCK27 + $59.5/t, Apr-2027", "layer": "physical", "tonnes": 60000, "next": { "step": "approve", "who": ["cfo", "risk_committee"], "label": "CFO or Risk Committee approves" } }], "action": null },
-            { "month": "2027-05", "monthsAhead": 6, "bucket": "M5-6", "requirementT": 85500, "priceProtectedT": 44000, "pricedPct": 51.4619883041, "band": { "minPct": 50, "targetPct": 65, "maxPct": 85 }, "layers": { "inventoryT": 0, "physicalT": 44000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 41500, "netShortT": 0 }, "options": [], "pending": [], "action": null },
-            { "month": "2027-06", "monthsAhead": 7, "bucket": "M7-9", "requirementT": 87300, "priceProtectedT": 30000, "pricedPct": 34.3642611684, "band": { "minPct": 30, "targetPct": 45, "maxPct": 70 }, "layers": { "inventoryT": 0, "physicalT": 30000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 57300, "netShortT": 0 }, "options": [], "pending": [], "action": null },
-            { "month": "2027-07", "monthsAhead": 8, "bucket": "M7-9", "requirementT": 90000, "priceProtectedT": 9000, "pricedPct": 10, "band": { "minPct": 30, "targetPct": 45, "maxPct": 70 }, "layers": { "inventoryT": 0, "physicalT": 9000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 81000, "netShortT": 0 }, "options": [], "pending": [], "action": null },
-            { "month": "2027-08", "monthsAhead": 9, "bucket": "M7-9", "requirementT": 91800, "priceProtectedT": 30000, "pricedPct": 32.6797385621, "band": { "minPct": 30, "targetPct": 45, "maxPct": 70 }, "layers": { "inventoryT": 0, "physicalT": 30000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 61800, "netShortT": 0 }, "options": [], "pending": [], "action": null },
+            { "month": "2027-04", "monthsAhead": 5, "bucket": "M5-6", "requirementT": 85500, "priceProtectedT": 12000, "pricedPct": 14.0350877193, "band": { "minPct": 50, "targetPct": 65, "maxPct": 85 }, "layers": { "inventoryT": 0, "physicalT": 12000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 73500, "netShortT": 0 }, "options": [], "pending": [{ "approvalId": 1, "state": "submitted", "title": "Corn 60,000 t US Gulf FOB, ZCK27 + $59.5/t, Apr-2027", "layer": "physical", "tonnes": 60000, "next": { "step": "approve", "who": ["cfo", "risk_committee"], "label": "CFO or Risk Committee approves" } }], "unwind": null, "action": null },
+            { "month": "2027-05", "monthsAhead": 6, "bucket": "M5-6", "requirementT": 85500, "priceProtectedT": 44000, "pricedPct": 51.4619883041, "band": { "minPct": 50, "targetPct": 65, "maxPct": 85 }, "layers": { "inventoryT": 0, "physicalT": 44000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 41500, "netShortT": 0 }, "options": [], "pending": [], "unwind": null, "action": null },
+            { "month": "2027-06", "monthsAhead": 7, "bucket": "M7-9", "requirementT": 87300, "priceProtectedT": 30000, "pricedPct": 34.3642611684, "band": { "minPct": 30, "targetPct": 45, "maxPct": 70 }, "layers": { "inventoryT": 0, "physicalT": 30000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 57300, "netShortT": 0 }, "options": [], "pending": [], "unwind": null, "action": null },
+            { "month": "2027-07", "monthsAhead": 8, "bucket": "M7-9", "requirementT": 90000, "priceProtectedT": 9000, "pricedPct": 10, "band": { "minPct": 30, "targetPct": 45, "maxPct": 70 }, "layers": { "inventoryT": 0, "physicalT": 9000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 81000, "netShortT": 0 }, "options": [], "pending": [], "unwind": null, "action": null },
+            { "month": "2027-08", "monthsAhead": 9, "bucket": "M7-9", "requirementT": 91800, "priceProtectedT": 30000, "pricedPct": 32.6797385621, "band": { "minPct": 30, "targetPct": 45, "maxPct": 70 }, "layers": { "inventoryT": 0, "physicalT": 30000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 61800, "netShortT": 0 }, "options": [], "pending": [], "unwind": null, "action": null },
             {
               "month": "2027-09",
               "monthsAhead": 10,
@@ -1150,6 +1156,7 @@
               "layers": { "inventoryT": 0, "physicalT": 15000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 79500, "netShortT": 0 },
               "options": [],
               "pending": [],
+              "unwind": null,
               "action": { "recommendationId": 102, "action": "wait", "instrument": "none", "layer": null, "tonnes": 0, "window": { "from": "2026-11-11", "to": "2026-11-30" }, "dueNow": false, "text": "Wait on Sep-2027: cover sits at the band minimum, the harvest-low window favours later buying, and the WASDE-677 release blackout clips the 15 kt the model proposed to zero. Re-assess after WASDE-677 (11-Nov) and the COT (16-Nov).", "approvalId": null, "state": null, "ladder": "physical", "requiredTier": "head_procurement", "next": { "step": "none", "who": [], "label": "Nothing to submit" }, "hedge": null, "noHedgeReason": null }
             }
           ],

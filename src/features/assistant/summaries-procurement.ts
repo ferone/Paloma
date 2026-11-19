@@ -28,6 +28,7 @@ import {
 import { FVA_STEPS, MIN_SCORED_ORIGINS, OUTLOOK_HEADLINE_BUCKET, priceRunLine, validationStatus, type LeaderboardRow, type ValidationStatus } from '@shared/procurement/forecast'
 import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL, reachableCoverage, type EvidenceChip } from '@shared/procurement/strategy'
 import { STRUCTURE_LABEL } from '@shared/procurement/hedgeStructure'
+import { EXPIRY_ACTION_LABEL } from '@shared/procurement/optionLifecycle'
 import * as ph from '../procurement/pages/plan-helpers'
 import { plainRemedies, plainReportText } from '../procurement/remedies'
 import type {
@@ -1600,6 +1601,7 @@ function strategyCfarText(d: StrategyView): string {
 export function strategyPlanText(d: StrategyView, roomBytes: number): string[] {
   const p = d.plan
   const out = [`Monthly plan: rows are delivery months; "this month" is ${p.month}, the as-of's calendar month. ${ph.thisMonthTitle(p)}; option premium due this month ${p.thisMonth.premiumPhp == null ? 'none' : fmtPhpCompact(p.thisMonth.premiumPhp)}.`]
+  if (p.expiries.length) out.push(`Expiry watch: ${within(p.expiries.map((e) => `${e.kind} ${e.hedgeId} ${e.contractMonth} expires ${e.watch.expiry}: ${EXPIRY_ACTION_LABEL[e.watch.action].toLowerCase()} — ${e.watch.why}`), 900, '; ', 'option')}.`)
   for (const g of ph.toDoGroups(p.thisMonth.items)) out.push(`${g.label}: ${within(g.items.map((x) => `${ph.toDoText(x)}${x.premiumPhp != null ? ` (premium ${fmtPhpCompact(x.premiumPhp)})` : ''}`), 600, '; ', 'item')}.`)
   // A few characters here take three bytes (’, —, ₱): the character budget keeps 15 % of slack for them.
   const perLine = Math.max(400, Math.floor((roomBytes - utf8(out.join('\n'))) / Math.max(1, p.lines.length) / 1.15))

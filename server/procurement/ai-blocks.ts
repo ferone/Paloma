@@ -2120,6 +2120,7 @@ export function hedgePlanBlock(s: StrategyView): ContextBlock {
     `MODELED: rows are delivery months; this month is ${p.month}. Layers count options at their delta, as the coverage ladder does. Options are approved and executed by Treasury, the CFO or the Risk Committee (never the one who approved); the Head of Procurement advises.`,
     { text: `This month: ${todo.length ? todo.join('; ') : 'nothing to do'}; option premium due ${p.thisMonth.premiumPhp == null ? 'none' : php(p.thisMonth.premiumPhp)}.`, keep: 'row' },
     ...rows,
+    { text: `Expiry watch: ${p.expiries.length ? p.expiries.map((e) => `${label(e.line)} ${e.kind} ${e.hedgeId}: ${e.watch.why}; ${e.next.label}`).join(' | ') : 'no open option'}.`, keep: 'row' },
     { text: `Options booked: ${options.length ? options.join('; ') : 'none'}.`, keep: 'detail' },
   ]
   return presentBlock(name, assetScope(s.asset, s.lines), p.asOf, body)

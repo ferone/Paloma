@@ -37,7 +37,8 @@ import {
   type ProcPolicy,
   type ProcState,
 } from '../procurement.js'
-import type { CfarView, HedgePlanLine, HedgePlanRow, HedgePlanToDo, HedgePlanView, PlanAction, PlanLayerKind, PlanLayers, PlanNextStep, PlanOption } from '../procurement-views.js'
+import type { CfarView, HedgePlanLine, HedgePlanRow, HedgePlanToDo, HedgePlanView, PlanAction, PlanExpiry, PlanLayerKind, PlanLayers, PlanNextStep, PlanOption } from '../procurement-views.js'
+import { EXPIRY_ACTION_LABEL, expiryWatch, type ExpiryLeg } from './optionLifecycle'
 import { UNIVERSE } from '../universe.js'
 import { MIN_STRUCTURE_LEAD } from './hedgeStructure'
 import { optionExpiry } from './optionExpiry'
@@ -174,6 +175,7 @@ export function planOptions(cell: CoverageCell, hedgeById: ReadonlyMap<string, H
       unit: unitOf(bought),
       // A row booked before the expiry was stamped (migration 088) reads the exchange calendar, as a booking would.
       expiry: bought.optionExpiry ?? optionExpiry(bought.root, bought.contractMonth)?.lastTrade ?? null,
+      watch: null,
     })
   }
   return out
@@ -204,6 +206,21 @@ export interface PlanLineInput<R extends PlanRec = PlanRec> {
   /** The line's open approvals (submitted, escalated, approved) with their subject's delivery months. */
   pending: readonly PlanPendingInput[]
   cfar: CfarView | null
+  /** Per option leg id: its contract's settle today, its modeled value now (quote unit) and who approved it. */
+  optionMarks: ReadonlyMap<string, OptionMark>
+}
+
+export interface OptionMark {
+  settle: { quote: number; date: string } | null
+  valueQuote: number | null
+  decidedBy: Persona | null
+}
+
+/** What the expiry decisions are judged with: today, the policy's warn days, the PHP rate. */
+export interface PlanClock {
+  today: string
+  warnDays: number
+  usdPhp: number | null
 }
 
 export interface PlanPendingInput {
@@ -241,7 +258,7 @@ function planAction<R extends PlanRec>(rec: R, cell: CoverageCell, i: PlanLineIn
 }
 
 /** One line's plan. PURE. */
-export function hedgePlanLine<R extends PlanRec>(i: PlanLineInput<R>, asOf: string, policy: ProcPolicy): HedgePlanLine {
+export function hedgePlanLine<R extends PlanRec>(i: PlanLineInput<R>, asOf: string, policy: ProcPolicy, clock: PlanClock | null = null): HedgePlanLine & { expiries: PlanExpiry[] } {
   const hedgeById = new Map(i.hedges.map((h) => [h.id, h]))
   const recByMonth = new Map(i.recs.map((r) => [r.deliveryMonth, r]))
   const monthEndDay = monthEnd(asOf.slice(0, 7))
@@ -265,9 +282,12 @@ export function hedgePlanLine<R extends PlanRec>(i: PlanLineInput<R>, asOf: stri
           const a = p.approval
           return [{ approvalId: a.id, state: a.state, title: p.title, layer: p.layer, tonnes, next: nextStepOf({ state: a.state, ladder: a.ladder, requiredTier: a.requiredTier, decidedBy: a.decidedBy }, true) }]
         }),
+      unwind: unwindOf(cell, hedgeById),
       action: rec ? planAction(rec, cell, i, monthEndDay, policy) : null,
     }
   })
+  const expiries = clock ? lineExpiries(i, rows, hedgeById, clock) : []
+  for (const r of rows) for (const o of r.options) o.watch = expiries.find((e) => e.hedgeId === o.hedgeId)?.watch ?? null
   const notes: string[] = []
   if (i.run == null) notes.push(`No strategy run yet for ${PROC_COMMODITIES[i.line].label}: the rows show the book only`)
   return {
@@ -277,7 +297,64 @@ export function hedgePlanLine<R extends PlanRec>(i: PlanLineInput<R>, asOf: stri
     rows,
     cfar: i.cfar ? { beforeCfar95Php: i.cfar.before.cfar95Php, afterCfar95Php: i.cfar.after?.cfar95Php ?? null, linear: true } : null,
     notes,
+    expiries,
   }
+}
+
+/** Who decides at an option's expiry: Treasury, the CFO or the Risk Committee, never the persona that approved it. PURE. */
+export function expiryStepOf(decidedBy: Persona | null): PlanNextStep {
+  const exec = nextStepOf({ state: 'approved', ladder: 'derivative', requiredTier: 'treasury', decidedBy }, true)
+  return { step: 'execute', who: exec.who, label: `${names(exec.who)} decides at expiry${decidedBy && exec.who.length < 3 ? ` (not the ${PERSONA_LABEL[decidedBy]}, who approved)` : ''}` }
+}
+
+/**
+ * Each OPEN option of the line (a collar as one) with its expiry decision (optionLifecycle.ts): the tonnes still open in
+ * the months it protects are their requirement less stock, physical and futures (options left out). An approved option
+ * not yet executed is not a position, and gets none. PURE.
+ */
+function lineExpiries<R extends PlanRec>(i: PlanLineInput<R>, rows: readonly HedgePlanRow[], hedgeById: ReadonlyMap<string, Hedge>, clock: PlanClock): PlanExpiry[] {
+  const seen = new Map<string, { o: PlanOption; months: string[] }>()
+  for (const r of rows) for (const o of r.options) {
+    const hit = seen.get(o.hedgeId)
+    if (hit) hit.months.push(r.month)
+    else seen.set(o.hedgeId, { o, months: [r.month] })
+  }
+  const out: PlanExpiry[] = []
+  for (const { o, months } of seen.values()) {
+    const bought = hedgeById.get(o.hedgeId)
+    if (bought == null || bought.status !== 'open' || o.expiry == null) continue
+    const group = bought.structureId ? i.hedges.filter((h) => h.structureId === bought.structureId && h.status === 'open') : [bought]
+    const legs: ExpiryLeg[] = group.filter((h) => h.strike != null).map((h) => ({ id: h.id, kind: h.instrument === 'option_put' ? 'put' : 'call', side: h.side, strike: h.strike!, premium: h.premium, lots: h.lots }))
+    const mark = i.optionMarks.get(bought.id)
+    const openT = rows.filter((r) => months.includes(r.month)).reduce((s, r) => s + Math.max(0, r.requirementT - r.layers.inventoryT - r.layers.physicalT - Math.max(0, r.layers.futuresT)), 0)
+    const watch = expiryWatch({
+      legs,
+      expiry: o.expiry,
+      today: clock.today,
+      warnDays: clock.warnDays,
+      settle: mark?.settle ?? null,
+      valueQuote: Object.fromEntries(legs.map((l) => [l.id, i.optionMarks.get(l.id)?.valueQuote ?? null])),
+      pointValue: HEDGE_ROOT_SPECS[bought.root].pointValue,
+      usdPhp: clock.usdPhp,
+      openT,
+      unit: o.unit,
+    })
+    out.push({ line: i.line, hedgeId: o.hedgeId, structureId: o.structureId, kind: o.kind, root: o.root, contractMonth: o.contractMonth, lots: o.lots, capQuote: o.capQuote, floorQuote: o.floorQuote, unit: o.unit, months, watch, next: expiryStepOf(mark?.decidedBy ?? null) })
+  }
+  return out
+}
+
+/** The month's unwind prompt: stock and physical already price it to the band target while derivatives still sit on it. PURE. */
+function unwindOf(cell: CoverageCell, hedgeById: ReadonlyMap<string, Hedge>): HedgePlanRow['unwind'] {
+  if (cell.band == null || !(cell.r50 > 0)) return null
+  const physical = cell.priceProtectedT - Math.max(0, cell.derivativeT)
+  const ids = cell.hedgeIds.filter((id) => {
+    const h = hedgeById.get(id)
+    return h != null && !isFxHedge(h) && h.side === 'buy'
+  })
+  if (ids.length === 0 || physical < (cell.band.targetPct / 100) * cell.r50) return null
+  const pctNow = Math.round((100 * physical) / cell.r50)
+  return { hedgeIds: ids, why: `stock and physical price ${pctNow}% of ${cell.month} (target ${cell.band.targetPct}%): ${ids.join(', ')} protect${ids.length === 1 ? 's' : ''} tonnes already priced — unwind (sell) ${ids.length === 1 ? 'it' : 'them'}` }
 }
 
 /**
@@ -301,8 +378,10 @@ export function reportPlan(plan: HedgePlanView): HedgePlanView {
 const TODO_STEPS = new Set<PlanNextStep['step']>(['submit', 'approve', 'execute'])
 
 /** The asset's plan: its lines and this month's to-dos across them. PURE. */
-export function hedgePlan<R extends PlanRec>(inputs: readonly PlanLineInput<R>[], asOf: string, policy: ProcPolicy): HedgePlanView {
-  const lines = inputs.map((i) => hedgePlanLine(i, asOf, policy))
+export function hedgePlan<R extends PlanRec>(inputs: readonly PlanLineInput<R>[], asOf: string, policy: ProcPolicy, clock: PlanClock | null = null): HedgePlanView {
+  const built = inputs.map((i) => hedgePlanLine(i, asOf, policy, clock))
+  const expiries = built.flatMap((l) => l.expiries).sort((a, b) => a.watch.expiry.localeCompare(b.watch.expiry) || a.hedgeId.localeCompare(b.hedgeId))
+  const lines: HedgePlanLine[] = built.map((l) => ({ line: l.line, runId: l.runId, runAsOf: l.runAsOf, rows: l.rows, cfar: l.cfar, notes: l.notes }))
   const items: HedgePlanToDo[] = []
   for (const l of lines) {
     const listed = new Set<number>()
@@ -321,6 +400,11 @@ export function hedgePlan<R extends PlanRec>(inputs: readonly PlanLineInput<R>[]
       }
     }
   }
+  // An option whose decision window is open waits on the derivative signatories (Stage 6).
+  for (const e of expiries) {
+    if (e.watch.window === 'far' || e.watch.action === 'hold') continue
+    items.push({ line: e.line, month: e.months[0], recommendationId: null, approvalId: null, title: `${e.kind} ${e.hedgeId} ${e.contractMonth}, expires ${e.watch.expiry}: ${EXPIRY_ACTION_LABEL[e.watch.action].toLowerCase()}`, layer: 'options', action: null, tonnes: e.lots * lotTonnes(e.root), next: e.next, premiumPhp: null })
+  }
   const premiums = items.map((x) => x.premiumPhp).filter((x): x is number => x != null)
-  return { asOf, month: asOf.slice(0, 7), lines, thisMonth: { items, premiumPhp: premiums.length ? premiums.reduce((s, x) => s + x, 0) : null } }
+  return { asOf, today: clock?.today ?? asOf, expiries, month: asOf.slice(0, 7), lines, thisMonth: { items, premiumPhp: premiums.length ? premiums.reduce((s, x) => s + x, 0) : null } }
 }

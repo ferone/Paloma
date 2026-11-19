@@ -1,6 +1,7 @@
 import { PROC_COMMODITIES } from '@shared/procurement'
 import { STRATEGY_INSTRUMENT_LABEL } from '@shared/procurement/strategy'
-import type { HedgePlanLine, HedgePlanRow, HedgePlanView, PlanOption, StrategyView } from '@shared/procurement-views'
+import { EXPIRY_ACTION_LABEL, type ExpiryWindow } from '@shared/procurement/optionLifecycle'
+import type { HedgePlanLine, HedgePlanRow, HedgePlanView, PlanExpiry, PlanOption, StrategyView } from '@shared/procurement-views'
 import { monthLabel } from '../../../charts/procurement-util'
 import { fmtDate, fmtKt, fmtNum, fmtPhp, fmtPhpCompact, fmtUsd } from '../../../design/format'
 import { Chip, DataTable, EmptyState, Panel, type Column } from '../../../ui'
@@ -106,6 +107,7 @@ const COLUMNS: Column<HedgePlanRow>[] = [
           <div className="text-foreground">{actionText(r.action)}</div>
           {r.action.tonnes > 0 && r.action.layer !== 'options' && <div className="text-2xs text-muted">{STRATEGY_INSTRUMENT_LABEL[r.action.instrument]}</div>}
           {r.action.dueNow && r.action.next.step !== 'done' && r.action.next.step !== 'none' && <Chip tone="watch">Due now</Chip>}
+          {r.unwind && <div className="text-2xs text-foreground">Unwind: {r.unwind.why}</div>}
           {r.pending.map((p) => (
             <div key={p.approvalId} className="text-2xs text-muted">
               Awaiting #{p.approvalId}: {fmtKt(p.tonnes)} {LAYER_KIND_LABEL[p.layer].toLowerCase()}
@@ -160,6 +162,7 @@ function OptionsBooked({ rows }: { rows: HedgePlanRow[] }) {
             {` · expires ${o.expiry ? fmtDate(o.expiry) : 'not recorded'}`}
           </span>
           <span className="text-muted"> · {o.status} · covers {months.map(monthLabel).join(', ')}</span>
+          {o.watch && o.watch.action !== 'hold' && <span className="text-foreground"> · {EXPIRY_ACTION_LABEL[o.watch.action]}</span>}
         </li>
       ))}
     </ul>
@@ -244,12 +247,56 @@ function ThisMonth({ plan }: { plan: HedgePlanView }) {
   )
 }
 
+const WINDOW_TONE: Record<ExpiryWindow, 'neutral' | 'watch' | 'avoid'> = { far: 'neutral', watch: 'watch', due: 'avoid', past: 'avoid' }
+
+/** Days left in words, for the screen only (the summaries carry the expiry date). */
+function daysLeft(w: PlanExpiry['watch']): string {
+  if (w.window === 'past') return 'expired'
+  if (w.window === 'due') return 'expires today'
+  return `${w.bizDaysLeft} business day${w.bizDaysLeft === 1 ? '' : 's'} left`
+}
+
+/** Options program Stage 6: every open option with its expiry decision, nearest first — lapse, sell, exercise or assignment. */
+function ExpiryWatchPanel({ plan }: { plan: HedgePlanView }) {
+  if (plan.expiries.length === 0) return null
+  return (
+    <Panel density="dense" title="Expiry watch — exercise, sell or let lapse" eyebrow={`Every open option, judged on ${fmtDate(plan.today)} · decided by Treasury, the CFO or the Risk Committee, never the one who approved`} provenance={{ source: 'proc_hedges · contract settles · Black-76 on the marks’ chain', asOf: plan.today, modeled: true }}>
+      <ul className="space-y-3" aria-label="Expiry watch">
+        {plan.expiries.map((e) => {
+          const w = e.watch
+          return (
+            <li key={e.hedgeId} className="min-w-0 border-b border-border/60 pb-3 last:border-0 last:pb-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+                <span className="label">{e.kind}</span>
+                <span className="num text-foreground">
+                  {PROC_COMMODITIES[e.line].short} {e.hedgeId} · {e.lots} lots {e.root} {e.contractMonth}
+                  {e.capQuote != null && ` · cap ${fmtNum(e.capQuote, 2)}`}
+                  {e.floorQuote != null && ` · floor ${fmtNum(e.floorQuote, 2)}`} {e.unit}
+                </span>
+                <Chip tone={WINDOW_TONE[w.window]}>
+                  {fmtDate(w.expiry)} · {daysLeft(w)}
+                </Chip>
+                <Chip tone={w.action === 'hold' ? 'neutral' : 'strong'}>{EXPIRY_ACTION_LABEL[w.action]}</Chip>
+              </div>
+              <p className="mt-1 text-xs text-foreground/90">{w.why}</p>
+              <p className="mt-0.5 text-2xs text-muted">
+                Value now <span className="num">{fmtPhpCompact(w.valuePhp)}</span> = intrinsic <span className="num">{fmtPhpCompact(w.intrinsicPhp)}</span> + time value <span className="num">{fmtPhpCompact(w.timeValuePhp)}</span> · covers {e.months.map(monthLabel).join(', ')} · {e.next.label}
+              </p>
+            </li>
+          )
+        })}
+      </ul>
+    </Panel>
+  )
+}
+
 export function PlanTab({ view }: { view: StrategyView }) {
   const plan = view.plan
   const multi = plan.lines.length > 1
   return (
     <>
       <ThisMonth plan={plan} />
+      <ExpiryWatchPanel plan={plan} />
       {plan.lines.map((l) => (
         <LinePlan key={l.line} line={l} multi={multi} />
       ))}

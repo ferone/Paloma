@@ -1934,7 +1934,7 @@ const groupSum: Derivation = {
 
 function committeeView(over: Partial<CommitteeReportView> = {}): CommitteeReportView {
   return {
-    plan: { asOf: '2026-11-12', month: '2026-11', lines: [], thisMonth: { items: [], premiumPhp: null } },
+    plan: { asOf: '2026-11-12', today: '2026-11-12', expiries: [], month: '2026-11', lines: [], thisMonth: { items: [], premiumPhp: null } },
     persona: 'desk',
     authenticated: false,
     asOf: '2026-11-12',

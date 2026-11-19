@@ -83,6 +83,7 @@ import {
 } from './procurement.js'
 import type { ForecastTarget, FvaStep, HorizonBucket, LeaderboardRow, ValidationStatus } from './procurement/forecast.js'
 import type { SeriesFrequency } from './procurement/series.js'
+import type { ExpiryWatch } from './procurement/optionLifecycle.js'
 import type { BuyWindow, CarryRead, EvidenceChip, PolicyClip, RecommendationAction, RecommendationHedge, SignalKey, StrategyBacktestResult, StrategyInstrument } from './procurement/strategy.js'
 
 // The domain types the pages render next to the view shapes, re-exported so page code imports
@@ -715,6 +716,26 @@ export interface PlanOption {
   unit: string
   /** Last trading day of the option: the book's, else the exchange calendar's for its root and month (null when neither knows it). */
   expiry: string | null
+  /** What to do as it nears its expiry (optionLifecycle.ts), judged today; null for an approved option not yet executed (not a position) or without an expiry. */
+  watch: ExpiryWatch | null
+}
+
+/** A booked option's expiry decision across the months it protects, with who takes it (options program Stage 6). */
+export interface PlanExpiry {
+  line: ProcCommodityId
+  hedgeId: string
+  structureId: string | null
+  kind: PlanOption['kind']
+  root: HedgeRoot
+  contractMonth: string
+  lots: number
+  capQuote: number | null
+  floorQuote: number | null
+  unit: string
+  months: string[]
+  watch: ExpiryWatch
+  /** Treasury, the CFO or the Risk Committee, never the persona that approved the option. */
+  next: PlanNextStep
 }
 
 export const PLAN_STEPS = ['submit', 'approve', 'execute', 'done', 'closed', 'none'] as const
@@ -777,6 +798,8 @@ export interface HedgePlanRow {
   options: PlanOption[]
   /** Open approvals delivering in the month, other than the action's own. */
   pending: PlanPending[]
+  /** Stock and physical already price the month to its target while derivatives still sit on it: unwind them (options program Stage 6). */
+  unwind: { hedgeIds: string[]; why: string } | null
   action: PlanAction | null
 }
 
@@ -809,6 +832,10 @@ export interface HedgePlanToDo {
 
 export interface HedgePlanView {
   asOf: string
+  /** The day the expiry decisions are judged on (today, not the run's as-of). */
+  today: string
+  /** Every open option's expiry decision, nearest expiry first. */
+  expiries: PlanExpiry[]
   /** The calendar month "this month" refers to (the as-of's month). */
   month: string
   lines: HedgePlanLine[]

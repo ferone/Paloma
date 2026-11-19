@@ -1025,9 +1025,11 @@ describe('StrategyPage · Monthly plan', () => {
     }
     const next = { step: 'approve' as const, who: ['treasury', 'cfo', 'risk_committee'] as const, label: 'Treasury, CFO or Risk Committee approves (Head of Procurement advises)' }
     const action = { ...row.action!, instrument: 'collar' as const, layer: 'options' as const, hedge, state: 'submitted' as const, approvalId: 77, ladder: 'derivative' as const, next: { ...next, who: [...next.who] } }
-    const option = { hedgeId: 'DEMO-HG-0009', structureId: 'ST-0001', kind: 'collar' as const, root: 'ZC' as const, contractMonth: '2027-03', status: 'open' as const, lots: 40, notionalT: 40 * 127.006, coverT: 40 * 127.006 * 0.66, capQuote: 495.5, floorQuote: 430.25, unit: '¢/bu', expiry: '2027-02-19' }
+    const option = { hedgeId: 'DEMO-HG-0009', structureId: 'ST-0001', kind: 'collar' as const, root: 'ZC' as const, contractMonth: '2027-03', status: 'open' as const, lots: 40, notionalT: 40 * 127.006, coverT: 40 * 127.006 * 0.66, capQuote: 495.5, floorQuote: 430.25, unit: '¢/bu', expiry: '2027-02-19', watch: null }
     const rows = base.lines[0].rows.map((r) => (r.month === '2027-03' ? { ...r, action, options: [option] } : r))
-    served.corn = demoView({ plan: { ...base, lines: [{ ...base.lines[0], rows }], thisMonth: { items: [{ line: 'corn', month: '2027-03', recommendationId: action.recommendationId, approvalId: 77, title: null, layer: 'options', action: action.action, tonnes: action.tonnes, next: action.next, premiumPhp: 0 }], premiumPhp: 0 } } })
+    const watch = { expiry: '2027-02-19', bizDaysLeft: 6, window: 'watch' as const, settle: { quote: 500, date: '2027-02-09' }, moneyness: 'above_cap' as const, intrinsicPhp: 2_400_000, timeValuePhp: 120_000, valuePhp: 2_520_000, action: 'exercise_or_sell' as const, why: 'expires 2027-02-19; the 495.50 call (the put lapses) is in the money' }
+    const expiries = [{ line: 'corn' as const, hedgeId: 'DEMO-HG-0009', structureId: 'ST-0001', kind: 'collar' as const, root: 'ZC' as const, contractMonth: '2027-03', lots: 40, capQuote: 495.5, floorQuote: 430.25, unit: '¢/bu', months: ['2027-03'], watch, next: { step: 'execute' as const, who: ['treasury' as const, 'risk_committee' as const], label: 'Treasury or Risk Committee decides at expiry (not the CFO, who approved)' } }]
+    served.corn = demoView({ plan: { ...base, expiries, lines: [{ ...base.lines[0], rows }], thisMonth: { items: [{ line: 'corn', month: '2027-03', recommendationId: action.recommendationId, approvalId: 77, title: null, layer: 'options', action: action.action, tonnes: action.tonnes, next: action.next, premiumPhp: 0 }], premiumPhp: 0 } } })
     renderPage('plan')
     const head = await panel('This month (Nov 2026): 1 thing to do')
     expect(within(head).getByRole('region', { name: next.label })).toHaveTextContent('Corn · Mar ’27: Layer in 12.0 kt · Options')
@@ -1038,6 +1040,12 @@ describe('StrategyPage · Monthly plan', () => {
     const compared = screen.getByRole('table', { name: 'Structures compared' })
     expect(within(compared).getAllByRole('row')[3]).toHaveAttribute('aria-current', 'true')
     expect(screen.getByRole('region', { name: 'Lock, call or collar, ZCH27' })).toHaveTextContent('sell the 430.25 ¢/bu put (margined)')
+    // Stage 6: the expiry watch — the date and the business days left on screen, the decision, its value split, who decides.
+    const watchList = screen.getByRole('list', { name: 'Expiry watch' })
+    expect(watchList).toHaveTextContent('19 Feb 2027 · 6 business days left')
+    expect(watchList).toHaveTextContent('Exercise at expiry, or sell')
+    expect(watchList).toHaveTextContent('Value now ₱2.5M = intrinsic ₱2.4M + time value ₱120K')
+    expect(watchList).toHaveTextContent('Treasury or Risk Committee decides at expiry (not the CFO, who approved)')
   })
 })
 

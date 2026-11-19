@@ -160,6 +160,7 @@ describe('hedgePlan: rows per delivery month, this month’s to-dos across them'
     ladderOf: (r) => (r.instrument === 'call' || r.instrument === 'collar' ? 'derivative' : 'physical'),
     pending,
     cfar: null,
+    optionMarks: new Map(),
   })
 
   it('twelve delivery months; a window open this month is a to-do, a later one is not; a submitted approval is due whatever its window', () => {
@@ -197,6 +198,40 @@ describe('hedgePlan: rows per delivery month, this month’s to-dos across them'
       [null, 1, '2027-04', 'Head of Procurement, CFO or Risk Committee approves'],
       [null, 9, '2027-04', 'CFO or Risk Committee executes (not the Treasury, who approved)'],
     ])
+  })
+
+  it('expiry watch (Stage 6): each open option judged today, a collar as one, the decisions a to-do of the derivative signatories', () => {
+    const marks = new Map([
+      ['H-CALL', { settle: { quote: 500, date: '2027-02-09' }, valueQuote: 21, decidedBy: 'cfo' as const }],
+      ['H-COL-C', { settle: { quote: 500, date: '2027-02-09' }, valueQuote: 9.5, decidedBy: 'treasury' as const }],
+      ['H-COL-P', { settle: { quote: 500, date: '2027-02-09' }, valueQuote: 0.2, decidedBy: 'treasury' as const }],
+    ])
+    const plan = hedgePlan([{ ...line([]), optionMarks: marks }], AS_OF, DEFAULT_POLICY, { today: '2027-02-10', warnDays: 10, usdPhp: 60 })
+    expect(plan.today).toBe('2027-02-10')
+    expect(plan.expiries.map((e) => [e.hedgeId, e.kind, e.watch.window, e.watch.moneyness, e.watch.action])).toEqual([
+      ['H-CALL', 'call', 'watch', 'in', 'exercise_or_sell'],
+      ['H-COL-C', 'collar', 'watch', 'above_cap', 'exercise_or_sell'],
+    ])
+    expect(plan.expiries[0].next.label).toBe('Treasury or Risk Committee decides at expiry (not the CFO, who approved)')
+    const mar = plan.lines[0].rows.find((r) => r.month === '2027-03')!
+    expect(mar.options.every((o) => o.watch != null)).toBe(true)
+    expect(plan.thisMonth.items.filter((x) => x.recommendationId == null && x.approvalId == null).map((x) => x.title)).toEqual([
+      'call H-CALL 2027-03, expires 2027-02-19: exercise at expiry, or sell',
+      'collar H-COL-C 2027-03, expires 2027-02-19: exercise at expiry, or sell',
+    ])
+    // Months ahead of the window: held, not a to-do; an approved option not yet executed is not a position.
+    const early = hedgePlan([{ ...line([]), optionMarks: marks }], AS_OF, DEFAULT_POLICY, { today: AS_OF, warnDays: 10, usdPhp: 60 })
+    expect(early.expiries.map((e) => e.watch.action)).toEqual(['hold', 'hold'])
+    expect(early.thisMonth.items).toEqual([])
+  })
+
+  it('unwind: stock and physical price the month to its target while bought derivatives sit on it', () => {
+    const covered = coverageLadder(inputs({ contracts: [contract({ id: 'C-FIX', deliveryMonth: '2027-03', quantityT: 80_000, priceType: 'fixed', fixedPrice: 265 })], fixations: [] }))
+    const plan = hedgePlan([{ ...line([]), cells: covered.cells }], AS_OF, DEFAULT_POLICY)
+    const mar = plan.lines[0].rows.find((r) => r.month === '2027-03')!
+    expect(mar.unwind).toMatchObject({ hedgeIds: ['H-FUT', 'H-CALL', 'H-COL-C'] })
+    expect(mar.unwind!.why).toMatch(/^stock and physical price 89% of 2027-03 \(target 85%\): H-FUT, H-CALL, H-COL-C protect tonnes already priced — unwind \(sell\) them$/)
+    expect(plan.lines[0].rows.find((r) => r.month === '2027-04')!.unwind).toBeNull()
   })
 
   it('who acts is read off the transition table, never a copy of it', () => {

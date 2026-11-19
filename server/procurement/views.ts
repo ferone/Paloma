@@ -91,6 +91,7 @@ import {
   monthOf,
   monthRange,
   monthsAhead,
+  optionsPolicy,
   usdEquivalent,
   type AlertKind,
   type Approval,
@@ -123,6 +124,7 @@ import {
   type ProcAction,
   type ProcAuditEntry,
   type ProcCommodityId,
+  type ProcPolicy,
   type ProcPolicyVersion,
   type ProcState,
   type QuotaBucket,
@@ -209,7 +211,7 @@ import { readReleases, readSeries } from './data/repo.js'
 import { STOCKS_TO_USE, wasdeSeriesKey } from './data/wasde.js'
 import { recordDecision } from './decisions.js'
 import { collarLegs, optionFieldsAtBooking } from './optionBook.js'
-import type { OptionMarketCache } from './optionPricer.js'
+import { cachedOptionMarket, priceOption, type OptionMarketCache } from './optionPricer.js'
 import { commodityHedgeMtm, expiredWorthless, exposureView, optionMarketOf, fiscalYearOf, fxLegMtmPhp, ppvAttribution, realisedPnlUsd, type PpvComponents } from './exposure.js'
 import { wasdeStocksToUseCovariate } from './forecast/covariates.js'
 import { gateByBucket, gateByHorizon, getRun, latestLiveOrigin, latestRun, readFva, readLive, readPoints, readScores, type BucketGate, type ForecastRunRecord, type HorizonGate } from './forecast/repo.js'
@@ -226,7 +228,7 @@ import { backtestViewOf } from './strategy/backtest/engine.js'
 import { STRATEGY_MONTHS, coverageGapRow } from './strategy/coverage.js'
 import { optionOverlayFor } from './strategy/options.js'
 import { MIN_TONNES, ladderOfInstrument } from './strategy/policy.js'
-import { hedgePlan, type PlanPendingInput } from '../../shared/procurement/hedgePlan.js'
+import { hedgePlan, type OptionMark, type PlanPendingInput } from '../../shared/procurement/hedgePlan.js'
 import { getRecommendation, latestRecommendations, latestStrategyBacktests, latestStrategyRun, linkRecommendation, type StoredRecommendation, type StrategyRun } from './strategy/repo.js'
 import { readSeasonalSignal } from './strategy/seasonal.js'
 import { STRATEGY_RUN_FIX, type StrategyRunSummary } from './strategy/service.js'
@@ -2890,6 +2892,8 @@ export function hedgePlanFor(
   policy: ProcPolicyVersion,
   known: { line: ProcCommodityId; asOf: string; cells: readonly CoverageCell[] } | null = null,
 ): HedgePlanView {
+  const now = today()
+  const markets: OptionMarketCache = new Map()
   return hedgePlan(
     reads.map(({ line: l, latest }) => {
       const lineAsOf = latest?.run.asOf ?? asOf
@@ -2908,11 +2912,35 @@ export function hedgePlanFor(
         ladderOf: (r: StoredRecommendation) => ladderOfInstrument(r.instrument),
         pending: planPending(l),
         cfar: summaryOf(latest?.run)?.cfar ?? null,
+        optionMarks: optionMarksOf(l, now, policy.policy, markets),
       }
     }),
     asOf,
     policy.policy,
+    // Expiry decisions are judged today, whatever the run's as-of (a stale run never hides an expiry).
+    { today: now, warnDays: optionsPolicy(policy.policy).expiryWarnDays, usdPhp: governanceFx(now).usdPhp ?? null },
   )
+}
+
+/**
+ * Each approved or open option leg of a line, marked today for its expiry decision: its contract's settle, its Black-76
+ * value on the marks' chain (σ, r, T to its expiry; the intrinsic value once T is 0) and who approved it.
+ */
+function optionMarksOf(line: ProcCommodityId, day: string, policy: ProcPolicy, markets: OptionMarketCache): Map<string, OptionMark> {
+  const out = new Map<string, OptionMark>()
+  for (const h of repo.listHedges({ commodity: line, status: ['approved', 'open'] })) {
+    if ((h.instrument !== 'option_call' && h.instrument !== 'option_put') || h.strike == null) continue
+    const s = settleFor(h.root, h.contractMonth, day)
+    const settle = s ? { quote: s.price, date: s.asOf } : null
+    const kind = h.instrument === 'option_call' ? 'call' : 'put'
+    let valueQuote: number | null = null
+    if (settle) {
+      const m = cachedOptionMarket(markets, { root: h.root, contractMonth: h.contractMonth, commodity: h.commodity, asOf: day, policy, impliedVol: h.impliedVol })
+      valueQuote = m.ok && m.market.T > 0 ? priceOption(kind, settle.quote, h.strike, m.market).premium : Math.max(kind === 'call' ? settle.quote - h.strike : h.strike - settle.quote, 0)
+    }
+    out.set(h.id, { settle, valueQuote, decidedBy: h.approvalId != null ? (repo.getApproval(h.approvalId)?.decidedBy ?? null) : null })
+  }
+  return out
 }
 
 /**

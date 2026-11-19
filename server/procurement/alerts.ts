@@ -53,6 +53,7 @@ import {
   isFxHedge,
   isoDateSchema,
   monthOf,
+  optionsPolicy,
   type Alert,
   type AlertKind,
   type Contract,
@@ -64,6 +65,8 @@ import {
   type ProcPolicy,
 } from '../../shared/procurement.js'
 import { futuresProduct } from '../../shared/universe.js'
+import { optionExpiry } from '../../shared/procurement/optionExpiry.js'
+import { businessDaysBetween } from '../../shared/procurement/optionLifecycle.js'
 import { DEFAULT_HORIZON_MONTHS, coverageFor } from './coverage.js'
 import { FX_FIX, dateOf, fxRate } from './fx.js'
 import { frontPrice, newestObservationDate, rootOf } from './prices.js'
@@ -300,6 +303,40 @@ function cellFirings(ladder: CoverageLadder, policy: ProcPolicy, bizDaysLeft: nu
   return out
 }
 
+/**
+ * Options program Stage 6: an OPEN option inside its decision window — the policy's expiryWarnDays business days before its
+ * last trading day — or past it and still open, as a time_trigger alert (the kind the time rules share; no new kind, no
+ * table rebuild). A collar fires once, by its bought leg. The message names the expiry date and where the decision is
+ * shown (Strategy › Monthly plan, Expiry watch, which judges lapse, sell, exercise or assignment at today's settle).
+ */
+function optionFirings(d: string, policy: ProcPolicy): Firing[] {
+  const warn = optionsPolicy(policy).expiryWarnDays
+  const out: Firing[] = []
+  for (const h of listHedges({ status: ['open'] })) {
+    if (h.side !== 'buy' || (h.instrument !== 'option_call' && h.instrument !== 'option_put')) continue
+    const expiry = h.optionExpiry ?? optionExpiry(h.root, h.contractMonth)?.lastTrade ?? null
+    if (expiry == null) continue
+    const left = businessDaysBetween(d, expiry)
+    if (left > warn) continue
+    const kind = h.structureKind === 'collar' ? 'collar' : h.instrument === 'option_call' ? 'call' : 'put'
+    const what = `${label(h.commodity)} ${kind} ${h.id} (${h.lots} lots ${h.root} ${h.contractMonth}${h.strike != null ? `, strike ${h.strike}` : ''})`
+    const past = d > expiry
+    out.push({
+      kind: 'time_trigger',
+      severity: past ? 'breach' : 'watch',
+      commodity: h.commodity,
+      month: h.linkedMonths[0]?.month ?? null,
+      // Its own key once past: an open alert keeps its severity, so the watch resolves and the breach is raised fresh.
+      dedupeKey: key('time_trigger', h.commodity, `option:${h.id}${past ? ':expired' : ''}`),
+      message: past
+        ? `${what} expired on ${expiry} and is still open: settle it at the expiry settle (exercise, assignment or lapse) — Strategy › Monthly plan, Expiry watch`
+        : `${what} expires ${expiry}: decide whether to exercise, sell or let it lapse — Strategy › Monthly plan, Expiry watch`,
+      payload: { hedgeId: h.id, expiry, bizDaysLeft: left, expiryWarnDays: warn },
+    })
+  }
+  return out
+}
+
 // ---------------------------------------------------------------------------
 // Book and mark rules: origin concentration, budget at risk, FX documentation
 // ---------------------------------------------------------------------------
@@ -470,6 +507,7 @@ export function recomputeAlerts(asOf: string = today(), opts: RecomputeOptions =
     ...coverage.ladders.flatMap((l) => originFiring(l.commodity, asOfMonth, policy) ?? []),
     ...(budget ? [budget] : []),
     ...fxDocFirings(policy),
+    ...optionFirings(d, policy),
     ...eventFirings(d),
     ...staleFirings(d),
   ]

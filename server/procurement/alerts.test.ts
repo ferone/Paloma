@@ -216,6 +216,27 @@ describe('recomputeAlerts: coverage cells', () => {
     expect(byKey(capped.open, 'coverage_below_min:corn:2027-01')).toBeUndefined()
   })
 
+  it('time_trigger fires for an open option inside its expiry warn window (Stage 6): a collar once, by its bought leg; an approved one never; past expiry a breach', () => {
+    // ZCZ26 options expire Fri 20 Nov 2026 (CBOT: the last Friday at least two business days before the 30 Nov first notice day).
+    const opt = (o: Partial<Hedge> & Pick<Hedge, 'id'>): Hedge => hedge({ instrument: 'option_call', contractMonth: '2026-12', lots: 20, strike: 450, premium: 9, delta: 0.5, deltaSource: 'manual', linkedMonths: [{ month: '2026-12', share: 1 }], ...o })
+    upsertHedge(opt({ id: 'H-CALL-DEC' }))
+    upsertHedge(opt({ id: 'H-COL-C', structureId: 'ST-9', structureKind: 'collar' }))
+    upsertHedge(opt({ id: 'H-COL-P', instrument: 'option_put', side: 'sell', strike: 400, structureId: 'ST-9', structureKind: 'collar' }))
+    upsertHedge(opt({ id: 'H-APPROVED', status: 'approved' }))
+    const early = recomputeAlerts('2026-11-02')
+    expect(early.open.filter((a) => a.dedupeKey.includes(':option:'))).toEqual([])
+    const near = recomputeAlerts('2026-11-12').open.filter((a) => a.dedupeKey.includes(':option:'))
+    expect(near.map((a) => a.dedupeKey).sort()).toEqual(['time_trigger:corn:option:H-CALL-DEC', 'time_trigger:corn:option:H-COL-C'])
+    const call = near.find((a) => a.dedupeKey.endsWith('H-CALL-DEC'))!
+    expect(call).toMatchObject({ kind: 'time_trigger', severity: 'watch', month: '2026-12', payload: { expiry: '2026-11-20', bizDaysLeft: 6, expiryWarnDays: 10 } })
+    expect(call.message).toBe('Yellow corn call H-CALL-DEC (20 lots ZC 2026-12, strike 450) expires 2026-11-20: decide whether to exercise, sell or let it lapse — Strategy › Monthly plan, Expiry watch')
+    const after = recomputeAlerts('2026-11-23').open
+    expect(after.find((a) => a.dedupeKey === 'time_trigger:corn:option:H-CALL-DEC')).toBeUndefined()
+    const past = after.find((a) => a.dedupeKey === 'time_trigger:corn:option:H-CALL-DEC:expired')!
+    expect(past).toMatchObject({ severity: 'breach' })
+    expect(past.message).toContain('expired on 2026-11-20 and is still open')
+  })
+
   it('time_trigger fires inside the business-day window for a cell of the next two months under its EFFECTIVE floor (never the band minimum above the cap)', () => {
     expect(businessDaysToMonthEnd(AS_OF)).toBe(16)
     expect(businessDaysToMonthEnd(LATE)).toBe(6)

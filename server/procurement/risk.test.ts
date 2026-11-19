@@ -481,6 +481,43 @@ function sampleVol(series: { month: string; close: number }[], window: number): 
   return Math.sqrt((r.reduce((s, x) => s + (x - mean) ** 2, 0) / (r.length - 1)) * 12)
 }
 
+describe('simulateCost: options at their payoff (options program Stage 7)', () => {
+  // Mar-27 corn, 12,700 t (100 lots), the reference all price-linked and equal to the ZC mark: the month's cost is the market's.
+  const Q = 450
+  const REF = usdPerTonne('corn', Q)!
+  const T = 100 * lotTonnes('ZC')
+  const one = (coveredT: number, openT: number): RiskLine => ({ commodity: 'corn', months: [{ month: '2027-03', openT, coveredT, referenceUsdT: REF, basisUsdT: 0, fxLocked: true }] })
+  const call = (o: Partial<Hedge> = {}) => hedge({ id: 'H-CALL', root: 'ZC', lots: 100, price: Q, instrument: 'option_call', strike: 470, premium: 15, delta: 0.4, deltaSource: 'black76', ...o })
+  const base = { lines: [one(0.4 * T, 0.6 * T)], marks: { ZC: Q }, factors: CORN_ONLY(0.3), paths: 6000 }
+
+  it('a bought call caps the month at strike + premium on every path, where the ladder’s delta counted a 40 % lock', () => {
+    const capped = simulateCost(input({ ...base, hedges: [call()] }))
+    const capPhp = T * usdPerTonne('corn', 470 + 15)! * USDPHP
+    expect(capped.p95Php).toBeLessThanOrEqual(capPhp * (1 + 1e-9))
+    expect(capped.note).toContain('1 option leg-month at their payoff on each path')
+    // The linear reading of the same book (40 % locked at today's price, 60 % open) has no cap: its tail runs above it.
+    const linear = simulateCost(input({ ...base, hedges: [] }))
+    expect(linear.p95Php).toBeGreaterThan(capPhp)
+    // The option is not free: on the average path the call costs about its premium (fair σ ≠ simulated σ, so roughly).
+    expect(capped.expectedCostPhp).toBeGreaterThan(linear.expectedCostPhp * 0.97)
+  })
+
+  it('a collar’s sold put costs its payoff below the floor: the month never falls under floor + net premium', () => {
+    const collar = [call({ id: 'H-C', strike: 480, premium: 10, structureId: 'ST', structureKind: 'collar' }), call({ id: 'H-P', instrument: 'option_put', side: 'sell', strike: 420, premium: 10, delta: -0.35, structureId: 'ST', structureKind: 'collar' })]
+    const r = simulateCost(input({ ...base, lines: [one(0.75 * T, 0.25 * T)], hedges: collar }))
+    expect(r.p05Php).toBeGreaterThanOrEqual(T * usdPerTonne('corn', 420)! * USDPHP * (1 - 1e-9))
+    expect(r.p95Php).toBeLessThanOrEqual(T * usdPerTonne('corn', 480)! * USDPHP * (1 + 1e-9))
+  })
+
+  it('"no cover" buys every tonne at market without the options; a month outside the horizon or without a price is left alone', () => {
+    const r = simulateCost(input({ ...base, hedges: [call()] }))
+    const none = simulateCost(input({ ...base, hedges: [] }))
+    expect(sens(r, 'No cover')).toBeCloseTo(sens(none, 'No cover'), 6)
+    const unpriced = simulateCost(input({ ...base, lines: [{ commodity: 'corn', months: [{ month: '2027-03', openT: 0.6 * T, coveredT: 0.4 * T, referenceUsdT: null, basisUsdT: 0, fxLocked: true }] }], hedges: [call()] }))
+    expect(unpriced.note).not.toContain('option leg-month')
+  })
+})
+
 describe('estimateFactors', () => {
   beforeEach(() => {
     useTestDb()

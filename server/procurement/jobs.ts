@@ -337,7 +337,7 @@ interface GroupResult {
  * factors; `risk` is null without a USD/PHP rate (the note names the fix) and `risk.empty` is true
  * when nothing priced falls inside the horizon. `seed` defaults to the engine's; nothing is written.
  */
-export function simulateGroup(coverage: CoverageResponse, exposure: ExposureView, asOf: string, policy: ProcPolicy, paths: number | undefined, seed?: number): GroupResult {
+export function simulateGroup(coverage: CoverageResponse, exposure: ExposureView, asOf: string, policy: ProcPolicy, paths: number | undefined, seed?: number, extraHedges: readonly Hedge[] = []): GroupResult {
   const inputs = groupInputs(coverage, exposure, asOf, policy)
   const fx = fxRate(asOf)
   if (!fx) return { risk: null, note: `no USD/PHP rate stored on or before ${asOf} — ${FX_FIX}`, fx: null, inputs }
@@ -345,7 +345,8 @@ export function simulateGroup(coverage: CoverageResponse, exposure: ExposureView
     asOf,
     horizonMonths: RISK_HORIZON_MONTHS,
     lines: inputs.lines,
-    hedges: listHedges(),
+    // `extraHedges`: an option card's legs on the strategy's 'after' side (options program Stage 7), priced at their payoff.
+    hedges: [...listHedges(), ...extraHedges],
     marks: inputs.marks,
     fx: { usdPhp: fx.usdPhp, audPhp: audPhp(asOf)?.toPhp ?? null },
     budgetPhp: inputs.budgetPhp,

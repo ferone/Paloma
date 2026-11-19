@@ -94,6 +94,7 @@ import {
   type ExposureView,
   type Fixation,
   type Hedge,
+  type HedgeRoot,
   type Persona,
   type ProcCommodityId,
   type ProcPolicyVersion,
@@ -570,18 +571,68 @@ function lineCoverage(coverage: CoverageResponse, ladder: CoverageLadder, add?: 
   return { ...coverage, ladders: [{ ...ladder, cells }] }
 }
 
+/** A card's cover on the 'after' side: its month's tonnes as the ladder will count them, and an option card's legs (Stage 7). */
+interface LineCover {
+  month: string
+  coverT: number
+  options?: Hedge[]
+}
+
+/**
+ * The legs of an option card as the hedges the seam would book (status approved, linked to the card's month), for the
+ * 'after' side's payoff pricing: whole lots of the card's tonnes on the covering contract, each leg's strike, premium
+ * and delta from the hedge block. PURE.
+ */
+export function cardOptionHedges(line: ProcCommodityId, month: string, tonnes: number, hedge: RecommendationHedge, underlying: { root: HedgeRoot; contractMonth: string; priceQuote: number }): Hedge[] {
+  const lots = Math.round(tonnes / lotTonnes(underlying.root))
+  if (!(lots > 0)) return []
+  return hedge.legs.map((l, i) => ({
+    id: `CARD-${line}-${month}-${i}`,
+    entityId: null,
+    commodity: line,
+    instrument: l.kind === 'call' ? 'option_call' : 'option_put',
+    root: underlying.root,
+    contractMonth: underlying.contractMonth,
+    side: l.side,
+    lots,
+    notionalUsd: null,
+    price: underlying.priceQuote,
+    strike: l.strikeQuote,
+    premium: l.premiumQuote,
+    delta: l.delta,
+    deltaSource: 'black76',
+    tradeDate: month,
+    counterparty: null,
+    linkedMonths: [{ month, share: 1 }],
+    status: 'approved',
+    closePrice: null,
+    closeDate: null,
+    approvalId: null,
+    executedVia: 'SMC',
+    hedgeAccounted: false,
+    docThresholdMet: null,
+    ndfNoPreterminate: true,
+    notes: 'strategy card (after side)',
+    structureId: hedge.legs.length > 1 ? `CARD-${line}-${month}` : null,
+    structureKind: hedge.legs.length > 1 ? 'collar' : null,
+    tag: 'live',
+  }))
+}
+
 /**
  * The CFaR of a line before and after its recommended cards (decision 4), as the Strategy page shows it:
  * 'after' adds each card's COVER to its month's price-protected tonnes (5b B2: a call at delta × its
  * tonnes, as the ladder will count it; a physical card its tonnes).
  */
-function lineCfar(sh: Shared, ladder: CoverageLadder, covers: readonly { month: string; coverT: number }[]): Pick<StrategyRunSummary, 'cfar' | 'cfarState' | 'cfarNote' | 'cfar95Php'> {
+function lineCfar(sh: Shared, ladder: CoverageLadder, covers: readonly LineCover[]): Pick<StrategyRunSummary, 'cfar' | 'cfarState' | 'cfarNote' | 'cfar95Php'> {
   const before: GroupRun = sh.simulateGroup(lineCoverage(sh.coverage, ladder), sh.exposure, sh.asOf, sh.policy.policy, sh.paths, sh.seed)
   if (before.risk == null) return { cfar: null, cfarState: 'unavailable', cfarNote: before.note, cfar95Php: null }
   if (before.risk.empty) return { cfar: null, cfarState: 'empty', cfarNote: before.note ?? 'nothing to simulate', cfar95Php: null }
   const add = new Map<string, number>()
   for (const c of covers) if (c.coverT > 0) add.set(c.month, (add.get(c.month) ?? 0) + c.coverT)
-  const afterRun = add.size > 0 ? sh.simulateGroup(lineCoverage(sh.coverage, ladder, add), sh.exposure, sh.asOf, sh.policy.policy, sh.paths, sh.seed) : null
+  // An option card also enters as its legs (Stage 7): the engine releases their delta-counted tonnes and prices the legs at their payoff.
+  const options = covers.flatMap((c) => c.options ?? [])
+  const afterRun = add.size > 0 ? sh.simulateGroup(lineCoverage(sh.coverage, ladder, add), sh.exposure, sh.asOf, sh.policy.policy, sh.paths, sh.seed, options) : null
   const after = afterRun?.risk && !afterRun.risk.empty ? cfarSide(afterRun.risk) : add.size === 0 ? cfarSide(before.risk) : null
   const r = before.risk
   const cfar: CfarView = {
@@ -589,7 +640,7 @@ function lineCfar(sh: Shared, ladder: CoverageLadder, covers: readonly { month: 
     before: cfarSide(r),
     after,
     budgetPhp: r.budgetPhp,
-    method: `simulateGroup (jobs.ts) → simulateCost: correlated lognormal Monte Carlo of ${PROC_COMMODITIES[ladder.commodity].label}'s open and covered tonnes over ${r.horizonMonths} months, the landed reference curve as the expected path; after = the recommended cover added as price-protected in its months (a call at delta × its tonnes, as the ladder counts it; ${add.size === 0 ? 'none recommended: after = before' : `${add.size} month${add.size === 1 ? '' : 's'}`}); same seed and paths; tonnes awaiting approval are counted on neither side`,
+    method: `simulateGroup (jobs.ts) → simulateCost: correlated lognormal Monte Carlo of ${PROC_COMMODITIES[ladder.commodity].label}'s open and covered tonnes over ${r.horizonMonths} months, the landed reference curve as the expected path; after = the recommended cover added as price-protected in its months (an option card as its legs, priced at their payoff on each path; ${add.size === 0 ? 'none recommended: after = before' : `${add.size} month${add.size === 1 ? '' : 's'}`}); same seed and paths; tonnes awaiting approval are counted on neither side`,
     nPaths: r.paths,
     seed: r.seed,
     earningsAtRisk: r.earningsAtRisk,
@@ -645,7 +696,7 @@ function computeLine(line: ProcCommodityId, sh: Shared, runId: number): LineOutp
   const recs: RecommendationInput[] = []
   const sizing: StrategyRunSummary['sizing'] = []
   /** Each stored card's cover on the ladder (5b B2: a call's delta × its tonnes): what the 'after' CFaR adds. */
-  const covers: { month: string; coverT: number }[] = []
+  const covers: LineCover[] = []
   const skipped: { month: string; reason: string }[] = []
   const forecasts: ForecastSignal[] = []
   for (const cell of cells) {
@@ -678,12 +729,14 @@ function computeLine(line: ProcCommodityId, sh: Shared, runId: number): LineOutp
     // Options program Stage 4 (structure.ts): a month that wants price protection compares a futures lock, a
     // cap-at-budget call and a zero-cost collar on the priced overlay; an option pick decides the month again.
     let hedge: RecommendationHedge | null = null
+    let underlying: { root: HedgeRoot; contractMonth: string; priceQuote: number } | null = null
     if (r.ok) {
       const lead = monthsAhead(monthOf(asOf), cell.month)
       const wanted = structureWanted({ line, lead, rule: r.detail.rule, tonnes: r.detail.proposed.tonnes, policy: p, bucket: gap.bucket })
       if (wanted.ok) {
         const overlay = optionOverlayFor(line, cell.month, asOf, { tonnes: r.detail.proposed.tonnes, usdPhp: sh.fx.usdPhp, policy: p, factors: sh.factors() })
         if (overlay.priced) {
+          underlying = { root: overlay.root, contractMonth: overlay.contract.month, priceQuote: overlay.forward.quote }
           const compared = compareStructures(overlay, { rule: r.detail.rule, valuePct: value.pct, policy: p, forecast, allowed: wanted.allowed })
           const pick = compared.choice.pick
           if (pick !== 'lock') {
@@ -700,7 +753,8 @@ function computeLine(line: ProcCommodityId, sh: Shared, runId: number): LineOutp
     if (r.ok) {
       recs.push(hedge ? { ...r.recommendation, hedge } : r.recommendation)
       const d = r.detail
-      covers.push({ month: cell.month, coverT: d.coverT })
+      const legs = hedge && hedge.legs.length > 0 && underlying ? cardOptionHedges(line, cell.month, r.recommendation.tonnes, hedge, underlying) : []
+      covers.push({ month: cell.month, coverT: d.coverT, ...(legs.length ? { options: legs } : {}) })
       sizing.push({
         month: cell.month,
         ladder: d.ladder,

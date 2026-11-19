@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_POLICY } from '../../../shared/procurement.js'
 import { optionOverlay, type PricedOverlay } from './options.js'
 import { compareStructures, hedgeBlock, outlookOf, structureWanted } from './structure.js'
+import { cardOptionHedges } from './service.js'
+import { lotTonnes } from '../../../shared/procurement.js'
 
 const AS_OF = '2026-11-12'
 const overlay = (strikeUsdT: number): PricedOverlay => {
@@ -79,5 +81,19 @@ describe('compareStructures and the hedge block', () => {
     expect(banned.candidates[2]).toMatchObject({ kind: 'collar', available: false })
     const forced = compareStructures(low, { rule: 'layer', valuePct: 0.5, policy: DEFAULT_POLICY, forecast: NO_TILT, allowed: { lock: true, call: true, collar: false } })
     expect(hedgeBlock({ ...forced, choice: { pick: 'lock', why: 'x' } }, { instrument: 'cfr_basis_fix_futures', tonnes: 1, fallbackNote: null }, 63.65).pick).toBe('lock')
+  })
+
+  it('a collar card enters the CFaR after side as its two legs (Stage 7): whole lots of its tonnes, the put sold, one structure, approved', () => {
+    const o = overlay(190)
+    const c = compareStructures(o, { rule: 'layer', valuePct: 0.5, policy: DEFAULT_POLICY, forecast: NO_TILT, allowed: { lock: true, call: true, collar: true } })
+    const block = hedgeBlock({ ...c, choice: { pick: 'collar', why: 'test' } }, { instrument: 'collar', tonnes: 12_700, fallbackNote: null }, 63.65)
+    const legs = cardOptionHedges('corn', '2027-03', 12_700, block, { root: 'ZC', contractMonth: '2027-03', priceQuote: 461.25 })
+    expect(legs.map((h) => [h.instrument, h.side, h.lots, h.status, h.structureKind])).toEqual([
+      ['option_call', 'buy', Math.round(12_700 / lotTonnes('ZC')), 'approved', 'collar'],
+      ['option_put', 'sell', Math.round(12_700 / lotTonnes('ZC')), 'approved', 'collar'],
+    ])
+    expect(legs[1].strike).toBeCloseTo(block.legs[1].strikeQuote, 9)
+    expect(legs.every((h) => h.linkedMonths[0].month === '2027-03' && h.structureId === legs[0].structureId)).toBe(true)
+    expect(cardOptionHedges('corn', '2027-03', 10, block, { root: 'ZC', contractMonth: '2027-03', priceQuote: 461.25 })).toEqual([])
   })
 })

@@ -421,6 +421,28 @@ interface HedgeEntry {
   atTradePrice: boolean
 }
 
+/**
+ * A counted option leg priced by its PAYOFF on each path (options program Stage 7), in the month it protects: the
+ * tonnes the ladder counted at its delta are released from that month's covered tonnes to its open ones (bought at
+ * the simulated price), and the leg adds its premium (paid by a bought leg, received by a sold one, PHP at today's
+ * rate) less its payoff at the simulated futures price (owed by a sold leg), USD at the simulated FX. A bought call
+ * therefore caps the month's cost at its strike plus premium on every path, instead of locking a delta's share of it.
+ */
+interface OptionEntry {
+  line: number
+  factor: number
+  step: number
+  /** +1 bought, −1 sold. */
+  sign: number
+  kind: 'call' | 'put'
+  /** The leg's notional tonnes in the month (lots × lot tonnes × linked share). */
+  tonnes: number
+  /** Today's underlying (the root's mark, else the hedge's trade price) and the strike, USD/t. */
+  forwardUsdT: number
+  strikeUsdT: number
+  premiumUsdT: number
+}
+
 interface Compiled {
   paths: number
   seed: number
@@ -430,6 +452,7 @@ interface Compiled {
   usdPhp: number
   commodities: ProcCommodityId[]
   entries: Entry[]
+  options: OptionEntry[]
   hedges: HedgeEntry[]
   /** Counted hedges left out of the EaR because they are hedge-accounted. */
   designated: number
@@ -527,7 +550,37 @@ function compile(input: RiskInput): Compiled {
   }
   const counted = countedHedges(input.hedges)
   const hedges = counted.filter((h) => !h.hedgeAccounted).map((h) => compileHedge(h, usdPhp, input.marks))
-  return { paths, seed, horizon, steps: Math.max(horizon, EAR_STEPS), usdPhp, commodities, entries, hedges, designated: counted.length - hedges.length, missing }
+  const options = compileOptions(counted, entries, commodities, asOfMonth, input.marks)
+  return { paths, seed, horizon, steps: Math.max(horizon, EAR_STEPS), usdPhp, commodities, entries, options, hedges, designated: counted.length - hedges.length, missing }
+}
+
+/** The counted option legs as payoff entries, their delta-counted tonnes released from the months' covered tonnes (OptionEntry). */
+function compileOptions(counted: readonly Hedge[], entries: Entry[], commodities: readonly ProcCommodityId[], asOfMonth: string, marks: RiskInput['marks']): OptionEntry[] {
+  const out: OptionEntry[] = []
+  for (const h of counted) {
+    if ((h.instrument !== 'option_call' && h.instrument !== 'option_put') || h.strike == null || isFxHedge(h)) continue
+    const line = commodities.indexOf(h.commodity)
+    const asset = HEDGE_ROOT_SPECS[h.root].asset
+    if (line < 0 || asset == null) continue
+    const mark = marks?.[h.root]
+    const toUsdT = (q: number) => usdPerTonne(asset, q)
+    const forwardUsdT = toUsdT(mark != null && mark > 0 ? mark : h.price)
+    const strikeUsdT = toUsdT(h.strike)
+    const premiumUsdT = h.premium != null ? toUsdT(h.premium) : 0
+    if (forwardUsdT == null || strikeUsdT == null || premiumUsdT == null) continue
+    const sign = h.side === 'buy' ? 1 : -1
+    for (const l of h.linkedMonths) {
+      const step = monthsAhead(asOfMonth, l.month)
+      const e = entries.find((x) => x.line === line && x.step === step)
+      if (e == null || !e.hasRef || !(l.share > 0)) continue
+      const tonnes = h.lots * lotTonnes(h.root) * l.share
+      const released = Math.min(Math.max(0, sign * tonnes * h.delta), e.coveredT)
+      e.coveredT -= released
+      e.openT += released
+      out.push({ line, factor: e.factor, step, sign, kind: h.instrument === 'option_call' ? 'call' : 'put', tonnes, forwardUsdT, strikeUsdT, premiumUsdT })
+    }
+  }
+  return out
 }
 
 interface Scenario {
@@ -600,6 +653,17 @@ function runScenario(c: Compiled, s: Scenario, draws: Float64Array, detail: bool
       const c0 = s.noCover && e.hasRef ? (e.openT + e.coveredT) * usd * php : e.openT * usd * php + covered
       cost += c0
       if (detail) byLine[e.line][p] += c0
+    }
+    // Options at their payoff (Stage 7); "no cover" buys every tonne at market without them.
+    if (!s.noCover) {
+      for (const o of c.options) {
+        const at = o.step * NF
+        const S = o.forwardUsdT * level[at + o.factor]
+        const payoff = o.kind === 'call' ? Math.max(S - o.strikeUsdT, 0) : Math.max(o.strikeUsdT - S, 0)
+        const c0 = o.sign * o.tonnes * (o.premiumUsdT * usdPhp - payoff * usdPhp * s.fxShift * level[at + USDPHP])
+        cost += c0
+        if (detail) byLine[o.line][p] += c0
+      }
     }
     total[p] = cost
     if (mtm) {
@@ -694,7 +758,7 @@ export function simulateCost(input: RiskInput): CfarSimulation {
   const emptyNote = empty ? `Nothing to simulate: no priced open or covered tonnes inside the horizon${earningsAtRisk ? " (the derivative book's earnings-at-risk still runs)" : ''}. ` : ''
   const note =
     emptyNote +
-    `Modeled: lognormal price and FX paths (monthly random walk centred on the reference curve, σ√(h/12) at h months), basis additive and proportional to its level, FX on USD-priced tonnes with an unlocked FX leg only, covered tonnes without a price shock at their locked cost; ${correlationNote}; nominal PHP. Ignores mean reversion and jumps (2012 drought, 2022 Black Sea): complement with the regime stress scenarios.` +
+    `Modeled: lognormal price and FX paths (monthly random walk centred on the reference curve, σ√(h/12) at h months), basis additive and proportional to its level, FX on USD-priced tonnes with an unlocked FX leg only, covered tonnes without a price shock at their locked cost${c.options.length ? `; ${c.options.length} option leg-month${c.options.length === 1 ? '' : 's'} at their payoff on each path (premium plus the market price less the payoff for a bought leg, the premium received less the payoff owed for a sold one), their delta-counted tonnes priced at market` : ''}; ${correlationNote}; nominal PHP. Ignores mean reversion and jumps (2012 drought, 2022 Black Sea): complement with the regime stress scenarios.` +
     pdNote +
     gapsNote(c.missing)
 

@@ -141,6 +141,7 @@ import type {
   DoaLimitView,
   FanView,
   FxMode,
+  HedgePlanView,
   FxTile,
   HedgeRow,
   LadderView,
@@ -2879,6 +2880,42 @@ function landedView(line: ProcCommodityId, asked: Origin | null, mode: FxMode, a
 }
 
 /**
+ * The Monthly plan of some lines (options program Stage 5; shared/procurement/hedgePlan.ts), each on its own ladder as of
+ * its latest run (the plan's as-of without one), its cards, its open approvals and its book. `known` reuses a ladder the
+ * caller already read. Shared by the Strategy page (the asset's lines) and the committee report (every line).
+ */
+export function hedgePlanFor(
+  reads: readonly { line: ProcCommodityId; latest: ReturnType<typeof latestRecommendations> }[],
+  asOf: string,
+  policy: ProcPolicyVersion,
+  known: { line: ProcCommodityId; asOf: string; cells: readonly CoverageCell[] } | null = null,
+): HedgePlanView {
+  return hedgePlan(
+    reads.map(({ line: l, latest }) => {
+      const lineAsOf = latest?.run.asOf ?? asOf
+      const cells = known && known.line === l && known.asOf === lineAsOf ? known.cells : (coverageFor({ commodity: l, asOf: lineAsOf }).ladders.find((x) => x.commodity === l)?.cells ?? [])
+      const recs = latest?.recommendations ?? []
+      const approvals = new Map(recs.flatMap((r) => (r.approvalId == null ? [] : [[r.approvalId, repo.getApproval(r.approvalId)] as const])).filter((x): x is readonly [number, Approval] => x[1] != null))
+      return {
+        line: l,
+        cells,
+        hedges: repo.listHedges({ commodity: l }),
+        run: latest ? { id: latest.run.id, asOf: latest.run.asOf } : null,
+        recs,
+        windowOf: cardWindow,
+        submittable: (r: StoredRecommendation) => nothingToSubmit(r) == null,
+        approvals,
+        ladderOf: (r: StoredRecommendation) => ladderOfInstrument(r.instrument),
+        pending: planPending(l),
+        cfar: summaryOf(latest?.run)?.cfar ?? null,
+      }
+    }),
+    asOf,
+    policy.policy,
+  )
+}
+
+/**
  * GET /views/strategy?asset&origin&fx (Stage 9, S9-4; section header): the asset's lines, the latest
  * recommend run of each with its cards (the persona's actions on each), and for the line in focus the
  * calendar, carry, coverage gap, seasonal block, landed cost at `origin` and `fx`, decision backtest and
@@ -2954,29 +2991,7 @@ export function strategyView(asset: AssetId, origin: Origin | null, fx: FxMode, 
   if (cfar != null && lines.length > 1) notes.push(`Cost at risk: ${label(line)} only (each line's run simulates its own line)`)
 
   // The Monthly plan (options program Stage 5): every line of the asset on its own ladder, as of the line's run.
-  const plan = hedgePlan(
-    reads.map(({ line: l, latest }) => {
-      const lineAsOf = latest?.run.asOf ?? asOf
-      const lineCells = l === line && lineAsOf === asOf ? (ladder?.cells ?? []) : (coverageFor({ commodity: l, asOf: lineAsOf }).ladders.find((x) => x.commodity === l)?.cells ?? [])
-      const recs = latest?.recommendations ?? []
-      const approvals = new Map(recs.flatMap((r) => (r.approvalId == null ? [] : [[r.approvalId, repo.getApproval(r.approvalId)] as const])).filter((x): x is readonly [number, Approval] => x[1] != null))
-      return {
-        line: l,
-        cells: lineCells,
-        hedges: repo.listHedges({ commodity: l }),
-        run: latest ? { id: latest.run.id, asOf: latest.run.asOf } : null,
-        recs,
-        windowOf: cardWindow,
-        submittable: (r: StoredRecommendation) => nothingToSubmit(r) == null,
-        approvals,
-        ladderOf: (r: StoredRecommendation) => ladderOfInstrument(r.instrument),
-        pending: planPending(l),
-        cfar: summaryOf(latest?.run)?.cfar ?? null,
-      }
-    }),
-    asOf,
-    policy.policy,
-  )
+  const plan = hedgePlanFor(reads, asOf, policy, { line, asOf, cells: ladder?.cells ?? [] })
 
   const runs = reads.flatMap((x) => (x.latest ? [`#${x.latest.run.id} (${x.line} ${x.latest.run.asOf})`] : []))
   const root = rootOf(line)

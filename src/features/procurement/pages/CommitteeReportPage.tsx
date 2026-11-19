@@ -8,7 +8,7 @@ import { useThemeOverride } from '../../../app/theme'
 import { ModuleDisabledState } from '../../../app/ModuleGate'
 import { CoverageLadder, Waterfall, monthLabel } from '../../../charts'
 import { CoverageLadderLegend } from '../../../charts/CoverageLadder'
-import { fmtDate, fmtNum, fmtPct, fmtPhpCompactSigned } from '../../../design/format'
+import { fmtDate, fmtNum, fmtPct, fmtPhpCompact, fmtPhpCompactSigned } from '../../../design/format'
 import { signColor } from '../../../design/tokens'
 import { useSettings } from '../../../store/settings-context'
 import { Button, Chip, ErrorNote, NotConfiguredState, PanelSkeleton, isNotConfigured } from '../../../ui'
@@ -43,6 +43,8 @@ import { plainReportText } from '../remedies'
 import { GATE_LABEL, GATE_RULE, GATE_TONE, isThin, lineLabel } from './outlook-helpers'
 import { DEMO_CAVEAT, SEED_COMMAND, ppvSign } from './overview-helpers'
 import { bindingClip, policyNotes } from './strategy-helpers'
+import * as ph from './plan-helpers'
+import { STRUCTURE_LABEL } from '@shared/procurement/hedgeStructure'
 
 // The procurement committee report (Stage 11): one printable page, outside the procurement layout
 // (no section tabs, commodity switch or derivation drawer), on InvestorReportPage's pattern — an
@@ -202,6 +204,7 @@ function Report({ v }: { v: CommitteeReportView }) {
         </section>
       )}
       <Decisions v={v} />
+      <MonthlyPlan v={v} />
       <Ladders v={v} from={span?.from ?? null} />
       <PpvBridge v={v} />
       <Exposure v={v} />
@@ -591,6 +594,109 @@ function ScoreCell({ c, required }: { c: SkillCell | null; required: number }) {
         </div>
       )}
     </div>
+  )
+}
+
+/**
+ * The Monthly plan on paper (options program Stage 5): this month's decisions whole and the desk's submissions one line per
+ * commodity; then one row per line (months to act, tonnes, structures picked, priced range) with, under it, only the months a
+ * committee reads one by one — an open approval, a booked option, a call or a collar. The Strategy tab holds every month.
+ */
+function MonthlyPlan({ v }: { v: CommitteeReportView }) {
+  const p = v.plan
+  const groups = ph.paperToDos(p.thisMonth.items)
+  return (
+    <section aria-labelledby="monthly-plan" className="border-t border-border py-6">
+      <h2 id="monthly-plan" className="display mb-1 break-after-avoid text-xl text-foreground">
+        Monthly plan
+      </h2>
+      <p className="mb-3 max-w-[68ch] break-after-avoid text-xs text-muted">
+        {ph.thisMonthTitle(p)}; option premium due {p.thisMonth.premiumPhp == null ? 'none' : fmtPhpCompact(p.thisMonth.premiumPhp)}. Physical, futures and options are kept apart; options count at their delta. Treasury, the CFO or the Risk Committee approve and execute options, never the one who approved; the Head of Procurement advises. Every month is on the Strategy page&rsquo;s Monthly plan.
+      </p>
+      {groups.length > 0 && (
+        <div className="mb-4 grid grid-cols-1 gap-x-6 gap-y-2 break-inside-avoid sm:grid-cols-2">
+          {groups.map((g) => (
+            <div key={g.label} className="min-w-0">
+              <h3 className="label text-foreground">{g.label}</h3>
+              <ul className="mt-0.5 space-y-0.5 text-xs">
+                {g.lines.map((t) => (
+                  <li key={t}>{t}</li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
+      {p.lines.length === 0 ? (
+        <p className="text-sm text-muted">No line has a strategy run to plan from.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[36rem] border-collapse text-xs">
+            <caption className="sr-only">Monthly plan: each line, then the months a committee reads one by one</caption>
+            <thead>
+              <tr className="border-b border-border-strong text-left">
+                {['Line · month', 'Priced', 'To act', 'Structure', 'Who acts next'].map((h) => (
+                  <th key={h} scope="col" className="label px-2 py-1.5 font-medium first:pl-0">
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            {p.lines.map((l) => {
+              const d = ph.lineDigest(l)
+              return (
+                <tbody key={l.line} className="break-inside-avoid">
+                  <tr className="border-b border-border/60 align-top">
+                    <th scope="row" className="py-1.5 pr-2 text-left font-medium text-foreground">
+                      {lineLabel(l.line)}
+                      <span className="block text-2xs font-normal text-muted">{l.runId == null ? 'no strategy run' : `strategy run #${l.runId}`}</span>
+                    </th>
+                    <td className="num px-2 py-1.5">{d.pricedMin == null ? '—' : fmtNum(d.pricedMin, 0) === fmtNum(d.pricedMax, 0) ? `${fmtNum(d.pricedMin, 0)}%` : `${fmtNum(d.pricedMin, 0)}–${fmtNum(d.pricedMax, 0)}%`}</td>
+                    <td className="px-2 py-1.5">{d.months === 0 ? 'nothing to buy' : `${d.months} month${d.months === 1 ? '' : 's'}, ${fmtNum(d.tonnes / 1000, 1)} kt`}</td>
+                    <td className="px-2 py-1.5">{d.picks ?? <span className="text-muted">none compared</span>}</td>
+                    <td className="px-2 py-1.5" />
+                  </tr>
+                  {ph.notableRows(l).map((r) => {
+                    const a = r.action
+                    const h = a?.hedge ?? null
+                    return (
+                      <tr key={r.month} className="border-b border-border/60 align-top">
+                        <th scope="row" className="py-1.5 pl-3 pr-2 text-left font-normal text-foreground">
+                          {PROC_COMMODITIES[l.line].short} · {monthLabel(r.month)}
+                        </th>
+                        <td className="num px-2 py-1.5">{r.pricedPct == null ? '—' : `${fmtNum(r.pricedPct, 0)}%`}</td>
+                        <td className="px-2 py-1.5">
+                          {a && a.tonnes > 0 ? ph.actionText(a) : '—'}
+                          {r.pending.map((q) => (
+                            <div key={q.approvalId} className="text-2xs text-muted">
+                              Awaiting #{q.approvalId}: {q.title}
+                            </div>
+                          ))}
+                          {r.options.map((o) => (
+                            <div key={o.hedgeId} className="text-2xs text-muted">
+                              {o.kind} {o.hedgeId}, expires {o.expiry ? fmtDate(o.expiry) : 'not recorded'}
+                            </div>
+                          ))}
+                        </td>
+                        <td className="px-2 py-1.5">{h ? `${STRUCTURE_LABEL[h.pick]}${h.premiumPhpTotal != null && h.pick !== 'lock' ? ` · premium ${fmtPhpCompact(h.premiumPhpTotal)}` : ''}` : '—'}</td>
+                        <td className="px-2 py-1.5">
+                          {a && a.next.step !== 'none' && <div>{a.next.label}</div>}
+                          {r.pending.map((q) => (
+                            <div key={q.approvalId} className="text-muted">
+                              #{q.approvalId}: {q.next.label}
+                            </div>
+                          ))}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              )
+            })}
+          </table>
+        </div>
+      )}
+    </section>
   )
 }
 

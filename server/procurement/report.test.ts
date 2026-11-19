@@ -451,6 +451,16 @@ describe('the seeded demo book: every figure tied to the view it must agree with
     for (const s of r.sources) expect(s.name, s.name).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/)
   })
 
+  it('the Monthly plan covers every line with a requirement, from each line’s own run, compacted for paper: only the months that need something', () => {
+    const lines = r.plan.lines.map((l) => l.line)
+    expect(lines).toEqual(expect.arrayContaining(['corn', 'milling_wheat', 'soymeal', 'malt']))
+    expect(r.plan.month).toBe('2026-11')
+    for (const l of r.plan.lines) for (const row of l.rows) expect((row.action != null && row.action.tonnes > 0) || row.pending.length > 0 || row.options.length > 0, `${l.line} ${row.month}`).toBe(true)
+    const corn = r.plan.lines.find((l) => l.line === 'corn')!
+    expect(corn.rows.map((x) => x.month)).toEqual(expect.arrayContaining(['2026-11', '2027-01']))
+    expect(corn.runId).not.toBeNull()
+  })
+
   it('the requirement is the Overview total with the group state, and its group window sum is the figure the drawer opens', () => {
     const req = r.sixNumbers.requirement12mT
     expect(req.value).toBeCloseTo(o.totals.requirementT, 6)

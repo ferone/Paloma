@@ -100,7 +100,7 @@ import { coverageLadder, poolCoverage } from '../../shared/procurement/coverage.
 import { freightUsdT, landedCost, stepsSumCheck } from '../../shared/procurement/landedCost.js'
 import { black76Call, black76Put, zeroCostPutStrike } from '../../shared/procurement/black76.js'
 import { chooseHedgeStructure, evaluateStructures, type StructurePricing } from '../../shared/procurement/hedgeStructure.js'
-import { hedgePlan, type PlanRec } from '../../shared/procurement/hedgePlan.js'
+import { hedgePlan, reportPlan, type PlanRec } from '../../shared/procurement/hedgePlan.js'
 import { optionExpiry } from '../../shared/procurement/optionExpiry.js'
 import type { RecommendationHedge } from '../../shared/procurement/strategy.js'
 import {
@@ -1730,6 +1730,8 @@ const REPORT_METHODOLOGY: string[] = [
 const REPORT: CommitteeReportView = {
   ...STAMP,
   asOf: ASOF,
+  // The Monthly plan compacted for paper, as report.ts serves it (the fixture's one strategy run is corn's).
+  plan: reportPlan(STRATEGY_CORN.plan),
   // The latest WASDE public at the as-of: WASDE-676 (09-Oct); WASDE-677 lands 10-Nov 17:00Z.
   period: 'November 2026 · WASDE-676 cycle',
   preparedBy: PERSONA,

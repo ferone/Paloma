@@ -25,6 +25,7 @@ import { SettingsProvider } from '../../../store/settings-context'
 import { AssistantProvider } from '../../assistant/AssistantProvider'
 import { AssistantCtx, createRegistry, type ContextRegistry } from '../../assistant/context'
 import { COMMITTEE_LABEL, NO_GROUP_MARK, PPV_EMPTY_SENTENCE, committeeSixNumbers, committeeSummary, exposureFigures } from '../../assistant/summaries-procurement'
+import fixture from '../__fixtures__/smc-demo.json'
 import CommitteeReportPage from './CommitteeReportPage'
 
 const get = vi.fn()
@@ -141,6 +142,7 @@ const groupSum: Derivation = {
 
 function reportView(over: Partial<CommitteeReportView> = {}): CommitteeReportView {
   return {
+    plan: { asOf: '2026-11-12', month: '2026-11', lines: [], thisMonth: { items: [], premiumPhp: null } },
     persona: 'desk',
     authenticated: false,
     asOf: '2026-11-12',
@@ -281,6 +283,24 @@ afterEach(() => {
 })
 
 describe('CommitteeReportPage', () => {
+  it('prints the Monthly plan: this month’s to-dos by who acts, then a row per month that needs something, the open approvals beside', async () => {
+    const plan = (fixture['/views/report'] as unknown as CommitteeReportView).plan
+    serveReport = async () => ({ data: reportView({ plan }) })
+    renderReport()
+    await masthead()
+    const sec = sectionOf('Monthly plan')
+    expect(sec).toHaveTextContent('This month (Nov 2026): 2 things to do')
+    // The desk's submissions as one line per commodity; a decision whole, under who takes it.
+    const desk = within(sec).getByRole('heading', { name: 'Desk submits' }).parentElement as HTMLElement
+    expect(desk).toHaveTextContent('Corn: 1 month, 12.0 kt (Mar ’27)')
+    const table = within(sec).getByRole('table', { name: 'Monthly plan: each line, then the months a committee reads one by one' })
+    // One row per line, then only the months read one by one: the April contract awaiting approval, not the March lock.
+    expect(within(table).getByRole('rowheader', { name: /^Yellow corn/ }).closest('tr')).toHaveTextContent('Yellow cornstrategy run #1414–72%1 month, 12.0 kt1 lock')
+    const apr = within(table).getByRole('rowheader', { name: 'Corn · Apr ’27' }).closest('tr') as HTMLElement
+    expect(apr).toHaveTextContent('Awaiting #1: Corn 60,000 t US Gulf FOB')
+    expect(within(table).queryByRole('rowheader', { name: 'Corn · Mar ’27' })).toBeNull()
+  })
+
   it('shows the light theme while mounted, never writes the theme to storage, and restores the persisted dark theme on unmount', async () => {
     const write = vi.spyOn(Storage.prototype, 'setItem')
     renderReport()

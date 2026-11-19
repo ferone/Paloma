@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_POLICY, TRANSITIONS, lotTonnes, monthRange, type Contract, type Hedge, type ResolvedRequirement } from '../procurement'
 import { coverageLadder, type CoverageInputs } from './coverage'
-import { hedgePlan, nextStepOf, noHedgeReason, planLayers, planOptions, type PlanLineInput, type PlanRec } from './hedgePlan'
+import { hedgePlan, nextStepOf, noHedgeReason, planLayers, planOptions, reportPlan, type PlanLineInput, type PlanRec } from './hedgePlan'
 
 const ZC = lotTonnes('ZC')
 const AS_OF = '2026-11-19'
@@ -213,6 +213,11 @@ describe('hedgePlan: rows per delivery month, this month’s to-dos across them'
     expect(plan.thisMonth.items[0]).toMatchObject({ layer: 'options', premiumPhp: 1_250_000, next: { who: ['desk'] } })
     expect(plan.thisMonth.premiumPhp).toBe(1_250_000)
     expect(noHedgeReason('corn', { monthsAhead: 2, bucket: 'M0-2' }, DEFAULT_POLICY)).toContain('bought physical at a fixed price')
+    // On paper: the months that need something, each comparison trimmed to its pick.
+    const paper = reportPlan({ ...plan, lines: plan.lines.map((l) => ({ ...l, rows: l.rows.map((x) => (x.action?.hedge ? { ...x, action: { ...x.action, hedge: { ...x.action.hedge, pick: 'collar' as const, candidates: [{ kind: 'lock' }, { kind: 'collar' }] as never } } } : x)) })) })
+    expect(paper.lines[0].rows.map((x) => x.month)).toEqual(['2027-01', '2027-03'])
+    expect(paper.lines[0].rows[1].action!.hedge!.candidates.map((c) => c.kind)).toEqual(['collar'])
+    expect(paper.thisMonth).toEqual(plan.thisMonth)
     expect(noHedgeReason('sugar', { monthsAhead: 5, bucket: 'M5-6' }, DEFAULT_POLICY)).toContain('no listed future')
   })
 })

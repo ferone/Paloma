@@ -280,6 +280,23 @@ export function hedgePlanLine<R extends PlanRec>(i: PlanLineInput<R>, asOf: stri
   }
 }
 
+/**
+ * The committee report's plan (options program Stage 5): the same to-dos, and per line only the months that carry an
+ * action with tonnes, an open approval or a booked option, each comparison trimmed to the structure picked — a paper
+ * page, not the Strategy tab. PURE.
+ */
+export function reportPlan(plan: HedgePlanView): HedgePlanView {
+  return {
+    ...plan,
+    lines: plan.lines.map((l) => ({
+      ...l,
+      rows: l.rows
+        .filter((r) => (r.action != null && r.action.tonnes > 0) || r.pending.length > 0 || r.options.length > 0)
+        .map((r) => (r.action?.hedge ? { ...r, action: { ...r.action, hedge: { ...r.action.hedge, candidates: r.action.hedge.candidates.filter((c) => c.kind === r.action!.hedge!.pick) } } } : r)),
+    })),
+  }
+}
+
 /** The steps that are a to-do this month (header). */
 const TODO_STEPS = new Set<PlanNextStep['step']>(['submit', 'approve', 'execute'])
 

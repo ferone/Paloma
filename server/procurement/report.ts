@@ -89,6 +89,7 @@ import {
 } from '../../shared/procurement.js'
 import type { BridgeLeg, CommitteeReportView, LadderView, PpvComponent, RecommendationView, SkillCell } from '../../shared/procurement-views.js'
 import { MIN_SCORED_ORIGINS, priceRunLine } from '../../shared/procurement/forecast.js'
+import { reportPlan } from '../../shared/procurement/hedgePlan.js'
 import type { RecommendationAction } from '../../shared/procurement/strategy.js'
 import type { AssetId } from '../../shared/universe.js'
 import { coverageFor } from './coverage.js'
@@ -110,6 +111,7 @@ import {
   groupMarkAsOf,
   grp,
   hasDeliveries,
+  hedgePlanFor,
   instantText,
   lineFigures,
   lineRequirement,
@@ -689,6 +691,9 @@ export function reportView(opts: ViewOptions): CommitteeReportView {
   notes.push(...d.notes)
   for (const run of d.runs) sources.push({ name: `proc_strategy_runs #${run.id}: the ${run.commodity ? label(run.commodity) : 'group'} recommend run`, url: null, date: run.asOf })
 
+  // The Monthly plan (options program Stage 5): every line with a requirement, each from its latest run, compacted for paper.
+  const plan = reportPlan(hedgePlanFor(reportLines.map((line) => ({ line, latest: latestRecommendations(line) })), asOf, repo.currentPolicy()))
+
   // Ladders: the window's cells of the lines with a requirement, cockpit order; the breach count over the cells served.
   const ladders: LadderView[] = reportLines.map((line) => {
     const l = ladderOf.get(line)!
@@ -744,6 +749,7 @@ export function reportView(opts: ViewOptions): CommitteeReportView {
       skillVsFutures,
     },
     decisions: d.decisions,
+    plan,
     ladders,
     ppvBridge: { legs, totalPhp: ppvYtdPhp ?? 0 },
     exposure: {

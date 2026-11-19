@@ -1078,6 +1078,8 @@ export interface CommitteeReportView extends PersonaStamp {
     skillVsFutures: { value: number | null; scoredOrigins: number; requiredOrigins: number; trackRecordBuilding: boolean }
   }
   decisions: RecommendationView[]
+  /** The Monthly plan of every line with a requirement (options program Stage 5), compacted for paper (hedgePlan.ts reportPlan). */
+  plan: HedgePlanView
   ladders: LadderView[]
   ppvBridge: { legs: BridgeLeg[]; totalPhp: number }
   exposure: { openT: number; openPhp: number; cfar95Php: number; pOverBudget: number | null; fxOpenUsd: number | null; earningsAtRiskPhp: number | null }

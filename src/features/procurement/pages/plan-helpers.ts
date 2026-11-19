@@ -9,7 +9,7 @@
 import { PROC_COMMODITIES } from '@shared/procurement'
 import { STRUCTURE_LABEL, type StructureKind, type StructureMetrics } from '@shared/procurement/hedgeStructure'
 import { RECOMMENDATION_ACTION_LABEL } from '@shared/procurement/strategy'
-import type { HedgePlanRow, HedgePlanToDo, HedgePlanView, PlanAction, PlanLayerKind, PlanLayers, PlanStep, RecommendationHedge } from '@shared/procurement-views'
+import type { HedgePlanLine, HedgePlanRow, HedgePlanToDo, HedgePlanView, PlanAction, PlanLayerKind, PlanLayers, PlanStep, RecommendationHedge } from '@shared/procurement-views'
 import { PALETTE } from '../../../design/tokens'
 import { fmtKt } from '../../../design/format'
 import { monthLabel } from '../../../charts/procurement-util'
@@ -109,6 +109,52 @@ export function thisMonthTitle(plan: Pick<HedgePlanView, 'month' | 'thisMonth'>)
   const [y, m] = plan.month.split('-')
   const name = new Date(Date.UTC(Number(y), Number(m) - 1, 1)).toLocaleString('en-US', { month: 'short', timeZone: 'UTC' })
   return `This month (${name} ${y}): ${n === 0 ? 'nothing to do' : `${n} thing${n === 1 ? '' : 's'} to do`}`
+}
+
+// ── The committee report's digest of the plan (paper: the decisions, not the desk's list) ─────────────────────
+
+/** A group of to-dos on paper: the desk's submissions one line per commodity (months, tonnes, span), every decision whole. PURE. */
+export function paperToDos(items: readonly HedgePlanToDo[]): { label: string; lines: string[] }[] {
+  return toDoGroups(items).map((g) => {
+    if (g.step !== 'submit') return { label: g.label, lines: g.items.map(toDoText) }
+    const byLine = new Map<string, HedgePlanToDo[]>()
+    for (const x of g.items) byLine.set(x.line, [...(byLine.get(x.line) ?? []), x])
+    return {
+      label: g.label,
+      lines: [...byLine.values()].map((xs) => {
+        const months = xs.map((x) => x.month).sort()
+        const span = months.length === 1 ? monthLabel(months[0]) : `${monthLabel(months[0])} – ${monthLabel(months[months.length - 1])}`
+        return `${PROC_COMMODITIES[xs[0].line].short}: ${xs.length} month${xs.length === 1 ? '' : 's'}, ${fmtKt(xs.reduce((s, x) => s + x.tonnes, 0))} (${span})`
+      }),
+    }
+  })
+}
+
+export interface LineDigest {
+  /** Months with an action with tonnes, and their tonnes. */
+  months: number
+  tonnes: number
+  /** The structures picked over the months compared, in words ('8 locks, 1 collar'); null when none was compared. */
+  picks: string | null
+  /** Lowest and highest priced share of the months shown. */
+  pricedMin: number | null
+  pricedMax: number | null
+}
+
+/** One line of the plan in a row: how many months act, how much, which structures, how priced. PURE. */
+export function lineDigest(l: Pick<HedgePlanLine, 'rows'>): LineDigest {
+  const acting = l.rows.filter((r) => r.action != null && r.action.tonnes > 0)
+  const count: Partial<Record<StructureKind, number>> = {}
+  for (const r of acting) if (r.action!.hedge) count[r.action!.hedge.pick] = (count[r.action!.hedge.pick] ?? 0) + 1
+  const word: Record<StructureKind, [string, string]> = { lock: ['lock', 'locks'], call: ['call', 'calls'], collar: ['collar', 'collars'] }
+  const picks = (['lock', 'call', 'collar'] as const).filter((k) => count[k]).map((k) => `${count[k]} ${word[k][count[k] === 1 ? 0 : 1]}`)
+  const priced = l.rows.map((r) => r.pricedPct).filter((x): x is number => x != null)
+  return { months: acting.length, tonnes: acting.reduce((s, r) => s + r.action!.tonnes, 0), picks: picks.length ? picks.join(', ') : null, pricedMin: priced.length ? Math.min(...priced) : null, pricedMax: priced.length ? Math.max(...priced) : null }
+}
+
+/** The months a committee reads one by one: an open approval, a booked option, or a call or collar picked. PURE. */
+export function notableRows(l: Pick<HedgePlanLine, 'rows'>): HedgePlanRow[] {
+  return l.rows.filter((r) => r.pending.length > 0 || r.options.length > 0 || (r.action?.hedge != null && r.action.hedge.pick !== 'lock'))
 }
 
 /** Whether a structure's row is the pick. */

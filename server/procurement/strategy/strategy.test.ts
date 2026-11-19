@@ -1441,7 +1441,7 @@ describe('runStrategy (service.ts)', () => {
     seedRequirements('corn', 'bmeg')
     // A flat 400 history and ZCZ26 at 600: value at the 100th percentile (restrict), so Mar-27 tops up to its minimum through a call.
     seedCornMarket(() => 400, 600, 610)
-    // A budget far under the forward: the call is deep in the money, its premium over the 5 % limit — allow it, these test the call's sizing.
+    // The budget leg (290 − 50 = 240 USD/t) sits at the forward (610 ¢/bu): this at-the-money call costs more than the 5 % premium limit on the seeded history's vol — allowed, these test the call's sizing.
     getDb().prepare("UPDATE proc_policy_versions SET policy = json_set(policy, '$.options.maxPremiumPct', 100) WHERE version = 1").run()
     // The policy row is stamped by SQLite's real clock; pin it to the test's as-of so the budget set a second later is known by then (as views.test.ts does).
     getDb().prepare('UPDATE proc_policy_versions SET set_at = ? WHERE version = 1').run(`${AS_OF}T00:00:00Z`)
@@ -1497,7 +1497,7 @@ describe('runStrategy (service.ts)', () => {
     seedRequirements('corn', 'bmeg')
     // Value at the 100th percentile (restrict) and the curve under storage: S −1.5, a wait whose top-up goes through a call.
     seedCornMarket(() => 400, 600, 610)
-    // A budget far under the forward: the call is deep in the money, its premium over the 5 % limit — allow it, these test the call's sizing.
+    // The budget leg (290 − 50 = 240 USD/t) sits at the forward (610 ¢/bu): this at-the-money call costs more than the 5 % premium limit on the seeded history's vol — allowed, these test the call's sizing.
     getDb().prepare("UPDATE proc_policy_versions SET policy = json_set(policy, '$.options.maxPremiumPct', 100) WHERE version = 1").run()
     // The policy row is stamped by SQLite's real clock; pin it to the test's as-of so the budget set a second later is known by then (as views.test.ts does).
     getDb().prepare('UPDATE proc_policy_versions SET set_at = ? WHERE version = 1').run(`${AS_OF}T00:00:00Z`)
@@ -1538,7 +1538,7 @@ describe('runStrategy (service.ts)', () => {
     seedRequirements('corn', 'bmeg')
     // Value at the 100th percentile (restrict) and the curve under storage: S −1.5, a wait whose top-up goes through a call.
     seedCornMarket(() => 400, 600, 610)
-    // A budget far under the forward: the call is deep in the money, its premium over the 5 % limit — allow it, these test the call's sizing.
+    // The budget leg (290 − 50 = 240 USD/t) sits at the forward (610 ¢/bu): this at-the-money call costs more than the 5 % premium limit on the seeded history's vol — allowed, these test the call's sizing.
     getDb().prepare("UPDATE proc_policy_versions SET policy = json_set(policy, '$.options.maxPremiumPct', 100) WHERE version = 1").run()
     // The policy row is stamped by SQLite's real clock; pin it to the test's as-of so the budget set a second later is known by then (as views.test.ts does).
     getDb().prepare('UPDATE proc_policy_versions SET set_at = ? WHERE version = 1').run(`${AS_OF}T00:00:00Z`)

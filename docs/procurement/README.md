@@ -225,6 +225,7 @@ soybean meal from June 2010 and for ICE sugar from December 2018 (read 2026-11-1
 - The 20–30 minute walk-through: [DEMO.md](DEMO.md). The online demo over a password-protected tunnel has
   its own runbook: [../DEMO.md](../DEMO.md).
 - The approval flow over the API, step by step: [GOVERNANCE.md](GOVERNANCE.md) §11.
+- The options program (lock, call or collar each month; the Monthly plan; exercise, sell or lapse at expiry; who approves and executes): [OPTIONS.md](OPTIONS.md).
 - **Visual check** (Stage 11, S11-2). `npm run e2e:visual` copies `data/demo.db` to `data/e2e-visual.db`
   (it refuses any other target and never writes `demo.db`) and deletes the copy's saved keys, starts its
   own API on the copy (port 3902, `OFFLINE=1`, `SCHEDULER=0`, both paid keys blank) and Vite (port 5902),

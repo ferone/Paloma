@@ -195,7 +195,7 @@ test.describe('procurement', () => {
     expect(errors, 'console errors').toEqual([])
   })
 
-  test('the book positions list the 21 seeded contracts, the 5 hedges (none hedge-accounted) and the 7 suppliers', async ({ page }) => {
+  test('the book positions list the 21 seeded contracts, the 9 hedges (none hedge-accounted) and the 7 suppliers', async ({ page }) => {
     const errors = watchConsole(page)
     await openSection(page, '/procurement/book')
     await expect(page.getByRole('heading', { name: 'Physical contracts' })).toBeVisible()
@@ -203,11 +203,13 @@ test.describe('procurement', () => {
     await expect(page.getByRole('table', { name: 'Physical contracts' }).getByRole('row')).toHaveCount(1 + 21)
     await expect(page.getByText('DEMO-CT-0001')).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Hedges' })).toBeVisible()
-    await expect(page.getByText(/^5 legs · /)).toBeVisible()
-    await expect(page.getByRole('table', { name: 'Hedges' }).getByRole('row')).toHaveCount(1 + 5)
+    // five, plus the options program's demo (Stage 8): the collar's two legs, the Jul call, the Dec call near expiry
+    await expect(page.getByText(/^9 legs · /)).toBeVisible()
+    await expect(page.getByRole('table', { name: 'Hedges' }).getByRole('row')).toHaveCount(1 + 9)
     await expect(page.getByText('DEMO-HG-0005')).toBeVisible()
+    await expect(page.getByText('DEMO-HG-0009')).toBeVisible()
     // the header note plus one chip per leg: nothing is hedge-accounted (PFRS 9)
-    await expect(page.getByText('Not hedge-accounted')).toHaveCount(1 + 5)
+    await expect(page.getByText('Not hedge-accounted')).toHaveCount(1 + 9)
     await expect(page.getByRole('heading', { name: 'Suppliers' })).toBeVisible()
     await expect(page.getByText(/^7 suppliers · /)).toBeVisible()
     await expect(page.getByText('Demo book').first()).toBeVisible()
@@ -290,7 +292,7 @@ test.describe('procurement', () => {
 
   test('the persona flow is enforced by the server: the desk cannot approve, the Head is refused above the limit, the CFO approves', async ({ page }) => {
     await openSection(page, '/procurement/book/approvals')
-    await expect(page.getByText(/· 6 in total$/)).toBeVisible()
+    await expect(page.getByText(/· 8 in total$/)).toBeVisible() // six, plus the two option approvals of the options program (Stage 8)
     const row = page.locator('tr', { hasText: CORN_ITEM })
     await pickPersona(page, 'desk', 'Desk (buyer)')
     await expect(row).toBeVisible()

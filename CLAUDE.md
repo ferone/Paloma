@@ -102,7 +102,7 @@ src/
   design/        tokens.ts (PALETTE of CSS vars, TIER, signColor, cssVar()), format.ts (all number/date formatting)
   ui/            primitives: Panel, Stat, Chip, DataTable, PageHeader, Segmented, RouteTabs, Explainer/HelpTip, EmptyState/NotConfiguredState, Field/Input/Select, Skeleton/ErrorNote
   features/<domain>/  routes.tsx + pages/components/hooks for: overview, portfolio, markets, quant, macro, intelligence, data, investor, settings, procurement
-                      (procurement docs: docs/procurement/README, CONCEPTS, MODULES, DEMO, DATA_MODEL, GOVERNANCE, DATA_SOURCES, FORECASTING, STRATEGY, LICENSES)
+                      (procurement docs: docs/procurement/README, CONCEPTS, MODULES, DEMO, DATA_MODEL, GOVERNANCE, DATA_SOURCES, FORECASTING, STRATEGY, OPTIONS, LICENSES)
   hooks/         useQuote, useAutoRefresh (shared by TopBar/Overview; session-aware per asset: Globex hours or 24x7)
 ```
 

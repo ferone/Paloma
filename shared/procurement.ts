@@ -1035,6 +1035,14 @@ export interface Inventory {
   tag: 'live' | 'DEMO'
 }
 
+export const STRUCTURE_KINDS = ['collar'] as const
+export type StructureKind = (typeof STRUCTURE_KINDS)[number]
+export const QUOTE_SOURCES = ['model', 'broker'] as const
+export type QuoteSource = (typeof QUOTE_SOURCES)[number]
+/** Why a hedge left the book (088 close_reason). */
+export const HEDGE_CLOSE_REASONS = ['sold', 'exercised', 'assigned', 'lapsed', 'unwound'] as const
+export type HedgeCloseReason = (typeof HEDGE_CLOSE_REASONS)[number]
+
 export interface Hedge {
   id: string
   entityId: BusinessUnitId | null
@@ -1066,6 +1074,20 @@ export interface Hedge {
   docThresholdMet: boolean | null
   ndfNoPreterminate: boolean
   notes: string | null
+  // Options program (migration 088). Optional on input so older builders stay valid; the store reads them back as null.
+  /** Legs of one structure share an id (a collar's bought call and sold put). */
+  structureId?: string | null
+  structureKind?: StructureKind | null
+  /** The option's last trading day as booked (optionExpiry.ts at trade, or the broker's confirmation). */
+  optionExpiry?: string | null
+  /** Where the premium came from: the model (Black-76 on the realised-vol chain) or a broker's quote. */
+  quoteSource?: QuoteSource | null
+  quoteAt?: string | null
+  /** Solved from a broker's premium at trade; prices every later mark of the hedge. */
+  impliedVol?: number | null
+  /** The option a future came from when the option was exercised. */
+  parentHedgeId?: string | null
+  closeReason?: HedgeCloseReason | null
   tag: 'live' | 'DEMO'
 }
 
@@ -1825,11 +1847,45 @@ export const hedgeInputSchema = z
     docThresholdMet: z.boolean().nullable().default(null),
     ndfNoPreterminate: z.boolean().default(true),
     notes: z.string().max(1000).nullable().default(null),
+    /** 'broker' = the premium is a broker's quote: its implied vol is solved at booking and prices every later mark. */
+    quoteSource: z.enum(QUOTE_SOURCES).nullable().default(null),
   })
   .refine((h) => Math.abs(h.linkedMonths.reduce((s, m) => s + m.share, 0) - 1) <= SHARE_EPS, { message: 'linkedMonths shares must sum to 1' })
   .refine((h) => !h.instrument.startsWith('option') || (h.strike != null && h.premium != null), { message: 'an option needs strike and premium' })
+  .refine((h) => !(h.instrument === 'option_call' || h.instrument === 'option_put') || h.side === 'buy', { message: 'a written option is booked only as a collar leg (POST /hedges/collar): the group buys calls, and sells a put only to pay for its call' })
+  .refine((h) => h.quoteSource !== 'broker' || (h.instrument.startsWith('option') && (h.premium ?? 0) > 0), { message: 'a broker quote is an option premium above 0' })
   .refine((h) => !h.instrument.startsWith('fx_') || (h.notionalUsd != null && h.root === 'USDPHP'), { message: 'an FX hedge needs notionalUsd and root USDPHP' })
   .refine((h) => h.instrument.startsWith('fx_') || h.root !== 'USDPHP', { message: 'a commodity hedge cannot use the USDPHP root' })
+
+/**
+ * POST /hedges/collar: a bought call (the cap) and a sold put (the floor) on the same contract, lots
+ * and linked months, booked as two legs sharing one structure id in one transaction. Premiums are
+ * per unit of the root's quote; the net premium (call − put) may be ≥ 0 (a cost) or < 0 (a credit).
+ */
+export const collarInputSchema = z
+  .object({
+    entityId: businessUnitSchema.nullable().default(null),
+    commodity: commoditySchema,
+    root: hedgeRootSchema,
+    contractMonth: monthSchema,
+    lots: z.number().positive(),
+    /** The futures price at trade. */
+    price: z.number().positive(),
+    callStrike: z.number().positive(),
+    callPremium: z.number().min(0),
+    putStrike: z.number().positive(),
+    putPremium: z.number().min(0),
+    tradeDate: isoDateSchema,
+    counterparty: z.string().max(120).nullable().default(null),
+    linkedMonths: z.array(z.object({ month: monthSchema, share: z.number().min(0).max(1) })).min(1),
+    executedVia: z.enum(['SMC', 'bank', 'broker']).default('SMC'),
+    quoteSource: z.enum(QUOTE_SOURCES).default('model'),
+    notes: z.string().max(1000).nullable().default(null),
+  })
+  .refine((c) => c.root !== 'USDPHP', { message: 'a collar is written on a commodity future' })
+  .refine((c) => c.putStrike < c.callStrike, { message: 'the put strike (floor) must sit below the call strike (cap)' })
+  .refine((c) => Math.abs(c.linkedMonths.reduce((s, m) => s + m.share, 0) - 1) <= SHARE_EPS, { message: 'linkedMonths shares must sum to 1' })
+export type CollarInput = z.output<typeof collarInputSchema>
 
 export const approvalCreateSchema = z.object({
   subjectType: z.enum(APPROVAL_SUBJECTS),

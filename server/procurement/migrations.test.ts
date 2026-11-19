@@ -1,16 +1,34 @@
 import { describe, expect, it } from 'vitest'
 import { useTestDb } from '../db/client.js'
 import { PROC_COMMODITY_IDS } from '../../shared/procurement.js'
+import { ensureProcurement } from './repo.js'
 
-describe('procurement migrations 080–087', () => {
+describe('procurement migrations 080–088', () => {
   it('applies the eight files, seeds the eight requirement lines and keeps foreign keys clean', () => {
     const db = useTestDb()
     const applied = (db.prepare('SELECT name FROM _migrations').all() as { name: string }[]).map((r) => r.name)
-    for (const f of ['080_procurement_core.sql', '081_procurement_book.sql', '082_procurement_landed_cost.sql', '083_procurement_governance.sql', '084_procurement_decisions_alerts.sql', '085_procurement_data.sql', '086_procurement_forecast.sql', '087_procurement_strategy.sql']) expect(applied).toContain(f)
+    for (const f of ['080_procurement_core.sql', '081_procurement_book.sql', '082_procurement_landed_cost.sql', '083_procurement_governance.sql', '084_procurement_decisions_alerts.sql', '085_procurement_data.sql', '086_procurement_forecast.sql', '087_procurement_strategy.sql', '088_procurement_options.sql']) expect(applied).toContain(f)
     const lines = (db.prepare('SELECT id FROM proc_commodities ORDER BY sort').all() as { id: string }[]).map((r) => r.id)
     expect(lines).toEqual([...PROC_COMMODITY_IDS])
     expect(db.pragma('foreign_key_check')).toEqual([])
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1)
+  })
+
+  it('088: option columns on proc_hedges with their vocabularies, and insert-only advice', () => {
+    const db = useTestDb()
+    const cols = (db.prepare('PRAGMA table_info(proc_hedges)').all() as { name: string }[]).map((c) => c.name)
+    for (const c of ['structure_id', 'structure_kind', 'option_expiry', 'quote_source', 'quote_at', 'implied_vol', 'parent_hedge_id', 'close_reason']) expect(cols).toContain(c)
+    db.prepare(`INSERT INTO proc_hedges (id, commodity, instrument, root, contract_month, side, lots, price, trade_date, status) VALUES ('H1', 'corn', 'futures', 'ZC', '2027-03', 'buy', 1, 450, '2026-11-10', 'draft')`).run()
+    expect(() => db.prepare(`UPDATE proc_hedges SET structure_kind = 'spread' WHERE id = 'H1'`).run()).toThrow(/CHECK/)
+    expect(() => db.prepare(`UPDATE proc_hedges SET close_reason = 'gone' WHERE id = 'H1'`).run()).toThrow(/CHECK/)
+    expect(() => db.prepare(`UPDATE proc_hedges SET option_expiry = '2027-02-30' WHERE id = 'H1'`).run()).toThrow(/CHECK/)
+    db.prepare(`UPDATE proc_hedges SET structure_kind = 'collar', close_reason = 'exercised', option_expiry = '2027-02-19', implied_vol = 0.24 WHERE id = 'H1'`).run()
+    ensureProcurement()
+    const version = (db.prepare('SELECT MAX(version) AS v FROM proc_policy_versions').get() as { v: number }).v
+    db.prepare(`INSERT INTO proc_approvals (subject_type, subject_id, commodity, ladder, notional_php, state, required_tier, maker_persona, policy_version) VALUES ('hedge', 'H1', 'corn', 'derivative', 1, 'submitted', 'treasury', 'desk', ?)`).run(version)
+    db.prepare(`INSERT INTO proc_advice (approval_id, persona, stance, note) VALUES (1, 'head_procurement', 'support', 'Physical is 60 % fixed; the cap protects the rest')`).run()
+    expect(() => db.prepare(`UPDATE proc_advice SET stance = 'oppose'`).run()).toThrow(/insert-only/)
+    expect(() => db.prepare(`INSERT INTO proc_advice (approval_id, persona, stance, note) VALUES (1, 'head_procurement', 'maybe', 'x')`).run()).toThrow(/CHECK/)
   })
 
   it('makes the audit log append-only with the first triggers in the repo', () => {

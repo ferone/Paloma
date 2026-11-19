@@ -1164,6 +1164,13 @@ function hedgeRow(h: Hedge, ctx: { asOf: string; asOfMonth: string; fx: BookFx; 
     hedgeAccounted: h.hedgeAccounted,
     approvalId: h.approvalId,
     tag: h.tag,
+    optionExpiry: h.optionExpiry ?? null,
+    structureId: h.structureId ?? null,
+    structureKind: h.structureKind ?? null,
+    quoteSource: h.quoteSource ?? null,
+    impliedVol: h.impliedVol ?? null,
+    closeReason: h.closeReason ?? null,
+    parentHedgeId: h.parentHedgeId ?? null,
   }
 }
 

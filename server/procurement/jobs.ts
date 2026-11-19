@@ -119,6 +119,7 @@ import { coverageFor, referenceUsdTFor } from './coverage.js'
 import { refreshAll } from './data/refresh.js'
 import { scoreDecisions } from './decisions.js'
 import { exposureView } from './exposure.js'
+import { refreshOptionDeltas } from './optionPricer.js'
 import { failRun, listRuns } from './forecast/repo.js'
 import { backtestTimeoutMs, priceRunLines, requireRunLine, runBacktest, runLiveForecast, scoreLive, type ForecastOutcome } from './forecast/service.js'
 import { FX_FIX, audPhp, fxRate } from './fx.js'
@@ -412,6 +413,11 @@ export async function runMark(ctx: JobContext = noop, params: MarkParams = {}): 
   const asOf = p.asOf ?? today()
   const tag = p.tag ?? bookTag()
   const policy = currentPolicy().policy
+  // The live run (no as-of given) reprices every option's delta first, so the ladder counts each at its live delta; a replayed past mark never rewrites one.
+  if (p.asOf == null) {
+    const deltas = refreshOptionDeltas(asOf, policy)
+    if (deltas.refreshed || deltas.skipped.length) ctx.log(`option deltas: ${deltas.refreshed} repriced${deltas.skipped.length ? `; left as stored: ${deltas.skipped.join('; ')}` : ''}`)
+  }
   ctx.progress(0.05, `coverage ladders as of ${asOf}`)
   const coverage = coverageFor({ asOf })
   ctx.progress(0.3, 'exposure, MTM and prices')

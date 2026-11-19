@@ -777,6 +777,53 @@ describe('book writes', () => {
   })
 })
 
+describe('options booking (options program Stage 2)', () => {
+  const CALL = { ...HEDGE, instrument: 'option_call', lots: 20, strike: 470, premium: 12.5 }
+  type HedgeBody = { id: string; optionExpiry: string | null; quoteSource: string | null; impliedVol: number | null; delta: number; deltaSource: string; structureId: string | null; structureKind: string | null; side: string; instrument: string }
+
+  it('stamps the option expiry and the Black-76 delta at booking; a broker quote stores its implied vol', async () => {
+    const model = await call<HedgeBody>('POST', `${P}/hedges`, CALL, { persona: 'treasury' })
+    expect(model.status).toBe(201)
+    expect(model.body).toMatchObject({ optionExpiry: '2027-02-19', quoteSource: null, impliedVol: null, deltaSource: 'black76' })
+    expect(model.body.delta).toBeGreaterThan(0.2)
+    expect(model.body.delta).toBeLessThan(0.6)
+    const broker = await call<HedgeBody>('POST', `${P}/hedges`, { ...CALL, quoteSource: 'broker' }, { persona: 'treasury' })
+    expect(broker.status).toBe(201)
+    expect(broker.body.quoteSource).toBe('broker')
+    expect(broker.body.impliedVol).toBeGreaterThan(0.05)
+    expect(broker.body.impliedVol).toBeLessThan(1)
+  })
+
+  it('refuses a written option outside a collar, a premium no volatility explains, and an unlisted month', async () => {
+    const sold = await call<ErrorBody>('POST', `${P}/hedges`, { ...CALL, side: 'sell' }, { persona: 'treasury' })
+    expect(sold.status).toBe(400)
+    expect(JSON.stringify(sold.body)).toContain('collar')
+    const below = await call<ErrorBody>('POST', `${P}/hedges`, { ...CALL, strike: 400, premium: 10, quoteSource: 'broker' }, { persona: 'treasury' })
+    expect(below.status).toBe(422)
+    expect(below.body).toMatchObject({ error: 'quote_not_priceable' })
+    const serial = await call<ErrorBody>('POST', `${P}/hedges`, { ...CALL, contractMonth: '2027-04', linkedMonths: [{ month: '2027-04', share: 1 }] }, { persona: 'treasury' })
+    expect(serial.status).toBe(422)
+    expect(serial.body.message).toContain('no listed standard option')
+  })
+
+  it('books a collar as a bought call and a sold put sharing one structure id, both audited', async () => {
+    const body = { ...HEDGE, lots: 20, callStrike: 480, callPremium: 11, putStrike: 420, putPremium: 9 }
+    delete (body as Record<string, unknown>).instrument
+    delete (body as Record<string, unknown>).side
+    const r = await call<{ structureId: string; legs: HedgeBody[] }>('POST', `${P}/hedges/collar`, body, { persona: 'treasury' })
+    expect(r.status).toBe(201)
+    expect(r.body.structureId).toMatch(/^ST-\d{8}-001$/)
+    expect(r.body.legs.map((l) => [l.instrument, l.side, l.structureKind, l.structureId])).toEqual([
+      ['option_call', 'buy', 'collar', r.body.structureId],
+      ['option_put', 'sell', 'collar', r.body.structureId],
+    ])
+    expect(r.body.legs[1].delta).toBeLessThan(0)
+    expect((await call<Rows<{ action: string }>>('GET', `${P}/audit?entity=hedge`)).body.rows).toHaveLength(2)
+    const inverted = await call<ErrorBody>('POST', `${P}/hedges/collar`, { ...body, putStrike: 490 }, { persona: 'treasury' })
+    expect(inverted.status).toBe(400)
+  })
+})
+
 describe('coefficient edits', () => {
   it('PUT /coefficients/:id re-evaluates the models reading the coefficient: a value edit and a profile edit move the modeled P50; a bad edit is a 400 that changes nothing', async () => {
     seedCornModel()

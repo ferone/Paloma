@@ -660,7 +660,7 @@ export interface ContractFilter {
  * The day's next free book id: CT-20261110-001, HG-20261110-002 … (contracts CT, hedges HG; `taken` holds
  * the ids already in the book). Shared by the router's book creates and the strategy seam's drafts.
  */
-export function nextBookId(prefix: 'CT' | 'HG', taken: ReadonlySet<string>): string {
+export function nextBookId(prefix: 'CT' | 'HG' | 'ST', taken: ReadonlySet<string>): string {
   const day = nowIso().slice(0, 10).replace(/-/g, '')
   for (let n = 1; ; n++) {
     const id = `${prefix}-${day}-${String(n).padStart(3, '0')}`
@@ -786,7 +786,9 @@ export function addFixation(row: Omit<Fixation, 'id'> & { tag?: ProcTag }): Fixa
 
 const HEDGE_COLS = `id, entity_id AS entityId, commodity, instrument, root, contract_month AS contractMonth, side, lots, notional_usd AS notionalUsd, price, strike, premium, delta,
   delta_source AS deltaSource, trade_date AS tradeDate, counterparty, linked_months AS linkedMonths, status, close_price AS closePrice, close_date AS closeDate, approval_id AS approvalId,
-  executed_via AS executedVia, hedge_accounted AS hedgeAccounted, doc_threshold_met AS docThresholdMet, ndf_no_preterminate AS ndfNoPreterminate, notes, tag`
+  executed_via AS executedVia, hedge_accounted AS hedgeAccounted, doc_threshold_met AS docThresholdMet, ndf_no_preterminate AS ndfNoPreterminate, notes, tag,
+  structure_id AS structureId, structure_kind AS structureKind, option_expiry AS optionExpiry, quote_source AS quoteSource, quote_at AS quoteAt, implied_vol AS impliedVol,
+  parent_hedge_id AS parentHedgeId, close_reason AS closeReason`
 type HedgeRow = Omit<Hedge, 'linkedMonths' | 'hedgeAccounted' | 'docThresholdMet' | 'ndfNoPreterminate'> & { linkedMonths: string; hedgeAccounted: number; docThresholdMet: number | null; ndfNoPreterminate: number }
 const toHedge = (r: HedgeRow): Hedge => ({
   ...r,
@@ -816,14 +818,18 @@ export function upsertHedge(row: Hedge): Hedge {
     getDb()
       .prepare(
         `INSERT INTO proc_hedges (id, entity_id, commodity, instrument, root, contract_month, side, lots, notional_usd, price, strike, premium, delta, delta_source, trade_date, counterparty,
-           linked_months, status, close_price, close_date, approval_id, executed_via, hedge_accounted, doc_threshold_met, ndf_no_preterminate, notes, tag)
+           linked_months, status, close_price, close_date, approval_id, executed_via, hedge_accounted, doc_threshold_met, ndf_no_preterminate, notes, tag,
+           structure_id, structure_kind, option_expiry, quote_source, quote_at, implied_vol, parent_hedge_id, close_reason)
          VALUES (@id, @entityId, @commodity, @instrument, @root, @contractMonth, @side, @lots, @notionalUsd, @price, @strike, @premium, @delta, @deltaSource, @tradeDate, @counterparty,
-           @linkedMonths, @status, @closePrice, @closeDate, @approvalId, @executedVia, @hedgeAccounted, @docThresholdMet, @ndfNoPreterminate, @notes, @tag)
+           @linkedMonths, @status, @closePrice, @closeDate, @approvalId, @executedVia, @hedgeAccounted, @docThresholdMet, @ndfNoPreterminate, @notes, @tag,
+           @structureId, @structureKind, @optionExpiry, @quoteSource, @quoteAt, @impliedVol, @parentHedgeId, @closeReason)
          ON CONFLICT(id) DO UPDATE SET entity_id = excluded.entity_id, commodity = excluded.commodity, instrument = excluded.instrument, root = excluded.root, contract_month = excluded.contract_month,
            side = excluded.side, lots = excluded.lots, notional_usd = excluded.notional_usd, price = excluded.price, strike = excluded.strike, premium = excluded.premium, delta = excluded.delta,
            delta_source = excluded.delta_source, trade_date = excluded.trade_date, counterparty = excluded.counterparty, linked_months = excluded.linked_months, status = excluded.status,
            close_price = excluded.close_price, close_date = excluded.close_date, approval_id = excluded.approval_id, executed_via = excluded.executed_via, hedge_accounted = excluded.hedge_accounted,
-           doc_threshold_met = excluded.doc_threshold_met, ndf_no_preterminate = excluded.ndf_no_preterminate, notes = excluded.notes, tag = excluded.tag, updated_at = ${NOW_SQL}`,
+           doc_threshold_met = excluded.doc_threshold_met, ndf_no_preterminate = excluded.ndf_no_preterminate, notes = excluded.notes, tag = excluded.tag,
+           structure_id = excluded.structure_id, structure_kind = excluded.structure_kind, option_expiry = excluded.option_expiry, quote_source = excluded.quote_source,
+           quote_at = excluded.quote_at, implied_vol = excluded.implied_vol, parent_hedge_id = excluded.parent_hedge_id, close_reason = excluded.close_reason, updated_at = ${NOW_SQL}`,
       )
       .run({
         id: row.id,
@@ -853,9 +859,23 @@ export function upsertHedge(row: Hedge): Hedge {
         ndfNoPreterminate: row.ndfNoPreterminate ? 1 : 0,
         notes: row.notes ?? null,
         tag: row.tag,
+        structureId: row.structureId ?? null,
+        structureKind: row.structureKind ?? null,
+        optionExpiry: row.optionExpiry ?? null,
+        quoteSource: row.quoteSource ?? null,
+        quoteAt: row.quoteAt ?? null,
+        impliedVol: row.impliedVol ?? null,
+        parentHedgeId: row.parentHedgeId ?? null,
+        closeReason: row.closeReason ?? null,
       }),
   )
   return getHedge(row.id)!
+}
+
+/** Store an option's repriced delta as Black-76 (optionPricer.ts refreshOptionDeltas; market data, not audited). */
+export function setHedgeDelta(id: string, delta: number): void {
+  const d = Math.max(-1, Math.min(1, delta))
+  guarded(() => getDb().prepare(`UPDATE proc_hedges SET delta = ?, delta_source = 'black76', updated_at = ${NOW_SQL} WHERE id = ?`).run(d, id))
 }
 
 /** Change a hedge's status (optionally recording the close price and date) and audit it (entity 'hedge'). */
@@ -1726,6 +1746,7 @@ const TAGGED_TABLES = [
   'proc_strategy_runs',
   'proc_decisions',
   'proc_alerts',
+  'proc_advice',
   'proc_approvals',
   'proc_marks',
   'proc_marks_group',

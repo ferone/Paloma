@@ -110,6 +110,7 @@ import {
   fixationInputSchema,
   freightRoutePutSchema,
   hedgeInputSchema,
+  collarInputSchema,
   inventoryInputSchema,
   isoDateSchema,
   landedCostQuoteSchema,
@@ -140,6 +141,7 @@ import { dbPath } from '../db/client.js'
 import { JobBusyError } from '../jobs/registry.js'
 import './ai-blocks.js'
 import { recomputeAlerts } from './alerts.js'
+import { collarLegs, optionFieldsAtBooking } from './optionBook.js'
 import { coverageFor, coverageSummaryAll, type CoverageSummaryRow } from './coverage.js'
 import { calendarView } from './data/calendar.js'
 import { createDataRouter } from './data/router.js'
@@ -620,14 +622,38 @@ router.post(
   wrap((req, res) => {
     const persona = personaOf(req)
     const body = hedgeInputSchema.parse(req.body)
+    const option = optionFieldsAtBooking(body)
+    if (!option.ok) return res.status(422).json({ error: 'quote_not_priceable', message: option.reason })
     const row = repo.withTransaction(() => {
       const id = repo.nextBookId('HG', new Set(repo.listHedges().map((h) => h.id)))
-      const draft: Hedge = { id, ...body, status: 'draft', closePrice: null, closeDate: null, approvalId: null, hedgeAccounted: false, tag: 'live' }
+      const draft: Hedge = { id, ...body, ...option.fields, status: 'draft', closePrice: null, closeDate: null, approvalId: null, hedgeAccounted: false, tag: 'live' }
       const created = repo.upsertHedge(draft)
       repo.auditProc({ entity: 'hedge', entityId: id, action: 'create', actorPersona: persona, before: null, after: created })
       return created
     })
     res.status(201).json(row)
+  }),
+)
+
+router.post(
+  '/hedges/collar',
+  wrap((req, res) => {
+    const persona = personaOf(req)
+    const body = collarInputSchema.parse(req.body)
+    const legs = collarLegs(body)
+    if (!legs.ok) return res.status(422).json({ error: 'quote_not_priceable', message: legs.reason })
+    const rows = repo.withTransaction(() => {
+      const taken = new Set(repo.listHedges().map((h) => h.id))
+      const structureId = repo.nextBookId('ST', new Set(repo.listHedges().flatMap((h) => (h.structureId ? [h.structureId] : []))))
+      return legs.legs.map((leg) => {
+        const id = repo.nextBookId('HG', taken)
+        taken.add(id)
+        const created = repo.upsertHedge({ ...leg, id, structureId, status: 'draft', closePrice: null, closeDate: null, approvalId: null, hedgeAccounted: false, tag: 'live' })
+        repo.auditProc({ entity: 'hedge', entityId: id, action: 'create', actorPersona: persona, before: null, after: created })
+        return created
+      })
+    })
+    res.status(201).json({ structureId: rows[0].structureId, legs: rows })
   }),
 )
 

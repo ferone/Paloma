@@ -87,6 +87,9 @@ import {
   type MarkInput,
 } from './repo.js'
 
+/** The options-program columns (088) a hedge reads back as null when it was stored without them. */
+const NO_OPTION_FIELDS = { structureId: null, structureKind: null, optionExpiry: null, quoteSource: null, quoteAt: null, impliedVol: null, parentHedgeId: null, closeReason: null }
+
 /** The thrown error, so a test can read its class and SQLite code. */
 function caught(fn: () => unknown): unknown {
   try {
@@ -445,7 +448,7 @@ describe('procurement repo: book', () => {
     useFreshDb()
     upsertHedge(hedge('H1'))
     upsertHedge(hedge('H2', { commodity: 'milling_wheat', instrument: 'option_call', root: 'ZW', strike: 600, premium: 22.5, delta: 0.41, deltaSource: 'black76', docThresholdMet: null }))
-    expect(getHedge('H1')).toEqual(hedge('H1'))
+    expect(getHedge('H1')).toEqual({ ...hedge('H1'), ...NO_OPTION_FIELDS })
     expect(getHedge('H2')).toMatchObject({ docThresholdMet: null, linkedMonths: [{ month: '2027-02', share: 0.5 }, { month: '2027-03', share: 0.5 }] })
     const closed = setHedgeStatus('H1', 'closed', 'treasury', { closePrice: 462.5, closeDate: '2027-02-01' }, 'rolled to May')
     expect(closed).toMatchObject({ status: 'closed', closePrice: 462.5, closeDate: '2027-02-01' })

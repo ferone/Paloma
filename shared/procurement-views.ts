@@ -736,6 +736,18 @@ export interface HedgeRow {
   hedgeAccounted: boolean
   approvalId: number | null
   tag: 'live' | 'DEMO'
+  // Options program (Stage 2); absent from an older server.
+  /** The option's last trading day; null for futures and FX legs. */
+  optionExpiry?: string | null
+  /** Legs of one structure (a collar) share an id. */
+  structureId?: string | null
+  structureKind?: 'collar' | null
+  /** Where the premium came from (model or broker quote) and the implied vol a broker quote prices at. */
+  quoteSource?: 'model' | 'broker' | null
+  impliedVol?: number | null
+  /** Why the hedge left the book (sold, exercised, assigned, lapsed, unwound). */
+  closeReason?: 'sold' | 'exercised' | 'assigned' | 'lapsed' | 'unwound' | null
+  parentHedgeId?: string | null
 }
 
 export interface SupplierRow {

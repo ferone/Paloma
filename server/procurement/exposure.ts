@@ -137,7 +137,7 @@ export interface HedgeMtm {
 /** The option market (σ, r, T) a black76 option is marked on, from optionPricer.ts through a pass's cache; null for any other hedge. */
 export function optionMarketOf(h: Hedge, asOf: string, policy: ProcPolicy, cache: OptionMarketCache): OptionMarket | string | null {
   if (!isOption(h) || h.deltaSource !== 'black76') return null
-  const res = cachedOptionMarket(cache, { root: h.root, contractMonth: h.contractMonth, commodity: h.commodity, asOf, policy })
+  const res = cachedOptionMarket(cache, { root: h.root, contractMonth: h.contractMonth, commodity: h.commodity, asOf, policy, impliedVol: h.impliedVol })
   return res.ok ? res.market : res.reason
 }
 

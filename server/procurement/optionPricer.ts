@@ -19,11 +19,12 @@
 // Every figure is modeled (Black-76 on a realised-vol proxy, European pricing of an American
 // option: on a future the early-exercise premium of a call is small and is ignored).
 import { HEDGE_ROOT_SPECS, isCalendarDate, type HedgeRoot, type ProcCommodityId, type ProcPolicy } from '../../shared/procurement.js'
-import { black76Delta, black76Price, type OptionKind } from '../../shared/procurement/black76.js'
+import { black76Delta, black76Price, impliedVol, type OptionKind } from '../../shared/procurement/black76.js'
 import { optionExpiry, type OptionExpiry } from '../../shared/procurement/optionExpiry.js'
 import { TBILL_13W } from '../../shared/universe.js'
 import { readRootContractBars } from './forecast/targets.js'
-import { contractSymbol, dailyLatest } from './prices.js'
+import { contractSymbol, dailyLatest, settleFor } from './prices.js'
+import { listHedges, setHedgeDelta } from './repo.js'
 import type { FactorEstimate } from './risk.js'
 import { rateFromIrx, realisedVol, sigmaChain, yearsToExpiry, type RateQuote, type SigmaQuote } from './strategy/options.js'
 
@@ -103,4 +104,81 @@ export function cachedOptionMarket(cache: OptionMarketCache, q: OptionMarketQuer
     cache.set(key, hit)
   }
   return hit
+}
+
+// ---------------------------------------------------------------------------
+// Booking: the option's expiry and a broker quote's implied vol
+// ---------------------------------------------------------------------------
+
+export interface QuoteAtTrade {
+  root: HedgeRoot
+  contractMonth: string
+  kind: OptionKind
+  /** The quoted premium and the futures price at trade, in the root's quote unit. */
+  premium: number
+  forward: number
+  strike: number
+  tradeDate: string
+}
+
+export type QuoteVolResult = { ok: true; impliedVol: number; optionExpiry: string; T: number; r: number } | { ok: false; reason: string }
+
+/**
+ * The implied vol of a broker's premium at trade: Black-76 inverted (black76.ts impliedVol) at the
+ * futures price at trade, T to the standard option's last trading day and the ^IRX rate on the
+ * trade date. Not ok, with the reason, when the root lists no option for the month, the option had
+ * expired by the trade date, or no σ explains the premium (at or below intrinsic, absurdly high).
+ */
+export function impliedVolOfQuote(q: QuoteAtTrade): QuoteVolResult {
+  const expiry = optionExpiry(q.root, q.contractMonth)
+  if (expiry == null) return { ok: false, reason: `no listed standard option for ${q.root} ${q.contractMonth}` }
+  const T = yearsToExpiry(q.tradeDate, expiry.lastTrade)
+  if (!(T > 0)) return { ok: false, reason: `the ${q.root} ${q.contractMonth} option expired on ${expiry.lastTrade}, before the trade date ${q.tradeDate}` }
+  const irx = dailyLatest(TBILL_13W, q.tradeDate)
+  const r = rateFromIrx(irx ? [{ date: irx.date, close: irx.value }] : [], q.tradeDate).r
+  const vol = impliedVol(q.kind, q.premium, q.forward, q.strike, T, r)
+  if (vol == null) return { ok: false, reason: `no volatility explains a ${q.kind} premium of ${q.premium} at futures ${q.forward}, strike ${q.strike} (at or below its intrinsic value, or above any plausible price)` }
+  return { ok: true, impliedVol: vol, optionExpiry: expiry.lastTrade, T, r }
+}
+
+// ---------------------------------------------------------------------------
+// The daily delta refresh
+// ---------------------------------------------------------------------------
+
+export interface DeltaRefresh {
+  refreshed: number
+  /** Options that could not be repriced, with why (no settle, no listed option). */
+  skipped: string[]
+}
+
+/**
+ * Reprice the delta of every approved or open commodity option at the as-of and store it with
+ * delta_source 'black76', so the coverage ladder counts each option at its live delta (a call
+ * drifting into the money protects more tonnes, one drifting out protects fewer). The daily mark
+ * calls it on its live run only — a mark replayed at a past as-of never rewrites a stored delta.
+ * A delta is market data, not a decision: the change is not audited. Returns the count and the
+ * options left as they were, with why.
+ */
+export function refreshOptionDeltas(asOf: string, policy: ProcPolicy): DeltaRefresh {
+  const cache: OptionMarketCache = new Map()
+  const skipped: string[] = []
+  let refreshed = 0
+  for (const h of listHedges({ status: ['approved', 'open'] })) {
+    if (h.instrument !== 'option_call' && h.instrument !== 'option_put') continue
+    if (h.strike == null) continue
+    const settle = settleFor(h.root, h.contractMonth, asOf)
+    if (!settle) {
+      skipped.push(`${h.id}: no ${contractSymbol(h.root, h.contractMonth)} settle on or before ${asOf}`)
+      continue
+    }
+    const m = cachedOptionMarket(cache, { root: h.root, contractMonth: h.contractMonth, commodity: h.commodity, asOf, policy, impliedVol: h.impliedVol })
+    if (!m.ok) {
+      skipped.push(`${h.id}: ${m.reason}`)
+      continue
+    }
+    const delta = priceOption(h.instrument === 'option_call' ? 'call' : 'put', settle.price, h.strike, m.market).delta
+    setHedgeDelta(h.id, delta)
+    refreshed++
+  }
+  return { refreshed, skipped }
 }

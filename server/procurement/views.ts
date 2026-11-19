@@ -1139,7 +1139,7 @@ function positionActionsOf(h: Hedge, persona: Persona, day: string): Pick<HedgeR
   if (refused) return { positionActions: [], positionBlocked: refused.message }
   const option = h.instrument === 'option_call' || h.instrument === 'option_put'
   const expiry = option ? expiryOf(h) : null
-  const liveSold = h.side === 'buy' && h.structureId ? repo.listHedges({ commodity: h.commodity }).some((x) => x.structureId === h.structureId && x.side === 'sell' && x.status === 'open') : false
+  const liveSold = h.side === 'buy' && h.structureId ? repo.listHedges({ commodity: h.commodity }).some((x) => x.structureId === h.structureId && x.side === 'sell' && (x.status === 'open' || x.status === 'approved')) : false
   const actions: HedgePositionAction[] = []
   if (!liveSold && (expiry == null || day <= expiry)) actions.push('close')
   if (option && h.side === 'buy' && !liveSold && expiry != null && day <= expiry) actions.push('exercise')

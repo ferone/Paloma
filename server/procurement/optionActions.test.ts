@@ -97,6 +97,12 @@ describe('exercise (early, American)', () => {
     expect(err(() => exerciseOption('H-CALL', 'cfo', { today: '2027-02-10', settle: { quote: 500, date: '2027-02-09' } }))).toMatchObject({ code: 'approver_cannot_execute' })
     executed(hedge({ id: 'H-COL-C', structureId: 'ST-1', structureKind: 'collar', strike: 500 }), hedge({ id: 'H-COL-P', instrument: 'option_put', side: 'sell', strike: 425, delta: -0.3, structureId: 'ST-1', structureKind: 'collar' }))
     expect(err(() => exerciseOption('H-COL-C', 'treasury', { today: '2027-02-10', settle: { quote: 520, date: '2027-02-09' } }))).toMatchObject({ status: 409, message: expect.stringContaining('would leave the sold leg naked') })
+    // A sold leg merely approved (not open) still guards the call: every live sold leg counts.
+    upsertHedge({ ...getHedge('H-COL-P')!, status: 'approved' })
+    expect(err(() => exerciseOption('H-COL-C', 'treasury', { today: '2027-02-10', settle: { quote: 520, date: '2027-02-09' } }))).toMatchObject({ status: 409, message: expect.stringContaining('would leave the sold leg naked') })
+    // Once the put is closed, the call alone may be exercised.
+    upsertHedge({ ...getHedge('H-COL-P')!, status: 'closed' })
+    expect(exerciseOption('H-COL-C', 'treasury', { today: '2027-02-10', settle: { quote: 520, date: '2027-02-09' } }).futures).toHaveLength(1)
   })
 })
 

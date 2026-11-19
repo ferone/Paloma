@@ -119,7 +119,9 @@ export function exerciseOption(id: string, actor: Actor, opts: { today: string; 
   const refused = derivativeActorRefusal(h, actor)
   if (refused) throw refused
   if (h.side !== 'buy') throw new OptionActionError(409, 'invalid_transition', `${id} is a sold option: it is assigned, never exercised by us`)
-  if (legs.some((l) => l.side === 'sell')) throw new OptionActionError(409, 'invalid_transition', `${id} is a leg of ${h.structureKind ?? 'structure'} ${h.structureId}: exercising it alone would leave the sold leg naked — sell the collar or settle it at expiry`)
+  // Every LIVE sold leg of the structure counts (open or approved), not only the open legs settled below.
+  const liveSold = h.structureId ? repo.listHedges({ commodity: h.commodity }).some((x) => x.structureId === h.structureId && x.side === 'sell' && (x.status === 'open' || x.status === 'approved')) : false
+  if (liveSold) throw new OptionActionError(409, 'invalid_transition', `${id} is a leg of ${h.structureKind ?? 'structure'} ${h.structureId}: exercising it alone would leave the sold leg naked — sell the collar or settle it at expiry`)
   const expiry = expiryOf(h)
   if (expiry != null && opts.today > expiry) throw new OptionActionError(409, 'invalid_transition', `${id} expired on ${expiry}: settle it at the expiry settle instead`)
   const s = opts.settle ?? (() => {

@@ -149,7 +149,18 @@ export function stage9Choice(candidates: readonly StructureMetrics[], ctx: Struc
  * PURE.
  */
 export function chooseHedgeStructure(candidates: readonly StructureMetrics[], ctx: StructureChoiceContext): StructureChoice {
-  // TODO(user): the selection rule of the options program (see the conversation). Until it is written,
-  // today's rule stands so the engine's behaviour does not change.
-  return stage9Choice(candidates, ctx)
+  // Value-driven (user decision 2026-11-19): below the restrict percentile the price is not dear, so lock it
+  // (the most predictable cost); at or above it keep the downside — a call when its premium fits the
+  // policy's limit, else the zero-cost collar, else a lock. The rule's branch does not matter here.
+  if (ctx.valuePct == null) return { pick: 'lock', why: 'no value percentile for today’s price: lock it, the most predictable cost' }
+  const pct = Math.round(ctx.valuePct)
+  if (ctx.valuePct < ctx.restrictPct) return { pick: 'lock', why: `price at the ${pct}th percentile, under the restrict ${ctx.restrictPct}th: lock it, the most predictable cost` }
+  const dear = `price at the ${pct}th percentile (restrict ≥ ${ctx.restrictPct})`
+  const call = candidates.find((c) => c.kind === 'call')
+  const collar = candidates.find((c) => c.kind === 'collar')
+  const premiumPct = call && ctx.forwardUsdT > 0 ? (call.premiumUsdT / ctx.forwardUsdT) * 100 : Number.POSITIVE_INFINITY
+  if (call?.available && premiumPct <= ctx.maxPremiumPct) return { pick: 'call', why: `${dear}: cap it with a call and keep a fall; its premium is ${premiumPct.toFixed(1)} % of the forward (limit ${ctx.maxPremiumPct} %)` }
+  const callNo = call?.available ? `a call would cost ${premiumPct.toFixed(1)} % of the forward (limit ${ctx.maxPremiumPct} %)` : (call?.unavailable ?? 'no call')
+  if (collar?.available) return { pick: 'collar', why: `${dear}: ${callNo}, so a zero-cost collar caps the rise and keeps a fall down to its floor (the sold put is margined)` }
+  return { pick: 'lock', why: `${dear}, but ${callNo} and ${collar?.unavailable ?? 'no collar'}: lock` }
 }

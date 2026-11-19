@@ -71,10 +71,12 @@ A size below one tonne is nothing to execute: a buy or a layer that small become
 The **instrument** follows the delivery lead (months from today): within two months a fixed-price physical purchase; further out
 a CFR basis contract with futures fixed later, or a fixed-price purchase when carry says building stock pays. Each candidate must
 be allowed by the month's band and feasible for the line (a basis contract or a call needs a futures-priced line: never the
-SRA-regulated sugar lines or malt); a band that allows none of them gives a wait with no tonnes, said. A wait's top-up uses a call
-capped at budget only when value is expensive, the band allows calls and the call can be priced (section 7). The ladder counts an
-option at its delta, so a call is sized at the top-up divided by its delta, in whole lots within the band's max (calls already held
-for the month count at their full notional against that room), and the card shows both the call's tonnes and the cover they add. The engine never proposes a collar or a bare futures hedge in Stage 9.
+SRA-regulated sugar lines or malt); a band that allows none of them gives a wait with no tonnes, said. From a lead of three
+months, every buy, layer or wait top-up on a futures-priced line whose band allows a call or a collar compares three ways to
+protect the price (section 7a): a futures lock, a call capped at budget and a zero-cost collar. The ladder counts an option at its
+delta, so a call or a collar is sized at the tonnes divided by its (net) delta, in whole lots within the band's max (calls already
+held for the month count at their full notional against that room), and the card shows both the option's tonnes and the cover
+they add. An option card buys no grain: the physical tonnes are bought later on basis.
 **Tranches**: one per parcel (corn 30,000 t, wheat 25,000 t, soybean meal 10,000 t, sugar, molasses, ethanol and malt 5,000 t), at
 most ten, a week apart, starting on the day after a WASDE release when the as-of falls in its blackout.
 
@@ -155,6 +157,30 @@ the policy's window (60 sessions) times the policy multiplier, falling back to t
 the defaults, each fallback named; the rate = the latest 13-week T-bill yield. The page shows the premium per tonne and in
 total, the lots, the delta, and the zero-cost collar's put strike as information. No budget, no contract-price leg or no
 readable basis: no overlay, and the card says why.
+
+## 7a. Lock, call or collar (options program)
+
+The three structures are priced on the same tonnes, σ, rate and option expiry (`shared/procurement/hedgeStructure.ts`):
+
+| Structure | Premium now | Worst case | Best case |
+|---|---|---|---|
+| Futures lock | none (margined) | the forward | the forward |
+| Call capped at budget | the call's premium | budget leg + premium | no floor: a fall is passed on |
+| Zero-cost collar | about zero (the sold put is margined) | its cap | its floor (the put strike) |
+
+The collar's cap is the budget leg or the forward + `options.collarCapPct` (5 %), whichever is higher; its put is the strike that
+makes the pair cost nothing. Each structure also carries its expected and P90 cost under the outlook (the promoted forecast fan
+where the tilt is allowed, else risk-neutral on the forward, where all three cost the same on average by construction) and its
+cost if prices fall 1σ, stay flat or rise 1σ by expiry.
+
+**The rule (value-driven, decided 2026-11-19):**
+1. Value under the restrict percentile (80th), or unknown: **lock** — the price is not dear, so take the most predictable cost.
+2. At or above it: a **call** when its premium is within `options.maxPremiumPct` (5 %) of the forward — the cap is bought and a
+   fall is kept.
+3. Else a **zero-cost collar** when the band allows one — the rise is capped for no premium, a fall is kept down to the floor.
+4. Else **lock**.
+
+Option cards are marked untested and never high confidence until options join the decision backtest.
 
 ## 8. From a recommendation to an approval
 
@@ -239,7 +265,6 @@ backtest before the strategy, so confidence, validation and the expected saving 
 - The permutation test enumerates every distinct shift instead of drawing 200 (only 126 exist on the futures lines).
 - The forecast component is switched off inside the decision backtest.
 - The feed LP is descoped; the liquidity and margin clips are not judged without a facility size.
-- The engine proposes no collar and no bare futures hedge.
 - Malt's value is a proxy shown, never scored; seasonal and forecast are gated rather than scored 0 when their tests fail.
 
 ## 13. What the first run found (2026-11-12, demo database)

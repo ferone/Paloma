@@ -66,6 +66,21 @@ describe('chooseHedgeStructure', () => {
     expect(stage9Choice(candidates, ctx({ rule: 'layer', valuePct: 90 })).pick).toBe('lock')
   })
 
+  it('value-driven: lock under the restrict percentile; at or above it a call within the premium limit, else a collar, else a lock', () => {
+    const premiumPct = (candidates[1].premiumUsdT / F) * 100
+    expect(chooseHedgeStructure(candidates, ctx({ valuePct: 50 })).pick).toBe('lock')
+    expect(chooseHedgeStructure(candidates, ctx({ valuePct: null })).pick).toBe('lock')
+    // Any rule branch: a buy or a layer at a dear price keeps the downside too.
+    expect(chooseHedgeStructure(candidates, ctx({ rule: 'buy', valuePct: 85, maxPremiumPct: premiumPct + 0.1 }))).toMatchObject({ pick: 'call', why: expect.stringContaining('85th percentile') })
+    const collar = chooseHedgeStructure(candidates, ctx({ valuePct: 80, maxPremiumPct: premiumPct - 0.1 }))
+    expect(collar.pick).toBe('collar')
+    expect(collar.why).toContain('a call would cost')
+    const noCollar = evaluateStructures(pricing, riskNeutral, { lock: true, call: true, collar: false })
+    expect(chooseHedgeStructure(noCollar, ctx({ valuePct: 95, maxPremiumPct: premiumPct - 0.1 })).pick).toBe('lock')
+    const callBanned = evaluateStructures(pricing, riskNeutral, { lock: true, call: false, collar: true })
+    expect(chooseHedgeStructure(callBanned, ctx({ valuePct: 95 })).pick).toBe('collar')
+  })
+
   it('always returns an available structure with a reason', () => {
     for (const rule of ['buy', 'layer', 'wait_topup']) {
       for (const valuePct of [null, 5, 50, 85, 99]) {

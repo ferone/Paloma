@@ -1840,6 +1840,8 @@ describe('strategyView, the seam and the next action (Stage 9)', () => {
     // the as-of day, so the budget set a second after it is known at the as-of whatever the real date of the run (unpinned,
     // the case passed only while the real UTC date was on or before S_AS_OF).
     listPolicyVersions()
+    // A budget far under the forward: the call is deep in the money, over the 5 % premium limit; allowed so the seam's call branch is tested.
+    getDb().prepare("UPDATE proc_policy_versions SET policy = json_set(policy, '$.options.maxPremiumPct', 100) WHERE version = 1").run()
     getDb().prepare('UPDATE proc_policy_versions SET set_at = ? WHERE version = 1').run(`${S_AS_OF}T00:00:00Z`)
     const setAt = new Date(Date.parse(`${listPolicyVersions()[0].setAt.replace(' ', 'T').replace(/Z?$/, 'Z')}`) + 1_000).toISOString().replace(/\.\d{3}Z$/, 'Z')
     upsertBudgets([{ id: 'BUD-TEST-corn-2027-03', fiscalYear: 2027, version: 1, commodity: 'corn', month: '2027-03', budgetUsdT: 300, budgetPhpT: 300 * 63.65, fxAssumption: 63.65, components: { route: 'import', steps: [{ key: 'contract_price', usdT: 290 }], fobUsdT: 290 } as never, setAt, setBy: 'test', tag: 'live' }])

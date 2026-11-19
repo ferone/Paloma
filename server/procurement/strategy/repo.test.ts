@@ -813,7 +813,7 @@ describe('decision backtest rows', () => {
     expect(latestStrategyBacktests('corn')).toBeNull()
     const runId = newRun('backtest')
     const rows = [...STRATEGY_IDS].reverse().map((s) => result(s))
-    expect(insertStrategyBacktests(runId, rows)).toBe(5)
+    expect(insertStrategyBacktests(runId, rows)).toBe(STRATEGY_IDS.length)
     expect(readStrategyBacktests(runId)).toEqual(STRATEGY_IDS.map((s) => result(s)))
     expect(readStrategyBacktests(runId, { strategy: 'ladder_model' })).toEqual([result('ladder_model')])
     expect(latestStrategyBacktests('corn')).toBeNull() // still running
@@ -1014,11 +1014,11 @@ describe('demo clear', () => {
     const [liveRec] = insertRecommendations(liveRun, [LAYER])
     done(liveRun)
 
-    expect(demoCounts()).toMatchObject({ proc_strategy_runs: 3, proc_recommendations: 2, proc_strategy_backtests: 5, proc_lp_runs: 1, proc_approvals: 1, proc_decisions: 1 })
+    expect(demoCounts()).toMatchObject({ proc_strategy_runs: 3, proc_recommendations: 2, proc_strategy_backtests: STRATEGY_IDS.length, proc_lp_runs: 1, proc_approvals: 1, proc_decisions: 1 })
     // The window checks are a spend ledger (the monthly AI cap sums them): never counted as demo rows, never cleared.
     expect(demoCounts()).not.toHaveProperty('proc_window_checks')
     const deleted = deleteDemoRows()
-    expect(deleted).toMatchObject({ proc_recommendations: 2, proc_strategy_backtests: 5, proc_lp_runs: 1, proc_strategy_runs: 3, proc_decisions: 1, proc_approvals: 1 })
+    expect(deleted).toMatchObject({ proc_recommendations: 2, proc_strategy_backtests: STRATEGY_IDS.length, proc_lp_runs: 1, proc_strategy_runs: 3, proc_decisions: 1, proc_approvals: 1 })
     expect(deleted).not.toHaveProperty('proc_window_checks')
     expect(Object.entries(demoCounts()).filter(([t, n]) => n > 0 && t !== 'proc_audit_log')).toEqual([])
     expect(getRecommendation(linked.id)).toBeNull()

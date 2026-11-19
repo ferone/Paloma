@@ -180,7 +180,25 @@ cost if prices fall 1σ, stay flat or rise 1σ by expiry.
 3. Else a **zero-cost collar** when the band allows one — the rise is capped for no premium, a fall is kept down to the floor.
 4. Else **lock**.
 
-Option cards are marked untested and never high confidence until options join the decision backtest.
+Option cards are marked untested and never high confidence.
+
+**In the decision backtest (Stage 7): `ladder_options`.**
+- **What it replays:** ladder_model's tonnes, but a tranche the rule protects with an option is bought physical at the last cell, with the call or collar on the covering contract.
+- **Option terms:** at the money (the backtest has no budget leg), priced with Black-76 on the live pricer's σ and r at that month-end. Premium is paid at the decision; the payoff is received at the last close.
+- **Compared with:** ladder_model, month by month, with a block-bootstrap interval. Against ratable a fairly priced option saves nothing on average by construction, so that is not the test.
+- **First run on the demo history (2015–2026; dear prices were mostly the 2020–22 run-up):** the options cost more than the locks they replaced.
+
+  | Line | vs locks (PHP/t) | 95 % interval |
+  |---|---|---|
+  | Corn | −168 | −449 … 16 |
+  | Feed wheat | −32 | −97 … 8 |
+  | Milling wheat | −228 | −564 … −11 |
+  | Soybean meal | −81 | −232 … 15 |
+
+  Mostly collars: capped 5 % above the forward, they let through a rise a lock kept.
+- **Cards:** option cards stay untested; the rule is the policy's choice, and this evidence is shown beside it on the Evidence tab.
+
+**Cost at risk (Stage 7)** prices every option at its payoff on each path (risk.ts): a call caps the month at strike + premium, a collar holds it between floor and cap.
 
 ## 8. From a recommendation to an approval
 

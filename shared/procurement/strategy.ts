@@ -131,12 +131,13 @@ export function reachableCoverage(c: RecommendationCoverage): RecommendationCove
   return { ...c, target: Math.min(c.target, c.max), min: Math.min(c.min, c.max) }
 }
 
-export type StrategyId = 'ratable' | 'budget_lock' | 'ladder_time' | 'ladder_model' | 'perfect_foresight'
+export type StrategyId = 'ratable' | 'budget_lock' | 'ladder_time' | 'ladder_model' | 'ladder_options' | 'perfect_foresight'
 export const STRATEGY_LABEL: Record<StrategyId, string> = {
   ratable: 'Ratable (buy evenly)',
   budget_lock: 'Budget lock (fix at budget)',
   ladder_time: 'Policy ladder, time triggers',
   ladder_model: 'Policy ladder + signal tilt',
+  ladder_options: 'Ladder + options at dear prices',
   perfect_foresight: 'Perfect foresight (ceiling)',
 }
 

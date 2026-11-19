@@ -684,15 +684,16 @@ export const GLOSSARY: GlossaryEntry[] = [
   {
     id: 'decision-backtest',
     term: 'Decision backtest',
-    aliases: ['decision backtest', 'strategy backtest', 'backtest', 'five strategies', 'budget lock', 'time ladder', 'model ladder', 'perfect foresight', 'permutation test', 'circular shift', 'circular shifts', 'block bootstrap', 'p(beat ratable)', 'worst 12 m', 'turnover', 'saving ex-regime'],
-    short: 'Five buying strategies replayed on the same history and demand, scored by their saving against ratable with an interval and a permutation test.',
+    aliases: ['decision backtest', 'strategy backtest', 'backtest', 'five strategies', 'budget lock', 'time ladder', 'model ladder', 'perfect foresight', 'ladder options', 'ladder_options', 'permutation test', 'circular shift', 'circular shifts', 'block bootstrap', 'p(beat ratable)', 'worst 12 m', 'turnover', 'saving ex-regime'],
+    short: 'Buying strategies replayed on the same history and demand, scored by their saving against ratable with an interval and a permutation test.',
     body: p(
       'The backtest replays history month by month on the prices and signals known at the time, with the same modeled demand for every strategy:',
       list(
         `**${STRATEGY_LABEL.ratable}**: a twelfth of each delivery month in each of the twelve months before it;`,
         `**${STRATEGY_LABEL.budget_lock}**: each December fixes the next calendar year;`,
         `**${STRATEGY_LABEL.ladder_time}**: top up to the band target;`,
-        `**${STRATEGY_LABEL.ladder_model}**: the same ladder plus the engine's own recommendation each month (no forecast tilt);`,
+        `**${STRATEGY_LABEL.ladder_model}**: the ladder plus the engine's own recommendation each month (no forecast tilt);`,
+        `**${STRATEGY_LABEL.ladder_options}**: its tonnes, optioned when dear;`,
         `**${STRATEGY_LABEL.perfect_foresight}**: the cheapest point of the strip — a bound no rule can beat.`,
       ),
       "The saving against ratable gets a 95 % interval from a 12-month moving-block bootstrap (1,000 draws, a fixed seed). The signal tilt is tested against chance on every circular shift of its signals by at least 12 months: p = (1 + shifts at least as good) ÷ (1 + shifts), so p never falls below 1 ÷ (1 + shifts) and a shift that changes nothing counts against the signal. A line's backtest **passes** with an interval above zero and p < 0.10.",

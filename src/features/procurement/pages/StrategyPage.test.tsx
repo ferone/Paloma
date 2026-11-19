@@ -141,7 +141,7 @@ const ladderModel = (over: Partial<StrategyBacktestResult> = {}): StrategyBackte
   path: [],
   ...over,
 })
-const BACKTEST_FAILED: BacktestView = { line: 'corn', period: { from: '2014-06', to: '2026-10' }, nYears: 12.4, results: [ladderModel({ strategy: 'ratable', savingPhpPerT: { mean: 0, ciLo: 0, ciHi: 0 }, permutation: null }), ladderModel()], permutationP: 40 / 128, regimeRobust: false }
+const BACKTEST_FAILED: BacktestView = { line: 'corn', period: { from: '2014-06', to: '2026-10' }, nYears: 12.4, results: [ladderModel({ strategy: 'ratable', savingPhpPerT: { mean: 0, ciLo: 0, ciHi: 0 }, permutation: null }), ladderModel()], permutationP: 40 / 128, regimeRobust: false, options: null }
 const SEASONAL: SeasonalBlock = {
   // daily, as the quant engine serves it (SeasonalityDetail rows)
   envelope: Array.from({ length: 365 }, (_, i) => ({ doy: i + 1, p10: -6 + i / 60, p25: -3 + i / 60, p50: i / 60, p75: 3 + i / 60, p90: 6 + i / 60, mean: 0.2 + i / 60 })),

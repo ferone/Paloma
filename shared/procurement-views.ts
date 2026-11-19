@@ -615,6 +615,19 @@ export interface BacktestView {
   /** Circular-shift permutation p-value of the model tilt (ladder_model). */
   permutationP: number | null
   regimeRobust: boolean | null
+  /** Options program Stage 7: what ladder_options did and how it compares with ladder_model; null when the run stored none. */
+  options: BacktestOptionsSummary | null
+}
+
+/** ladder_options against ladder_model (options program Stage 7): the tranches it optioned and the paired saving. */
+export interface BacktestOptionsSummary {
+  calls: number
+  collars: number
+  /** Delivery months with at least one optioned tranche. */
+  months: number
+  /** Mean of (ladder_model − ladder_options) achieved cost, tonnage-weighted, PHP/t, with its block-bootstrap interval: > 0 = the options cost less. */
+  vsModelPhpT: { mean: number; ciLo: number; ciHi: number } | null
+  note: string
 }
 
 export interface CfarSide {

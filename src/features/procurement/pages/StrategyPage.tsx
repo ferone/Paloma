@@ -787,6 +787,19 @@ function BacktestBlock({ state }: { state: h.BacktestState }) {
         · {fmtNum(b.nYears, 1)} years · identical modeled demand for every strategy
       </p>
       <DataTable dense columns={BACKTEST_COLUMNS} rows={b.results} rowKey={(r) => r.strategy} caption={`Decision backtest, ${lineLabel(b.line)}`} empty="No strategy result stored." />
+      {/* Options program Stage 7: what the options strategy changed against the locks it replaced, paired month by month. */}
+      <p className="text-xs text-muted" aria-label="Options in the backtest">
+        <span className="label mr-1.5">Options</span>
+        {b.options == null ? (
+          'not in this backtest: re-run the strategy backtest (procurement.backtest, Decision backtest variant) to replay the options rule'
+        ) : b.options.vsModelPhpT == null ? (
+          b.options.note
+        ) : (
+          <>
+            <span className="num text-foreground">{fmtPerTonne(b.options.vsModelPhpT.mean, 'PHP')}</span> vs the ladder&rsquo;s locks of the same tonnes (95% CI <span className="num">{fmtPhp(b.options.vsModelPhpT.ciLo, 0)} … {fmtPhp(b.options.vsModelPhpT.ciHi, 0)}</span>; positive = the options cost less) · {b.options.calls} call and {b.options.collars} collar tranches over {b.options.months} delivery months · modeled
+          </>
+        )}
+      </p>
       <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-3">
         <Stat size="sm" label="Model tilt vs ratable" value={m ? fmtPerTonne(m.savingPhpPerT.mean, 'PHP') : '—'} hint={m ? `95% CI ${fmtPhp(m.savingPhpPerT.ciLo, 0)} … ${fmtPhp(m.savingPhpPerT.ciHi, 0)} (block bootstrap)` : 'No ladder_model row'} />
         <Stat size="sm" label="Permutation test" value={`p ${h.pText(h.permutationOf(b).p)}`} hint={h.permutationText(b)} />

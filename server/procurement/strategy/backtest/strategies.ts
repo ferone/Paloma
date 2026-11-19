@@ -1,4 +1,4 @@
-// The five strategies of the decision backtest (Stage 9, S9-3 part 2; data/scratch/stage9/facts.md §4 and
+// The strategies of the decision backtest (Stage 9, S9-3 part 2; ladder_options added by the options program, Stage 7; data/scratch/stage9/facts.md §4 and
 // 5a) and the delivery-month accounting the engine (engine.ts) reads. Decisions a reader must know:
 // - The grid. Per decision month t — consecutive complete months, each decided at its last calendar day
 //   (the path's origin) — and h = 1..12: the landed cost PHP/t of delivery month t + h (backtest/paths.ts:
@@ -41,6 +41,10 @@ export const DECISIONS_PER_DELIVERY = HORIZONS
 export interface PriceGrid {
   /** Decision months 'YYYY-MM', consecutive and ascending. */
   months: readonly string[]
+  /** futuresUsdT[i][h − 1]: the covering contract's close at the end of months[i] for delivery months[i] + h, USD/t (ladder_options). */
+  futuresUsdT?: readonly (readonly (number | null)[])[]
+  /** USD/PHP spot at the end of months[i] (ladder_options' premiums and payoffs). */
+  usdPhp?: readonly (number | null)[]
   /** landed[i][h − 1]: the landed cost PHP/t at the end of months[i] of delivery month months[i] + h; null when unpriced. */
   landed: readonly (readonly (number | null)[])[]
   /** The transaction cost PHP/t of a tonne bought at the end of months[i]; null when it cannot be priced (no USD/PHP spot). */
@@ -245,6 +249,63 @@ export function ladder(strategy: 'ladder_time' | 'ladder_model', deliveries: rea
     return row
   })
   return outcomeOf(strategy, deliveries, bought)
+}
+
+// ---------------------------------------------------------------------------
+// ladder_options (options program Stage 7)
+// ---------------------------------------------------------------------------
+
+/** What ladder_options decides for one tranche: the structure, and when an option, its economics in USD/t of the futures leg. */
+export type OptionTranche =
+  | { kind: 'lock' }
+  | { kind: 'call'; strikeUsdT: number; premiumUsdT: number }
+  | { kind: 'collar'; capUsdT: number; floorUsdT: number; netPremiumUsdT: number }
+
+/** The structure of the tranche ladder_model bought of D at D − h (the live rule on point-in-time inputs); 'lock' keeps the model's purchase. */
+export type PickFn = (d: DeliveryMonth, h: number) => OptionTranche
+
+/**
+ * ladder_options (header of engine.ts): ladder_model's tonnes, decision by decision, but a tranche the live rule would
+ * protect with an option is bought physical at D's h = 1 cell instead (all-in u1), with the option's premium paid at the
+ * decision month's spot and its payoff at the h = 1 close of D's covering contract received at that month's spot: a call
+ * pays max(S − K, 0); a collar max(S − Kc, 0) − max(Kp − S, 0). One tonne of option per tonne decided (the seam books the
+ * card's tonnes ÷ delta: stated). The bought and coverage rows are the model's (a call or a collar prices the tranche as
+ * the ladder counts it, at its decision). PURE.
+ */
+export function ladderOptions(model: StrategyOutcome, deliveries: readonly DeliveryMonth[], grid: PriceGrid, pick: PickFn): StrategyOutcome & { calls: number; collars: number; optionedMonths: number } {
+  if (grid.futuresUsdT == null || grid.usdPhp == null) throw new Error('ladderOptions: the grid carries no futures closes or spot')
+  let calls = 0
+  let collars = 0
+  let optionedMonths = 0
+  const achieved = deliveries.map((d, j) => {
+    const row = model.bought[j]
+    const i1 = d.at[0]
+    const S = grid.futuresUsdT![i1]?.[0] ?? null
+    const fx1 = grid.usdPhp![i1] ?? null
+    // Accounted from the first cell as outcomeOf does (u12 + Σ tonnes × (u − u12) ÷ demand), so an all-lock run IS ladder_model, to the bit.
+    const ref = d.unit[DECISIONS_PER_DELIVERY - 1]
+    let excess = 0
+    let optioned = false
+    for (let h = DECISIONS_PER_DELIVERY; h >= 1; h--) {
+      const t = row[h - 1]
+      if (!(t > 0)) continue
+      const p = S == null || fx1 == null ? ({ kind: 'lock' } as const) : pick(d, h)
+      const fxi = grid.usdPhp![d.at[h - 1]] ?? null
+      if (p.kind === 'lock' || fxi == null) {
+        excess += t * (d.unit[h - 1] - ref)
+        continue
+      }
+      optioned = true
+      const payoff = p.kind === 'call' ? Math.max(S! - p.strikeUsdT, 0) : Math.max(S! - p.capUsdT, 0) - Math.max(p.floorUsdT - S!, 0)
+      const premium = p.kind === 'call' ? p.premiumUsdT : p.netPremiumUsdT
+      if (p.kind === 'call') calls++
+      else collars++
+      excess += t * (d.unit[0] - payoff * fx1! + premium * fxi - ref)
+    }
+    if (optioned) optionedMonths++
+    return ref + excess / d.demandT
+  })
+  return { strategy: 'ladder_options', bought: model.bought, achieved, coverage: model.coverage, calls, collars, optionedMonths }
 }
 
 // ---------------------------------------------------------------------------

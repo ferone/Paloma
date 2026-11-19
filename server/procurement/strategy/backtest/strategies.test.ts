@@ -9,6 +9,7 @@ import {
   ladder,
   ladderCell,
   ladderGap,
+  ladderOptions,
   ladderTimeDecide,
   ladderTimeTonnes,
   outcomeOf,
@@ -175,5 +176,48 @@ describe('the synthetic ladder cell', () => {
     expect(ladderTimeTonnes(gap)).toBe(0)
     expect(ladderTimeTonnes(ladderGap(DEFAULT_POLICY, 'corn', { month: '2020-06', demandT: 100_000 }, 12, 29_000).gap)).toBeCloseTo(1_000, 6)
     expect(ladderTimeTonnes(ladderGap(DEFAULT_POLICY, 'corn', { month: '2020-06', demandT: 100_000 }, 12, 60_000).gap)).toBe(0)
+  })
+})
+
+describe('ladderOptions (options program Stage 7)', () => {
+  // A market rising 1 % a month: landed PHP/t = 60 × futures USD/t + 2,000, spot 60 throughout.
+  const n = 30
+  const fut = (i: number) => 300 * 1.01 ** i
+  const g: PriceGrid = { ...grid('2015-01', n, (i) => 60 * fut(i) + 2_000, () => 50), futuresUsdT: monthRange('2015-01', n).map((_, i) => Array.from({ length: H }, () => fut(i))), usdPhp: monthRange('2015-01', n).map(() => 60) }
+  const D = deliverySchedule(g, demand100k).deliveries
+  const model = ladder('ladder_model', D, ladderTimeDecide(DEFAULT_POLICY, 'corn'))
+
+  it('with every tranche locked it is ladder_model exactly: the same tonnes, cost and cover', () => {
+    const o = ladderOptions(model, D, g, () => ({ kind: 'lock' }))
+    expect(o).toMatchObject({ strategy: 'ladder_options', bought: model.bought, coverage: model.coverage, calls: 0, collars: 0, optionedMonths: 0 })
+    expect(o.achieved).toEqual(model.achieved)
+  })
+
+  it('a call bought at the money: the tranche costs the h = 1 cell less the payoff plus the premium, so a rise above the strike is capped', () => {
+    const premium = 6
+    const o = ladderOptions(model, D, g, (d, h) => (h >= 6 ? { kind: 'call', strikeUsdT: fut(d.at[h - 1]), premiumUsdT: premium } : { kind: 'lock' }))
+    expect(o.calls).toBeGreaterThan(0)
+    for (const [j, d] of D.entries()) {
+      let expected = 0
+      for (let h = H; h >= 1; h--) {
+        const t = model.bought[j][h - 1]
+        if (!(t > 0)) continue
+        if (h < 6) expected += t * d.unit[h - 1]
+        else {
+          const S = fut(d.at[0])
+          const K = fut(d.at[h - 1])
+          expected += t * (d.unit[0] - Math.max(S - K, 0) * 60 + premium * 60)
+        }
+      }
+      expect(o.achieved[j]).toBeCloseTo(expected / d.demandT, 6)
+      // In a rising market the capped tranche costs at most what the lock at its decision did, plus the premium.
+      expect(o.achieved[j]).toBeLessThanOrEqual(model.achieved[j] + premium * 60 + 1e-6)
+    }
+  })
+
+  it('a collar pays its cap and owes its floor; the grid without futures closes is refused (a caller bug)', () => {
+    const o = ladderOptions(model, D, g, (d, h) => (h >= 6 ? { kind: 'collar', capUsdT: fut(d.at[h - 1]) * 1.05, floorUsdT: fut(d.at[h - 1]) * 0.95, netPremiumUsdT: 0 } : { kind: 'lock' }))
+    expect(o.collars).toBeGreaterThan(0)
+    expect(() => ladderOptions(model, D, grid('2015-01', n, () => 20_000), () => ({ kind: 'lock' }))).toThrow(/no futures closes/)
   })
 })

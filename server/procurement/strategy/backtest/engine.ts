@@ -1,5 +1,5 @@
 // The decision backtest of the strategy engine (Stage 9, S9-3 part 2; data/scratch/stage9/facts.md §4 and
-// 5a): the five strategies of strategies.ts on a line's point-in-time landed-cost path, scored against
+// 5a): the strategies of strategies.ts (five, plus ladder_options when options are priced: Stage 7) on a line's point-in-time landed-cost path, scored against
 // ratable with honest significance, and stored per line through the strategy repository. Decisions a
 // reader must know:
 // - Lines (5a, 5b B4). Corn, milling wheat, feed wheat and soybean meal, each on its own landed path
@@ -54,16 +54,21 @@
 // PURE: seasonalFoldAt, seasonalFolds, pointInTimeSignals, backtestLine, backtestViewOf. Reader:
 // runStrategyBacktest (it yields the event loop between seasons, phases, shifts and lines: the job runs in
 // the API process).
-import type { BacktestView } from '../../../../shared/procurement-views.js'
+import type { BacktestOptionsSummary, BacktestView } from '../../../../shared/procurement-views.js'
+import { black76Call, black76Put, zeroCostPutStrike } from '../../../../shared/procurement/black76.js'
+import { MIN_STRUCTURE_LEAD, chooseHedgeStructure, evaluateStructures } from '../../../../shared/procurement/hedgeStructure.js'
 import {
   PROC_COMMODITY_IDS,
   addMonths,
+  bandFor,
+  bucketFor,
   isProcCommodity,
   lotTonnes,
   monthEnd,
   monthOf,
   monthRange,
   monthsAhead,
+  optionsPolicy,
   type CarryParams,
   type HedgeRoot,
   type ProcCommodityId,
@@ -91,6 +96,7 @@ import { walkForwardSeasonal, type WalkForwardFold } from '../../../quant/valida
 import { bookTag } from '../../alerts.js'
 import { macroLagDays } from '../../forecast/covariates.js'
 import { barsBySymbol, lastBarOnOrBefore, priceTargetSeries, readRootContractBars, targetRootOf, tradingCoverMonth, type TargetBar } from '../../forecast/targets.js'
+import { cachedOptionMarket, type OptionMarketCache } from '../../optionPricer.js'
 import { contractSymbol } from '../../prices.js'
 import { currentPolicy, ensureProcurement, withTransaction, type ProcTag } from '../../repo.js'
 import { EMPTY_REQUIREMENTS_NOTE } from '../../requirements.js'
@@ -104,7 +110,7 @@ import { fmtNum, fmtSigned, forecastSignal, lineReference, pValueText, type Fore
 import { CPI_SERIES, VALUE_LOOKBACK_MONTHS, valueSignal, valueThresholds, type CpiPoint, type ValueMonth, type ValueSignal, type ValueThresholds } from '../value.js'
 import { demandPath, landedPath } from './paths.js'
 import { backtestRegimes, regimesOfMonth, type RegimeWindow } from './regimes.js'
-import { budgetLock, deliverySchedule, ladder, ladderGap, ladderTimeDecide, perfectForesight, ratable, type DecideFn, type PriceGrid, type StrategyOutcome } from './strategies.js'
+import { budgetLock, deliverySchedule, ladder, ladderGap, ladderOptions, ladderTimeDecide, perfectForesight, ratable, type DecideFn, type OptionTranche, type PickFn, type PriceGrid, type StrategyOutcome } from './strategies.js'
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -135,7 +141,7 @@ export const CARRY_NO_TREND_NOTE = 'carry: no quant trend veto in the backtest (
 /** The validation read handed to recommend() inside the backtest (no strategy backtest is read inside it). */
 const IN_BACKTEST_READ = strategyBacktestRead(null, 'inside the decision backtest: no strategy backtest is read')
 const KEYS: readonly SignalKey[] = ['value', 'seasonal', 'forecast', 'carry', 'cot']
-const STRATEGY_ORDER: readonly StrategyId[] = ['ratable', 'budget_lock', 'ladder_time', 'ladder_model', 'perfect_foresight']
+const STRATEGY_ORDER: readonly StrategyId[] = ['ratable', 'budget_lock', 'ladder_time', 'ladder_model', 'ladder_options', 'perfect_foresight']
 const TIE_TOL = 1e-9
 const DROPPED_SHOWN = 12
 /** The rolling window of the 12-month figures (pBeatRatable, worst12m, cfar95), in delivery months. */
@@ -344,6 +350,12 @@ export interface LineBacktestInput {
   regimes: readonly RegimeWindow[]
   modeledComponents: readonly string[]
   options?: LineBacktestOptions
+  /**
+   * Options program Stage 7: the option market (σ, r) of the covering contract of grid month i + h at the end of month
+   * i, as the live pricer reads it then (optionPricer.ts); null when none. Without it (or without the grid's futures
+   * closes) ladder_options is not run and no row is stored for it.
+   */
+  optionMarketAt?: (i: number, h: number) => { sigma: number; r: number } | null
 }
 
 /** One ablated signal: ladder_model with it gated in every decision month. */
@@ -385,6 +397,8 @@ export interface BacktestCoreSummary {
   liveSignals: Record<SignalKey, number>
   /** The forecast component's reason (gated throughout). */
   forecast: string
+  /** ladder_options against ladder_model (options program Stage 7); null when it did not run. */
+  options: BacktestOptionsSummary | null
   notes: string[]
 }
 
@@ -409,6 +423,42 @@ function ablate(s: RecommendSignals, key: SignalKey): RecommendSignals {
   }
 }
 
+/**
+ * ladder_options' pick (options program Stage 7): the live structure rule (hedgeStructure.ts chooseHedgeStructure) at the
+ * decision month, on point-in-time inputs — the value percentile of the month's signals, the band of the lead's bucket,
+ * a lead of at least MIN_STRUCTURE_LEAD months, the covering contract's close as the forward and the strike (at the money:
+ * the backtest holds no budget leg), σ and r from the pricer at that month-end, T from the decision to D's h = 1 month —
+ * and Black-76 premiums (the collar capped at the forward + the policy's collarCapPct, its zero-cost put). PURE.
+ */
+function optionPick(input: LineBacktestInput): PickFn | null {
+  const { grid, optionMarketAt } = input
+  if (grid.futuresUsdT == null || grid.usdPhp == null || optionMarketAt == null) return null
+  const opts = optionsPolicy(input.policy)
+  return (d, h): OptionTranche => {
+    if (h < MIN_STRUCTURE_LEAD) return { kind: 'lock' }
+    const i = d.at[h - 1]
+    const F = grid.futuresUsdT![i]?.[h - 1] ?? null
+    const m = optionMarketAt(i, h)
+    const bucket = bucketFor(h)
+    const allowedList = bucket ? (bandFor(input.policy, input.commodity, bucket)?.allowedInstruments ?? []) : []
+    const allowed = { lock: true, call: allowedList.includes('call'), collar: allowedList.includes('collar') }
+    const pct = input.signals[i]?.value.pct ?? null
+    if (F == null || !(F > 0) || m == null || (!allowed.call && !allowed.collar) || pct == null) return { kind: 'lock' }
+    const T = (h - 1) / 12
+    const Kc = F * (1 + opts.collarCapPct / 100)
+    const Kp = zeroCostPutStrike(F, Kc, m.sigma, T, m.r)
+    const call = black76Call(F, F, m.sigma, T, m.r)
+    const collarCall = black76Call(F, Kc, m.sigma, T, m.r)
+    const put = Kp == null ? null : black76Put(F, Kp, m.sigma, T, m.r)
+    const outlook = { centerUsdT: F, sigmaLog: m.sigma * Math.sqrt(T), source: 'futures' as const }
+    const candidates = evaluateStructures({ forwardUsdT: F, callStrikeUsdT: F, callPremiumUsdT: call, collarCallStrikeUsdT: Kp == null ? null : Kc, collarCallPremiumUsdT: Kp == null ? null : collarCall, putStrikeUsdT: Kp, putPremiumUsdT: put, sigma: m.sigma, T }, outlook, allowed)
+    const choice = chooseHedgeStructure(candidates, { rule: 'layer', valuePct: pct * 100, restrictPct: input.policy.hardRules.valuePctRestrict, maxPremiumPct: opts.maxPremiumPct, forwardUsdT: F, budgetUsdT: F, outlook })
+    if (choice.pick === 'call') return { kind: 'call', strikeUsdT: F, premiumUsdT: call }
+    if (choice.pick === 'collar' && Kp != null && put != null) return { kind: 'collar', capUsdT: Kc, floorUsdT: Kp, netPremiumUsdT: collarCall - put }
+    return { kind: 'lock' }
+  }
+}
+
 /** ladder_model's decide function: the live run's recommend() core on the month's signals (header). PURE. */
 function modelDecide(input: LineBacktestInput, asOfOf: readonly string[], signalAt: (i: number) => RecommendSignals): DecideFn {
   const source = `decision backtest (server/procurement/strategy/backtest/engine.ts): ladder_model on point-in-time signals, coverage ladder v${input.policyVersion}`
@@ -421,7 +471,7 @@ function modelDecide(input: LineBacktestInput, asOfOf: readonly string[], signal
 }
 
 /**
- * The decision backtest of one line from rows (header): the five strategies, their saving vs ratable with
+ * The decision backtest of one line from rows (header): the strategies (ladder_options with the option markets), their saving vs ratable with
  * the block-bootstrap CI, the rolling 12-month figures, the permutation of ladder_model's signal vector
  * over every distinct circular shift, the regime windows and the ablation; or, with too few delivery
  * months, the explicit state. Throws on a malformed input (a caller bug). PURE (the optional pause aside).
@@ -457,6 +507,7 @@ export async function backtestLine(input: LineBacktestInput): Promise<LineBackte
     ablation: [],
     liveSignals: live0,
     forecast: forecastReason,
+    options: null,
     notes: [],
   }
   if (D.length < o.min) {
@@ -479,17 +530,22 @@ export async function backtestLine(input: LineBacktestInput): Promise<LineBackte
   const liveSignals = { ...live0 }
   for (let i = i0; i <= i1; i++) for (const k of KEYS) if (isLive(input.signals[i][k])) liveSignals[k]++
 
-  // The five strategies.
+  // The five strategies (ladder_options follows, from ladder_model's tonnes).
   const rat = ratable(D)
   const runModel = (signalAt: (i: number) => RecommendSignals): StrategyOutcome => ladder('ladder_model', D, modelDecide(input, asOfOf, signalAt))
   const model = runModel((i) => input.signals[i])
-  const outcomes: Record<StrategyId, StrategyOutcome> = {
+  const outcomes = {
     ratable: rat,
     budget_lock: budgetLock(D),
     ladder_time: ladder('ladder_time', D, ladderTimeDecide(input.policy, input.commodity)),
     ladder_model: model,
     perfect_foresight: perfectForesight(D),
-  }
+  } as Record<StrategyId, StrategyOutcome>
+  // ladder_options (options program Stage 7): only with the futures closes and the option markets; else no row.
+  const pick = optionPick(input)
+  const withOptions = pick ? ladderOptions(model, D, input.grid, pick) : null
+  if (withOptions) outcomes.ladder_options = withOptions
+  const order = STRATEGY_ORDER.filter((s) => s !== 'ladder_options' || withOptions != null)
 
   // The saving machinery (header): tonnage-weighted, against ratable.
   const demandT = D.map((d) => d.demandT)
@@ -559,7 +615,7 @@ export async function backtestLine(input: LineBacktestInput): Promise<LineBackte
   // Tonnage-weighted means, accounted from the first month (algebraically Σ x·d ÷ Σ d; exact on a flat path).
   const weighted = (xs: readonly number[]): number => xs[0] + sum(xs.map((x, j) => (x - xs[0]) * demandT[j])) / totalT
   const ratablePhpPerT = weighted(rat.achieved)
-  const results: StrategyBacktestResult[] = STRATEGY_ORDER.map((strategy) => {
+  const results: StrategyBacktestResult[] = order.map((strategy) => {
     const x = outcomes[strategy]
     const achievedPhpPerT = weighted(x.achieved)
     const vec = D.map((_, j) => ((rat.achieved[j] - x.achieved[j]) * demandT[j]) / meanT)
@@ -606,8 +662,27 @@ export async function backtestLine(input: LineBacktestInput): Promise<LineBackte
     CARRY_NO_TREND_NOTE,
   ]
   if (KEYS.every((k) => liveSignals[k] === 0)) notes.push('no weighted signal was live in any decision month: ladder_model takes ladder_time’s decisions, and every shift ties')
+  // ladder_options against ladder_model, paired month by month (a fairly priced option saves nothing on average against ratable by construction: the question is what it changes against the lock it replaces).
+  let options: BacktestOptionsSummary | null = null
+  if (withOptions) {
+    const diff = D.map((_, j) => ((model.achieved[j] - withOptions.achieved[j]) * demandT[j]) / meanT)
+    const ci = withOptions.calls + withOptions.collars > 0 ? blockBootstrapCi(diff, o.block, o.draws, o.seed, meanStat) : null
+    const meanDiff = diff.reduce((s, x) => s + x, 0) / diff.length
+    const n = withOptions.calls + withOptions.collars
+    options = {
+      calls: withOptions.calls,
+      collars: withOptions.collars,
+      months: withOptions.optionedMonths,
+      vsModelPhpT: n > 0 ? { mean: meanDiff, ciLo: Math.min(ci?.lo ?? meanDiff, ci?.hi ?? meanDiff), ciHi: Math.max(ci?.lo ?? meanDiff, ci?.hi ?? meanDiff) } : null,
+      note:
+        n === 0
+          ? 'no decision of the period met the options rule (a dear price at a lead of 3 months or more): ladder_options is ladder_model'
+          : `${withOptions.calls} call and ${withOptions.collars} collar tranche(s) over ${withOptions.optionedMonths} delivery month(s), against ladder_model's locks of the same tonnes: ${php(meanDiff)} (${meanDiff > 0 ? 'the options cost less' : 'the options cost more'}); one tonne of option per tonne decided, at the money on the covering contract's close, Black-76 on the pricer's σ and r at each month-end; modeled`,
+    }
+  }
   const summary: BacktestCoreSummary = {
     ...base,
+    options,
     period: { from: D[0].month, to: D[D.length - 1].month },
     decisionMonths: nt,
     ladderModel: { savingPhpT: lm.savingPhpPerT.mean, ciLo: lm.savingPhpPerT.ciLo, ciHi: lm.savingPhpPerT.ciHi, pValue: p, nShifts: lm.permutation?.nShifts ?? null, passed },
@@ -636,6 +711,7 @@ export function backtestViewOf(latest: { run: { summary?: Record<string, unknown
     results: [...latest.results],
     permutationP: lm?.permutation?.pValue ?? null,
     regimeRobust: typeof robust === 'boolean' ? robust : null,
+    options: (latest.run.summary?.options as BacktestOptionsSummary | null | undefined) ?? null,
   }
 }
 
@@ -760,6 +836,17 @@ async function readLineInputs(line: BacktestRunLine, asOf: string, policy: ProcP
     months,
     landed: pm.map((m) => Array.from({ length: 12 }, (_, k) => m.cells.find((c) => c.h === k + 1)?.landedPhpT ?? null)),
     costPhpT: pm.map((m) => (m.fx.usdPhp != null && m.fx.usdPhp > 0 ? perTonneUsd * m.fx.usdPhp : null)),
+    // Options program Stage 7: the covering contract's close per cell and the month's spot (ladder_options).
+    futuresUsdT: pm.map((m) => Array.from({ length: 12 }, (_, k) => m.cells.find((c) => c.h === k + 1)?.futuresUsdT ?? null)),
+    usdPhp: pm.map((m) => (m.fx.usdPhp != null && m.fx.usdPhp > 0 ? m.fx.usdPhp : null)),
+  }
+  // The live pricer's σ and r of the cell's covering contract at the month-end (point in time: its bars on or before it), read lazily.
+  const markets: OptionMarketCache = new Map()
+  const optionMarketAt = (i: number, h: number): { sigma: number; r: number } | null => {
+    const m = months[i]
+    if (m == null) return null
+    const res = cachedOptionMarket(markets, { root, contractMonth: tradingCoverMonth(root, addMonths(m, h)), commodity: line, asOf: monthEnd(m), policy: policy.policy })
+    return res.ok && Number.isFinite(res.market.sigma) && res.market.sigma > 0 ? { sigma: res.market.sigma, r: res.market.r } : null
   }
   const deliveries = monthRange(addMonths(months[0], 12), Math.max(0, months.length - 11))
   const dp = demandPath(line, deliveries, { asOf })
@@ -788,9 +875,10 @@ async function readLineInputs(line: BacktestRunLine, asOf: string, policy: ProcP
     `demand: ${dp.derivation}; P10 at each decision's own horizon (requirementBand: P50 × (1 − 5 % at h1 … 20 % at h12)); modeled`,
     `costs: commission ${COMMISSION_USD_PER_LOT} USD + bid/ask one tick ${tick} USD per ${root} lot of ${fmtNum(lotT, 2)} t, + a physical premium of ${PHYSICAL_PREMIUM_USD_T} USD/t = ${fmtNum(perTonneUsd, 3)} USD/t on every tonne bought, at the decision month's spot; modeled`,
     'delivery: what a strategy leaves open after its decision at D − 1 is bought at the h = 1 cell (the path holds no delivery-month price); modeled',
+    "ladder_options: ladder_model's tonnes; a tranche the live structure rule protects with an option (a dear price at a lead of 3 months or more) is bought physical at D's h = 1 cell with a call at the money, or a zero-cost collar capped at the forward + the policy's collarCapPct, on the covering contract's close — Black-76 on the live pricer's σ and r at the month-end (its realised vol then), T to D's h = 1 month, premium at the decision month's spot, payoff at the h = 1 close and spot; one tonne of option per tonne decided (the live seam books tonnes ÷ delta); modeled",
   ]
   return {
-    input: { commodity: line, asOf, policy: policy.policy, policyVersion: policy.version, grid, demand: (m) => byMonth.get(m) ?? null, signals, regimes: backtestRegimes(rr.asset), modeledComponents },
+    input: { commodity: line, asOf, policy: policy.policy, policyVersion: policy.version, grid, demand: (m) => byMonth.get(m) ?? null, signals, regimes: backtestRegimes(rr.asset), modeledComponents, optionMarketAt },
     reader,
   }
 }
@@ -896,6 +984,7 @@ function emptySummary(line: ProcCommodityId, asOf: string, policyVersion: number
     ablation: [],
     liveSignals: { value: 0, seasonal: 0, forecast: 0, carry: 0, cot: 0 },
     forecast: FORECAST_GATED_IN_BACKTEST,
+    options: null,
     notes: [],
   }
 }

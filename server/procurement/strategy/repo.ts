@@ -99,7 +99,7 @@ export const STRATEGY_INSTRUMENTS = allOf<StrategyInstrument>()(['cfr_basis_fix_
 export const RECOMMENDATION_CONFIDENCES = allOf<RecommendationConfidence>()(['high', 'medium', 'low'])
 export const VALIDATION_STATUSES = allOf<ValidationStatus>()(['passed', 'failed', 'untested'])
 /** In STRATEGY_LABEL order: the order backtest rows are read back in. */
-export const STRATEGY_IDS = allOf<StrategyId>()(['ratable', 'budget_lock', 'ladder_time', 'ladder_model', 'perfect_foresight'])
+export const STRATEGY_IDS = allOf<StrategyId>()(['ratable', 'budget_lock', 'ladder_time', 'ladder_model', 'ladder_options', 'perfect_foresight'])
 export const EVIDENCE_KINDS = allOf<EvidenceKind>()(['seasonal', 'value', 'carry', 'forecast', 'cot', 'coverage', 'substitution', 'fx', 'freight', 'fundamental', 'ai'])
 export const EVIDENCE_STANCES = allOf<EvidenceStance>()(['supports', 'contradicts', 'neutral', 'absent'])
 export const CLIP_RULES = allOf<ClipRule>()(['min', 'max', 'p10cap', 'authority', 'liquidity', 'value_restrict', 'margin', 'release_blackout', 'hedge_ceiling'])

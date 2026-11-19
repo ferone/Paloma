@@ -39,7 +39,7 @@ import { StrategyAsOfError, assertStrategyAsOf, runStrategy, type StrategyLineRe
 //        (strategy/backtest/engine.ts runStrategyBacktest; under 90 s per line): every line with a
 //        landed path — corn, milling wheat, feed wheat on its own lane, soybean meal — each its own
 //        run, the others printing their explicit state; per line its status, run id and headline,
-//        and the five strategies' saving vs ratable. kind=both: the two, the forecast one first.
+//        and each strategy's saving vs ratable (ladder_options too, options program Stage 7). kind=both: the two, the forecast one first.
 //        budgetSec= is the forecast backtest's, asOf= the decision backtest's (today's UTC date when
 //        omitted, never in the future): either one given to the other kind is a usage error.
 //   forecast [line=corn] [force=yes] [uncalibrated=yes]
@@ -423,7 +423,7 @@ export function strategyRows(recs: readonly StoredRecommendation[]): { month: st
   return recs.map((r) => ({ month: r.deliveryMonth, action: r.action, tonnes: tonnesText(r.tonnes), instrument: r.instrument, confidence: r.confidence, validation: r.validation, tier: r.requiredTier }))
 }
 
-/** The five strategies of a stored decision backtest, one table row each: the saving vs ratable (PHP/t) with its CI and the permutation p. PURE. */
+/** The strategies of a stored decision backtest, one table row each: the saving vs ratable (PHP/t) with its CI and the permutation p. PURE. */
 export function backtestRows(results: readonly StrategyBacktestResult[]): { strategy: string; savingPhpT: string; ci: string; permutationP: string; beatRatable: string; worst12mPhpT: string }[] {
   return results.map((r) => ({
     strategy: STRATEGY_LABEL[r.strategy],
@@ -435,7 +435,7 @@ export function backtestRows(results: readonly StrategyBacktestResult[]): { stra
   }))
 }
 
-/** One decision-backtest line: its status, run id and headline; the five strategies when it stored rows. */
+/** One decision-backtest line: its status, run id and headline; its strategies when it stored rows. */
 function printBacktestLine(l: StrategyBacktestLineResult): void {
   if (l.status === 'failed') return void console.error(strategyBacktestLineText(l))
   console.log(strategyBacktestLineText(l))

@@ -37,7 +37,7 @@ export const DATASET_LABEL: Record<string, { label: string; detail: string }> = 
   },
   proc_strategy_backtests: {
     label: 'Decision backtests',
-    detail: 'The five strategies per line against ratable buying: saving PHP/t with its interval, permutation p, worst 12 months; modeled legs named',
+    detail: 'The strategies per line (ladder_options beside the policy ladder when options are priced) against ratable buying: saving PHP/t with its interval, permutation p, worst 12 months; modeled legs named',
   },
   proc_marks: { label: 'Daily marks', detail: 'One row per line and day from procurement.mark: prices, coverage ladder, exposure and MTM, its cost-at-risk slice' },
 }

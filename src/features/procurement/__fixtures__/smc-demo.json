@@ -1066,7 +1066,8 @@
         { "commodity": "corn", "strategy": "perfect_foresight", "periodFrom": "2018-06", "periodTo": "2026-10", "achievedPhpPerT": 17950, "ratablePhpPerT": 19640, "savingPhpPerT": { "mean": 1690, "ciLo": 1420, "ciHi": 1960 }, "pBeatRatable": 1, "worst12m": 0, "cfar95": 1640, "turnover": 2.6, "permutation": null, "regimes": [{ "name": "El Niño", "months": 22, "savingExRegime": 1521 }], "modeledComponents": ["freight proxy route", "Gulf basis", "budget FX strip"], "path": [{ "month": "2026-09", "achieved": 17950, "ratable": 19640, "coverage": 0.55 }, { "month": "2026-10", "achieved": 17990, "ratable": 19675, "coverage": 0.6 }] }
       ],
       "permutationP": 0.0759493670886,
-      "regimeRobust": true
+      "regimeRobust": true,
+      "options": null
     },
     "cfar": {
       "horizonMonths": 11,

@@ -1253,6 +1253,7 @@ const BACKTEST: StrategyView['backtest'] = {
   ],
   permutationP: PERM_P,
   regimeRobust: true,
+  options: null,
 }
 /**
  * Decision 2: a recommendation without a forecast tilt is validated by its line's STRATEGY backtest —

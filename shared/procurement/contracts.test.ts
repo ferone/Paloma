@@ -114,6 +114,6 @@ describe('strategy constants', () => {
   it('documents the signal weights and the value trigger', () => {
     expect(SIGNAL_WEIGHTS).toEqual({ value: 1, seasonal: 1, forecast: 1, carry: 0.5, cot: 0.5 })
     expect(VALUE_TRIGGER).toEqual({ buyPct: 0.3, restrictPct: 0.8, lookbackMonths: 48 })
-    expect(Object.keys(STRATEGY_LABEL)).toEqual(['ratable', 'budget_lock', 'ladder_time', 'ladder_model', 'perfect_foresight'])
+    expect(Object.keys(STRATEGY_LABEL)).toEqual(['ratable', 'budget_lock', 'ladder_time', 'ladder_model', 'ladder_options', 'perfect_foresight'])
   })
 })

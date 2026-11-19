@@ -99,7 +99,7 @@ describe('PageGlossary', () => {
     expect(item.querySelector('details')).toHaveAttribute('open')
     // rendered as the quant explainers render a body: bold markup and a list
     expect(within(item).getByText('Ratable (buy evenly)', { selector: 'strong' })).toBeInTheDocument()
-    expect(within(item).getAllByRole('listitem').length).toBe(5)
+    expect(within(item).getAllByRole('listitem').length).toBe(6)
     fireEvent.click(within(item).getByRole('button', { name: 'Ask about this' }))
     expect(open).toHaveBeenCalledWith(askPrompt('Decision backtest'))
   })

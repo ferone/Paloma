@@ -277,6 +277,7 @@ describe('backtestLine (pure): the rows, ladder_time against ladder_model, the a
       results: out.results,
       permutationP: row(out.results, 'ladder_model').permutation!.pValue,
       regimeRobust: out.summary.regimeRobust,
+      options: null,
     })
     expect(backtestViewOf(null)).toBeNull()
     expect(backtestViewOf({ run: { summary: { reason: 'No decision backtest: test' } }, results: [] })).toBeNull()
@@ -489,14 +490,17 @@ describe('runStrategyBacktest (reader)', () => {
     expect(lane.months[0].basis.source).toBe('policy v1 defaultBasis feed_wheat AU')
   })
 
-  it('runs corn end to end on a seeded store: five rows, every shift, the summary, the validation read', async () => {
+  it('runs corn end to end on a seeded store: six rows (ladder_options beside ladder_model), every shift, the summary, the validation read', async () => {
     seedCorn()
     const res = await runStrategyBacktest(undefined, { asOf: AS_OF, today: AS_OF, line: 'corn', bootstrapDraws: 200 })
     expect(res.lines[0]).toMatchObject({ line: 'corn', status: 'succeeded' })
     const latest = latestStrategyBacktests('corn')!
     expect(latest.run).toMatchObject({ id: res.lines[0].runId, kind: 'backtest', status: 'succeeded', tag: 'live' })
-    expect(latest.results.map((r) => r.strategy)).toEqual(['ratable', 'budget_lock', 'ladder_time', 'ladder_model', 'perfect_foresight'])
+    // Options program Stage 7: the reader prices options, so ladder_options runs beside ladder_model.
+    expect(latest.results.map((r) => r.strategy)).toEqual(['ratable', 'budget_lock', 'ladder_time', 'ladder_model', 'ladder_options', 'perfect_foresight'])
     const s = latest.run.summary as unknown as StrategyBacktestSummary
+    expect(s.options).toMatchObject({ note: expect.any(String) })
+    expect(latest.results.find((r) => r.strategy === 'ladder_options')!.modeledComponents.some((c) => c.startsWith('ladder_options: '))).toBe(true)
     // Warm-up: the series starts 2014-01 → decisions from 2018-01; the ZC contracts stop at ZCZ22 → deliveries 2019-01 … 2022-12.
     expect(s).toMatchObject({ reason: null, warmUpFrom: '2018-01', period: { from: '2019-01', to: '2022-12' }, deliveryMonths: 48, decisionMonths: 59 })
     const lm = latest.results.find((r) => r.strategy === 'ladder_model')!
@@ -564,7 +568,7 @@ describe('runStrategyBacktest (reader)', () => {
     expect(res.lines[0]).toMatchObject({ line: 'feed_wheat', status: 'succeeded' })
     const latest = latestStrategyBacktests('feed_wheat')!
     expect(latest.run).toMatchObject({ id: res.lines[0].runId, commodity: 'feed_wheat', status: 'succeeded' })
-    expect(latest.results.map((r) => r.strategy)).toEqual(['ratable', 'budget_lock', 'ladder_time', 'ladder_model', 'perfect_foresight'])
+    expect(latest.results.map((r) => r.strategy)).toEqual(['ratable', 'budget_lock', 'ladder_time', 'ladder_model', 'ladder_options', 'perfect_foresight'])
     expect(latest.results.every((r) => r.commodity === 'feed_wheat')).toBe(true)
     const s = latest.run.summary as unknown as StrategyBacktestSummary
     expect(s.path).toMatchObject({ line: 'feed_wheat', lane: 'feed_wheat lane (backtest/paths.ts PATH_LANES)', origin: 'AU', routeId: 'australia_kwinana' })

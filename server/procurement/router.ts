@@ -152,6 +152,7 @@ import { createForecastRouter } from './forecast/router.js'
 import { forecastSkillSummary, type ForecastSkillSummary } from './forecast/service.js'
 import { FX_FIX, audPhp, budgetRate, fxQuoteFor, governanceFx } from './fx.js'
 import { GovernanceError, advise, personaOf, personaResponse, structureLegs, submit, transition } from './governance.js'
+import { OptionActionError, derivativeActorRefusal, exerciseOption, expireOption } from './optionActions.js'
 import { registerProcurementJobs, simulateGroup } from './jobs.js'
 import { DEFAULT_ORIGINS, budgetsFromStrip, landedCostResponse, quoteLandedCost } from './landedCost.js'
 import * as repo from './repo.js'
@@ -670,9 +671,33 @@ router.post(
     // A collar's bought call never leaves the book before its sold put: that would leave a written put naked.
     const liveSold = hedge.side === 'buy' ? structureLegs(hedge).filter((l) => l.side === 'sell' && (l.status === 'open' || l.status === 'approved')) : []
     if (liveSold.length) return res.status(409).json({ error: 'invalid_transition', from: hedge.status, action: 'close', message: `hedge ${id} is the bought leg of ${hedge.structureKind ?? 'structure'} ${hedge.structureId}: close the sold leg ${liveSold.map((l) => l.id).join(', ')} first` })
-    res.json(repo.setHedgeStatus(id, 'closed', persona, body, str(req.body?.reason) ?? null))
+    // Options program Stage 6: closing (selling) a derivative is a trade — Treasury, the CFO or the Risk Committee, never its approver.
+    const refused = derivativeActorRefusal(hedge, persona)
+    if (refused) return res.status(refused.status).json({ error: refused.code, message: refused.message })
+    res.json(repo.setHedgeStatus(id, 'closed', persona, { ...body, closeReason: 'sold' }, str(req.body?.reason) ?? null))
   }),
 )
+
+// Options program Stage 6: exercise a bought option early, or settle an option or a collar at its expiry as the exchange
+// does (optionActions.ts). The body may give the settle ({ settle: { quote, date } }); otherwise the stored one is read.
+const optionActionSchema = z.object({ settle: z.object({ quote: z.number().positive(), date: isoDateSchema }).nullish(), reason: z.string().max(500).nullish() })
+for (const [path, act] of [
+  ['exercise', exerciseOption],
+  ['expire', expireOption],
+] as const) {
+  router.post(
+    `/hedges/:id/${path}`,
+    wrap((req, res) => {
+      const body = optionActionSchema.parse(req.body ?? {})
+      try {
+        res.json(act(String(req.params.id), personaOf(req), { today: today(), settle: body.settle ?? null, reason: body.reason ?? null }))
+      } catch (err) {
+        if (err instanceof OptionActionError) return res.status(err.status).json({ error: err.code, message: err.message })
+        throw err
+      }
+    }),
+  )
+}
 
 router.get(
   '/inventory',

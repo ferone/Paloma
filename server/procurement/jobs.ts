@@ -119,6 +119,7 @@ import { coverageFor, referenceUsdTFor } from './coverage.js'
 import { refreshAll } from './data/refresh.js'
 import { scoreDecisions } from './decisions.js'
 import { exposureView } from './exposure.js'
+import { settleExpiredOptions } from './optionActions.js'
 import { refreshOptionDeltas } from './optionPricer.js'
 import { failRun, listRuns } from './forecast/repo.js'
 import { backtestTimeoutMs, priceRunLines, requireRunLine, runBacktest, runLiveForecast, scoreLive, type ForecastOutcome } from './forecast/service.js'
@@ -415,6 +416,10 @@ export async function runMark(ctx: JobContext = noop, params: MarkParams = {}): 
   const policy = currentPolicy().policy
   // The live run (no as-of given) reprices every option's delta first, so the ladder counts each at its live delta; a replayed past mark never rewrites one.
   if (p.asOf == null) {
+    // Options program Stage 6: an option past its expiry is settled as the exchange did, at its stored expiry-day settle
+    // (exercised, assigned or lapsed; a future opened at that settle) — one without that settle waits for the people.
+    const expired = settleExpiredOptions(asOf)
+    if (expired.settled.length || expired.waiting.length) ctx.log(`expired options: ${expired.settled.length ? `settled ${expired.settled.join(', ')}` : 'none settled'}${expired.waiting.length ? `; waiting for an expiry-day settle: ${expired.waiting.join(', ')}` : ''}`)
     const deltas = refreshOptionDeltas(asOf, policy)
     if (deltas.refreshed || deltas.skipped.length) ctx.log(`option deltas: ${deltas.refreshed} repriced${deltas.skipped.length ? `; left as stored: ${deltas.skipped.join('; ')}` : ''}`)
   }

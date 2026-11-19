@@ -117,6 +117,27 @@ executed by the CFO or the Risk Committee, one the CFO approved by Treasury or t
 The refusal is `403 approver_cannot_execute`, "Approved by Treasury: another derivative signatory
 (Treasury, CFO or Risk Committee) executes". A physical purchase is executed by the desk as before.
 
+**Acting on an open position (options program Stage 6).** Selling (`POST /hedges/:id/close`), exercising
+(`/exercise`) and settling at expiry (`/expire`) an executed derivative are trades too: Treasury, the CFO or
+the Risk Committee, never the persona that approved it (`403 persona_not_allowed` for the desk and the Head
+of Procurement, `403 approver_cannot_execute` for the approver). The close is recorded with its reason
+(`sold`, `exercised`, `assigned`, `lapsed`).
+- **Exercise** (early, American): a bought single option in the money at the settle given or stored; a
+  collar's leg is never exercised alone (the sold put would be left naked: sell the collar or settle it).
+- **Settle at expiry**: on or after the last trading day, at the expiry-day settle only. Every open leg
+  gets the exchange's outcome: a bought leg in the money is exercised, a sold one assigned, the rest lapse.
+- **P&L-neutral convention**: an exercised or assigned leg closes at its intrinsic value and becomes a
+  futures position entered at that settle, on the same months and approval, its parent named; a lapsed
+  leg is `expired` at 0.
+- **The nightly mark job** settles, as `system`, every open option past its expiry whose expiry-day settle
+  is stored. One without that settle raises a breach alert and waits for the signatories.
+
+What to do before expiry is advice, shown on Strategy › Monthly plan (Expiry watch, `optionLifecycle.ts`):
+- **Lapse** out of the money.
+- **Sell** in the money when its months are already priced.
+- **Exercise at expiry, or sell and buy the physical,** when tonnes are still open.
+- **For a collar below its floor,** expect the sold put to be assigned.
+
 ## 6. Escalation
 
 `escalate` raises the required tier to the tier **above the acting persona** in the ladder's

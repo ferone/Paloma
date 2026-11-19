@@ -175,7 +175,7 @@ describe('Book · Positions', () => {
     const contracts = await screen.findByRole('table', { name: 'Physical contracts' })
     const hedges = screen.getByRole('table', { name: 'Hedges' })
     const heads = (t: HTMLElement) => within(t).getAllByRole('columnheader').map((th) => (th.textContent ?? '').replace(/[▲▼]/g, ''))
-    expect(heads(hedges)).toEqual(['Id', 'Line', 'Contract', 'Size', 'Strike', 'Entry → mark', 'MTM', 'Δ', 'Linked months', 'Status · treatment'])
+    expect(heads(hedges)).toEqual(['Id', 'Line', 'Contract', 'Size', 'Strike', 'Entry → mark', 'MTM', 'Δ', 'Linked months', 'Status · treatment', 'Position'])
     expect(heads(contracts)).toEqual(['Id', 'Line · unit', 'Supplier', 'Origin', 'Incoterm', 'Price', 'Volume', 'Shipment → delivery', 'Status', 'Fixed', 'Value'])
     // ids never break at their hyphens, nor a business-unit code; the server's price terms keep each number beside its unit
     expect(within(contracts).getByText('DEMO-CT-0001')).toHaveClass('whitespace-nowrap')
@@ -220,6 +220,32 @@ describe('Book · Positions', () => {
     cleanup()
     mount('governance')
     expect(await screen.findByText('Server notes (3)')).toBeInTheDocument()
+  })
+})
+
+describe('Book · Positions: acting on an open position (options program Stage 6)', () => {
+  it('shows the actions the server allows this persona, posts the one confirmed, and prints a refusal in the server’s words', async () => {
+    const leg = { ...book.hedges[0], id: 'HG-OPT-1', instrument: 'option_call' as const, status: 'open' as const, strike: 480, premium: 12.5, mark: 21, positionActions: ['close' as const, 'exercise' as const], positionBlocked: null }
+    const blocked = { ...book.hedges[0], id: 'HG-OPT-2', instrument: 'option_call' as const, status: 'open' as const, strike: 480, positionActions: [], positionBlocked: 'HG-OPT-2 was approved by this persona: another derivative signatory (Treasury, CFO or Risk Committee) acts on it' }
+    served = async () => ({ data: { ...book, hedges: [leg, blocked, ...book.hedges.slice(1)] } })
+    mount('positions')
+    const table = await screen.findByRole('table', { name: 'Hedges' })
+    const row = within(table).getByText('HG-OPT-1').closest('tr') as HTMLElement
+    expect(within(row).getByRole('button', { name: 'Sell' })).toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: 'Settle at expiry' })).toBeNull()
+    expect(within(within(table).getByText('HG-OPT-2').closest('tr') as HTMLElement).getByText(/approved by this persona/)).toBeInTheDocument()
+    // Exercise with the stored settle (the price left blank) and a reason.
+    fireEvent.click(within(row).getByRole('button', { name: 'Exercise' }))
+    const form = within(row).getByRole('form', { name: 'Exercise HG-OPT-1' })
+    fireEvent.change(within(form).getByLabelText('Reason'), { target: { value: 'physical still open' } })
+    post.mockRejectedValueOnce({ response: { status: 409, data: { error: 'not_in_the_money', message: 'HG-OPT-1 (strike 480) is not in the money at 470' } } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Confirm' }))
+    expect(await within(form).findByText('HG-OPT-1 (strike 480) is not in the money at 470')).toBeInTheDocument()
+    expect(post).toHaveBeenCalledWith('/procurement/hedges/HG-OPT-1/exercise', { settle: null, reason: 'physical still open' })
+    // Sell: the price prefilled from the mark (premium basis).
+    fireEvent.click(within(row).getByRole('button', { name: 'Sell' }))
+    const sell = within(row).getByRole('form', { name: 'Sell HG-OPT-1' })
+    expect(within(sell).getByLabelText('Sale price (premium basis)')).toHaveValue('21')
   })
 })
 

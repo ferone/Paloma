@@ -62,6 +62,7 @@ import {
   type Fixation,
   type FreightRoute,
   type Hedge,
+  type HedgeCloseReason,
   type HedgeStatus,
   type HorizonBand,
   type Inventory,
@@ -900,13 +901,15 @@ export function setHedgeDelta(id: string, delta: number): void {
 }
 
 /** Change a hedge's status (optionally recording the close price and date) and audit it (entity 'hedge'). */
-export function setHedgeStatus(id: string, status: HedgeStatus, actor: Actor, patch: { closePrice?: number | null; closeDate?: string | null } = {}, reason: string | null = null): Hedge {
+export function setHedgeStatus(id: string, status: HedgeStatus, actor: Actor, patch: { closePrice?: number | null; closeDate?: string | null; closeReason?: HedgeCloseReason | null } = {}, reason: string | null = null): Hedge {
   return withTransaction(() => {
     const before = getHedge(id)
     if (!before) throw new ProcNotFoundError(`hedge ${id} not found`)
     const closePrice = patch.closePrice === undefined ? before.closePrice : patch.closePrice
     const closeDate = patch.closeDate === undefined ? before.closeDate : patch.closeDate
-    guarded(() => getDb().prepare(`UPDATE proc_hedges SET status = ?, close_price = ?, close_date = ?, updated_at = ${NOW_SQL} WHERE id = ?`).run(status, closePrice, closeDate, id))
+    // The reason a position left the book (migration 088), written with its status so the two never disagree.
+    const closeReason = patch.closeReason === undefined ? (before.closeReason ?? null) : patch.closeReason
+    guarded(() => getDb().prepare(`UPDATE proc_hedges SET status = ?, close_price = ?, close_date = ?, close_reason = ?, updated_at = ${NOW_SQL} WHERE id = ?`).run(status, closePrice, closeDate, closeReason, id))
     const after = getHedge(id)!
     auditProc({
       entity: 'hedge',
@@ -914,8 +917,8 @@ export function setHedgeStatus(id: string, status: HedgeStatus, actor: Actor, pa
       action: 'update',
       actorPersona: actor,
       reason,
-      before: { status: before.status, closePrice: before.closePrice, closeDate: before.closeDate },
-      after: { status, closePrice, closeDate },
+      before: { status: before.status, closePrice: before.closePrice, closeDate: before.closeDate, closeReason: before.closeReason ?? null },
+      after: { status, closePrice, closeDate, closeReason },
       tag: before.tag,
     })
     return after

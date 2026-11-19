@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { PERSONAS, PERSONA_LABEL, PERSONA_SHORT, PRICE_BASIS_LABEL, PROC_COMMODITIES, PROC_COMMODITY_IDS, businessUnit, commoditiesForAsset, type Advice, type AdviceStance, type Persona, type ProcAction, type ProcCommodityId } from '@shared/procurement'
-import type { ApprovalRow, AssetId, AuditRow, BasisSeries, BookView, ContractRow, CoverageCell, HedgeRow, MtmRow, PolicyView, PoolCoverage, SupplierRow } from '@shared/procurement-views'
+import type { ApprovalRow, AssetId, AuditRow, BasisSeries, BookView, ContractRow, CoverageCell, HedgePositionAction, HedgeRow, MtmRow, PolicyView, PoolCoverage, SupplierRow } from '@shared/procurement-views'
 import { UNIVERSE } from '@shared/universe'
 import { PersonaPicker } from '../../../app/PersonaPicker'
 import { ChartLegend, CoverageLadder, TimeSeriesChart, Waterfall, monthLabel } from '../../../charts'
@@ -10,7 +10,7 @@ import { PALETTE, signColor } from '../../../design/tokens'
 import { Button, Chip, DataTable, EmptyState, ErrorNote, Field, HelpTip, Panel, Segmented, Select, Stat, Textarea, type ChipTone, type Column } from '../../../ui'
 import type { BookScreen } from '../../assistant/summaries-procurement'
 import { RULES, ceilingLines } from '../../settings/procurement-policy'
-import { procErrorMessage, useAdvise, useTransition as useApprovalTransition } from '../api'
+import { procErrorMessage, useAdvise, usePositionAction, useTransition as useApprovalTransition } from '../api'
 import { FigureChip, ModeledFigure } from '../components/ModeledFigure'
 import {
   APPROVAL_ACTION_LABEL,
@@ -248,6 +248,74 @@ const HEDGE_COLUMNS: Column<HedgeRow>[] = [
   },
 ]
 
+const POSITION_ACTION_LABEL: Record<HedgePositionAction, string> = { close: 'Sell', exercise: 'Exercise', expire: 'Settle at expiry' }
+
+/**
+ * Options program Stage 6: the actions the server allows this persona on an open position (positionActions) — sell it at a
+ * price, exercise it, or settle it at its expiry — each behind a short form; the refusal sentence when it allows none.
+ */
+function PositionActions({ h }: { h: HedgeRow }) {
+  const m = usePositionAction()
+  const [open, setOpen] = useState<HedgePositionAction | null>(null)
+  const [price, setPrice] = useState('')
+  const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
+  const [reason, setReason] = useState('')
+  const actions = h.positionActions ?? []
+  if (h.status !== 'open') return h.closeReason ? <Chip tone="neutral">{h.closeReason}</Chip> : null
+  if (actions.length === 0) return h.positionBlocked ? <span className="text-2xs text-muted">{h.positionBlocked}</span> : null
+  const start = (a: HedgePositionAction) => {
+    setOpen(a)
+    setPrice(a === 'close' && h.mark != null ? String(h.mark) : '')
+    m.reset()
+  }
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (open == null) return
+    const q = Number(price)
+    const note = reason.trim() || null
+    if (open === 'close') m.mutate({ id: h.id, action: 'close', closePrice: q, closeDate: date, reason: note }, { onSuccess: () => setOpen(null) })
+    else m.mutate({ id: h.id, action: open, settle: price.trim() ? { quote: q, date } : null, reason: note }, { onSuccess: () => setOpen(null) })
+  }
+  return (
+    <div className="min-w-[9rem] space-y-1">
+      <div className="flex flex-wrap gap-1">
+        {actions.map((a) => (
+          <Button key={a} size="sm" variant={open === a ? 'primary' : 'secondary'} onClick={() => start(a)}>
+            {POSITION_ACTION_LABEL[a]}
+          </Button>
+        ))}
+      </div>
+      {open && (
+        <form onSubmit={submit} className="space-y-1 text-2xs" aria-label={`${POSITION_ACTION_LABEL[open]} ${h.id}`}>
+          <label className="block">
+            <span className="label">{open === 'close' ? 'Sale price (premium basis)' : 'Futures settle (blank: the stored one)'}</span>
+            <input className="num mt-0.5 w-full rounded border border-border bg-surface px-1.5 py-0.5 text-xs" inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} required={open === 'close'} />
+          </label>
+          <label className="block">
+            <span className="label">{open === 'close' ? 'Trade date' : 'Settle date'}</span>
+            <input className="num mt-0.5 w-full rounded border border-border bg-surface px-1.5 py-0.5 text-xs" type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
+          </label>
+          <label className="block">
+            <span className="label">Reason</span>
+            <input className="mt-0.5 w-full rounded border border-border bg-surface px-1.5 py-0.5 text-xs" value={reason} onChange={(e) => setReason(e.target.value)} />
+          </label>
+          <div className="flex gap-1">
+            <Button size="sm" variant="primary" type="submit" disabled={m.isPending}>
+              Confirm
+            </Button>
+            <Button size="sm" variant="secondary" type="button" onClick={() => setOpen(null)}>
+              Cancel
+            </Button>
+          </div>
+          {m.isError && <p className="text-neg-text">{procErrorMessage(m.error)}</p>}
+        </form>
+      )}
+    </div>
+  )
+}
+
+const ACTIONS_COLUMN: Column<HedgeRow> = { key: 'act', header: 'Position', cell: (h) => <PositionActions h={h} /> }
+
 function HedgesPanel({ view }: { view: BookView }) {
   const realised = view.hedges.some((h) => h.status === 'closed' || h.status === 'expired')
   return (
@@ -261,7 +329,7 @@ function HedgesPanel({ view }: { view: BookView }) {
         <Chip tone="watch">Not hedge-accounted</Chip>
         <span>MTM goes through P&L (PFRS 9) — read it with the physical variance in Coverage & MTM, never alone.</span>
       </p>
-      <DataTable dense columns={HEDGE_COLUMNS} rows={view.hedges} rowKey={(h) => h.id} initialSort={{ key: 'contract', dir: 'asc' }} caption="Hedges" empty="No hedges on the book." />
+      <DataTable dense columns={[...HEDGE_COLUMNS, ACTIONS_COLUMN]} rows={view.hedges} rowKey={(h) => h.id} initialSort={{ key: 'contract', dir: 'asc' }} caption="Hedges" empty="No hedges on the book." />
       {realised && <p className="mt-2 text-2xs text-muted">Closed and expired legs are marked at the close (0 for an option expired worthless); their realised P&L converts at the as-of spot.</p>}
     </Panel>
   )

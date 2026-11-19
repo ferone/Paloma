@@ -283,6 +283,23 @@ export function useAdvise() {
   })
 }
 
+/** Options program Stage 6: sell (close), exercise or settle at expiry an open position; the server decides who may. */
+export type PositionActionInput =
+  | { id: string; action: 'close'; closePrice: number; closeDate: string; reason: string | null }
+  | { id: string; action: 'exercise' | 'expire'; settle: { quote: number; date: string } | null; reason: string | null }
+
+export function usePositionAction() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (input: PositionActionInput) => {
+      const path = url(`/hedges/${encodeURIComponent(input.id)}/${input.action}`)
+      const body = input.action === 'close' ? { closePrice: input.closePrice, closeDate: input.closeDate, reason: input.reason } : { settle: input.settle, reason: input.reason }
+      return (await api.post<unknown>(path, body)).data
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: procKeys.all }),
+  })
+}
+
 export function useSavePolicy() {
   const qc = useQueryClient()
   return useMutation({
@@ -377,8 +394,12 @@ export function procErrorMessage(err: unknown): string {
         return 'The approver must differ from the maker (maker-checker)'
       case 'approver_cannot_execute':
         return body.message ?? 'The persona that approved cannot execute it: another derivative signatory (Treasury, CFO or Risk Committee) executes'
-      case 'invalid_transition':
+      case 'invalid_transition': {
+        // An option action (Stage 6) words its own refusal ('… would leave the sold leg naked'); a transition names its state.
+        const said = (body as { message?: unknown }).message
+        if (typeof said === 'string' && said && body.from == null) return said
         return `Cannot ${body.action} ${article(body.from)} ${body.from} item`
+      }
       case 'persona_not_allowed':
         return 'This persona may not perform that action'
       case 'invalid_persona':

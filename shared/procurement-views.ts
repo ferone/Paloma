@@ -930,7 +930,14 @@ export interface HedgeRow {
   /** Why the hedge left the book (sold, exercised, assigned, lapsed, unwound). */
   closeReason?: 'sold' | 'exercised' | 'assigned' | 'lapsed' | 'unwound' | null
   parentHedgeId?: string | null
+  /** Options program Stage 6, persona-scoped: what the reader may do to this open position now (sell it, exercise it, settle it at expiry). */
+  positionActions?: HedgePositionAction[]
+  /** Why the reader may do none of them, when the position is open; null otherwise. */
+  positionBlocked?: string | null
 }
+
+export const HEDGE_POSITION_ACTIONS = ['close', 'exercise', 'expire'] as const
+export type HedgePositionAction = (typeof HEDGE_POSITION_ACTIONS)[number]
 
 export interface SupplierRow {
   id: string

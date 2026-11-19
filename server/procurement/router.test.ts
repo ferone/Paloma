@@ -857,11 +857,18 @@ describe('options booking (options program Stage 2)', () => {
     expect((await call<ApprovalBody>('POST', `${P}/approvals/${id}/execute`, { reason: 'filled' }, { persona: 'cfo' })).body.state).toBe('executed')
     expect(await status()).toEqual([[callLeg.id, 'open'], [putLeg.id, 'open']])
 
-    const early = await call<ErrorBody>('POST', `${P}/hedges/${callLeg.id}/close`, { closePrice: 15, closeDate: '2026-11-12' }, { persona: 'treasury' })
+    const early = await call<ErrorBody>('POST', `${P}/hedges/${callLeg.id}/close`, { closePrice: 15, closeDate: '2026-11-12' }, { persona: 'cfo' })
     expect(early.status).toBe(409)
     expect(early.body.message).toContain(`close the sold leg ${putLeg.id} first`)
-    expect((await call('POST', `${P}/hedges/${putLeg.id}/close`, { closePrice: 4, closeDate: '2026-11-12' }, { persona: 'treasury' })).status).toBe(200)
-    expect((await call('POST', `${P}/hedges/${callLeg.id}/close`, { closePrice: 15, closeDate: '2026-11-12' }, { persona: 'treasury' })).status).toBe(200)
+    // Stage 6: selling a derivative is a trade — never the desk, never its approver (Treasury here); the CFO sells, the reason 'sold'.
+    expect((await call<ErrorBody>('POST', `${P}/hedges/${putLeg.id}/close`, { closePrice: 4, closeDate: '2026-11-12' }, { persona: 'desk' })).body).toMatchObject({ error: 'persona_not_allowed' })
+    expect((await call<ErrorBody>('POST', `${P}/hedges/${putLeg.id}/close`, { closePrice: 4, closeDate: '2026-11-12' }, { persona: 'treasury' })).body).toMatchObject({ error: 'approver_cannot_execute' })
+    // A collar's leg is never exercised alone, and it is not past its expiry.
+    expect((await call<ErrorBody>('POST', `${P}/hedges/${callLeg.id}/exercise`, { settle: { quote: 600, date: '2026-11-12' } }, { persona: 'cfo' })).body).toMatchObject({ error: 'invalid_transition', message: expect.stringContaining('naked') })
+    expect((await call<ErrorBody>('POST', `${P}/hedges/${callLeg.id}/expire`, {}, { persona: 'cfo' })).body).toMatchObject({ error: 'invalid_transition', message: expect.stringContaining('before then exercise or sell it') })
+    expect((await call<ErrorBody>('POST', `${P}/hedges/HG-nope/expire`, {}, { persona: 'cfo' })).status).toBe(404)
+    expect((await call<{ closeReason: string }>('POST', `${P}/hedges/${putLeg.id}/close`, { closePrice: 4, closeDate: '2026-11-12' }, { persona: 'cfo' })).body).toMatchObject({ closeReason: 'sold' })
+    expect((await call('POST', `${P}/hedges/${callLeg.id}/close`, { closePrice: 15, closeDate: '2026-11-12' }, { persona: 'cfo' })).status).toBe(200)
   })
 })
 

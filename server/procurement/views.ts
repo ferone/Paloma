@@ -144,6 +144,7 @@ import type {
   FanView,
   FxMode,
   HedgePlanView,
+  HedgePositionAction,
   FxTile,
   HedgeRow,
   LadderView,
@@ -211,6 +212,7 @@ import { readReleases, readSeries } from './data/repo.js'
 import { STOCKS_TO_USE, wasdeSeriesKey } from './data/wasde.js'
 import { recordDecision } from './decisions.js'
 import { collarLegs, optionFieldsAtBooking } from './optionBook.js'
+import { derivativeActorRefusal, expiryOf } from './optionActions.js'
 import { cachedOptionMarket, priceOption, type OptionMarketCache } from './optionPricer.js'
 import { commodityHedgeMtm, expiredWorthless, exposureView, optionMarketOf, fiscalYearOf, fxLegMtmPhp, ppvAttribution, realisedPnlUsd, type PpvComponents } from './exposure.js'
 import { wasdeStocksToUseCovariate } from './forecast/covariates.js'
@@ -1126,7 +1128,26 @@ function hedgePriceDetail(h: Hedge): string {
 const REALISED_HEDGE = new Set<Hedge['status']>(['closed', 'expired'])
 
 /** A hedge's mark on one basis with the entry (header): the settle for futures, the premium-basis value for options, the spot for FX legs; a closed or expired leg marks at its close (0 for an option that expired worthless, as exposure.ts values it) with its realised P&L converted at the as-of spot. */
-function hedgeRow(h: Hedge, ctx: { asOf: string; asOfMonth: string; fx: BookFx; policy: ProcPolicyVersion['policy']; optionMarkets: OptionMarketCache }): HedgeRow {
+/**
+ * What the reader may do to an open position now (options program Stage 6; optionActions.ts decides): sell (close) any open
+ * derivative leg — a collar by its sold leg first —, exercise a bought single option up to its expiry, settle an option or a
+ * collar (by its bought leg) once its expiry has come. None for a persona that is not a derivative signatory or that approved it.
+ */
+function positionActionsOf(h: Hedge, persona: Persona, day: string): Pick<HedgeRow, 'positionActions' | 'positionBlocked'> {
+  if (h.status !== 'open') return { positionActions: [], positionBlocked: null }
+  const refused = derivativeActorRefusal(h, persona)
+  if (refused) return { positionActions: [], positionBlocked: refused.message }
+  const option = h.instrument === 'option_call' || h.instrument === 'option_put'
+  const expiry = option ? expiryOf(h) : null
+  const liveSold = h.side === 'buy' && h.structureId ? repo.listHedges({ commodity: h.commodity }).some((x) => x.structureId === h.structureId && x.side === 'sell' && x.status === 'open') : false
+  const actions: HedgePositionAction[] = []
+  if (!liveSold && (expiry == null || day <= expiry)) actions.push('close')
+  if (option && h.side === 'buy' && h.structureId == null && expiry != null && day <= expiry) actions.push('exercise')
+  if (option && h.side === 'buy' && expiry != null && day >= expiry) actions.push('expire')
+  return { positionActions: actions, positionBlocked: null }
+}
+
+function hedgeRow(h: Hedge, ctx: { asOf: string; asOfMonth: string; fx: BookFx; policy: ProcPolicyVersion['policy']; optionMarkets: OptionMarketCache; persona: Persona; today: string }): HedgeRow {
   const spec = HEDGE_ROOT_SPECS[h.root]
   const fxLeg = isFxHedge(h)
   const entry = isOption(h) ? (h.premium ?? h.price) : h.price
@@ -1194,6 +1215,7 @@ function hedgeRow(h: Hedge, ctx: { asOf: string; asOfMonth: string; fx: BookFx; 
     impliedVol: h.impliedVol ?? null,
     closeReason: h.closeReason ?? null,
     parentHedgeId: h.parentHedgeId ?? null,
+    ...positionActionsOf(h, ctx.persona, ctx.today),
   }
 }
 
@@ -1351,7 +1373,7 @@ export function bookView(opts: ViewOptions): BookViewResponse {
     asOf,
     demo: { db: basename(dbPath()), seeded },
     contracts: contracts.map((c) => contractRow(c, fixations, suppliers, asOf, fx)),
-    hedges: hedges.map((h) => hedgeRow(h, { asOf, asOfMonth, fx, policy: policy.policy, optionMarkets })),
+    hedges: hedges.map((h) => hedgeRow(h, { asOf, asOfMonth, fx, policy: policy.policy, optionMarkets, persona: opts.persona, today: today() })),
     inventory: repo.listInventory({ asOfMax: asOf }),
     suppliers: supplierRows(contracts, asOfMonth),
     ladders,

@@ -7,7 +7,7 @@ import { DEFAULT_POLICY, PERSONAS, lotTonnes, type Contract, type Hedge, type Re
 import { useTestDb } from '../db/client.js'
 import { upsertContractBars } from '../db/shared-repo.js'
 import { GovernanceError, actionsFor, allowedActionsFor, blockedReasonFor, contextFor, escalatedTier, notionalFor, personaOf, personaResponse, policyBreach, submit, transition, type GovernanceFx } from './governance.js'
-import { appendPolicy, createApproval, currentPolicy, demoCounts, ensureProcurement, getContract, getHedge, listApprovals, listAudit, upsertContract, upsertHedge, upsertPriceSnapshots, upsertRequirements, verifyChain } from './repo.js'
+import { appendPolicy, createApproval, currentPolicy, demoCounts, ensureProcurement, getApproval, getContract, getHedge, listApprovals, listAudit, upsertContract, upsertHedge, upsertPriceSnapshots, upsertRequirements, verifyChain } from './repo.js'
 
 const AS_OF = '2026-11-10'
 const FX: GovernanceFx = { usdPhp: 63.65, audPhp: 41.5, source: 'test strip', asOf: '2026-11-06' }
@@ -210,7 +210,7 @@ describe('physical ladder: desk → head doa_exceeded → escalate → cfo appro
 })
 
 describe('derivative ladder', () => {
-  it('a hedge is sized in USD/t, refused to the Head, approved by Treasury within ₱320 M and executed through SMC', () => {
+  it('a hedge is sized in USD/t, refused to the Head, approved by Treasury within ₱320 M and executed by another signatory (four-eyes)', () => {
     useScenario()
     upsertHedge(hedge('H1'))
     const a = submit({ subjectType: 'hedge', subjectId: 'H1', evidence: {} }, 'desk', FX, { asOf: AS_OF })
@@ -230,7 +230,16 @@ describe('derivative ladder', () => {
     expect(transition(a.id, 'approve', 'treasury', { reason: 'ok' }, FX)).toMatchObject({ state: 'approved', decidedBy: 'treasury' })
     expect(getHedge('H1')?.status).toBe('approved')
     expect(failure(() => transition(a.id, 'execute', 'desk', NO_REASON, FX))).toMatchObject({ code: 'persona_not_allowed' })
-    expect(transition(a.id, 'execute', 'treasury', NO_REASON, FX).state).toBe('executed')
+    // The approver never executes its own approval: Treasury approved, so the CFO or the Risk Committee executes.
+    const own = failure(() => transition(a.id, 'execute', 'treasury', NO_REASON, FX))
+    expect(own).toMatchObject({ status: 403, code: 'approver_cannot_execute' })
+    expect(own.message).toBe('Approved by Treasury: another derivative signatory (Treasury, CFO or Risk Committee) executes')
+    const approved = getApproval(a.id)!
+    expect(allowedActionsFor(approved, 'treasury')).toEqual(['supersede'])
+    expect(allowedActionsFor(approved, 'cfo')).toEqual(['execute', 'supersede'])
+    expect(allowedActionsFor(approved, 'risk_committee')).toEqual(['execute'])
+    expect(allowedActionsFor(approved, 'head_procurement')).toEqual([])
+    expect(transition(a.id, 'execute', 'cfo', NO_REASON, FX).state).toBe('executed')
     expect(getHedge('H1')).toMatchObject({ status: 'open', executedVia: 'SMC', approvalId: a.id })
   })
 
@@ -238,7 +247,7 @@ describe('derivative ladder', () => {
     useScenario()
     upsertHedge(hedge('H2', { executedVia: 'bank' }))
     const a = submit({ subjectType: 'hedge', subjectId: 'H2', evidence: {} }, 'desk', FX, { asOf: AS_OF })
-    transition(a.id, 'approve', 'treasury', NO_REASON, FX)
+    transition(a.id, 'approve', 'cfo', NO_REASON, FX)
     transition(a.id, 'execute', 'treasury', NO_REASON, FX)
     expect(getHedge('H2')).toMatchObject({ status: 'open', executedVia: 'bank', approvalId: a.id })
     expect(listAudit({ entity: 'hedge', entityId: 'H2' })[0]).toMatchObject({ action: 'execute', before: { status: 'approved', approvalId: a.id }, after: { status: 'open', approvalId: a.id }, context: { approvalId: a.id, executedVia: 'bank' } })
@@ -262,8 +271,8 @@ describe('derivative ladder', () => {
   it('Treasury has no physical authority and the Head no derivative authority (limit 0 reads as none)', () => {
     useScenario()
     const physical = createApproval({ subjectType: 'budget', subjectId: 'B1', commodity: 'corn', ladder: 'physical', notionalPhp: 1, notionalUsd: null, volumeT: null, windowStart: null, windowEnd: null, state: 'submitted', requiredTier: 'head_procurement', makerPersona: 'desk', decidedBy: null, decisionNote: null, policyVersion: 1, policyBreach: false, evidence: {}, tag: 'live' })
-    expect(contextFor(physical, 'treasury', DEFAULT_POLICY.doa)).toEqual({ ladder: 'physical', isMaker: false, withinLimit: false })
-    expect(contextFor(physical, 'head_procurement', DEFAULT_POLICY.doa)).toEqual({ ladder: 'physical', isMaker: false, withinLimit: true })
+    expect(contextFor(physical, 'treasury', DEFAULT_POLICY.doa)).toEqual({ ladder: 'physical', isMaker: false, isApprover: false, withinLimit: false })
+    expect(contextFor(physical, 'head_procurement', DEFAULT_POLICY.doa)).toEqual({ ladder: 'physical', isMaker: false, isApprover: false, withinLimit: true })
     expect(contextFor({ ...physical, ladder: 'derivative' }, 'head_procurement', DEFAULT_POLICY.doa).withinLimit).toBe(false)
     expect(contextFor({ ...physical, requiredTier: 'cfo' }, 'head_procurement', DEFAULT_POLICY.doa).withinLimit).toBe(false)
     expect(contextFor({ ...physical, requiredTier: 'cfo', notionalPhp: 5e9 }, 'risk_committee', DEFAULT_POLICY.doa).withinLimit).toBe(true)
@@ -590,8 +599,9 @@ describe('persona response', () => {
     expect(treasury).toMatchObject({ persona: 'treasury', authenticated: false, limitsPhp: { physical: 0, derivative: 320_000_000 } })
     expect(treasury.note).toMatch(/not authenticated/)
     expect(treasury.actions).toEqual({ draft: [], submitted: ['approve', 'reject', 'escalate'], escalated: [], approved: ['execute', 'supersede'], rejected: [], withdrawn: [], executed: [], superseded: [] })
+    expect(personaResponse('cfo', DEFAULT_POLICY).actions.approved).toEqual(['execute', 'supersede'])
     expect(personaResponse('desk', DEFAULT_POLICY).actions).toMatchObject({ draft: ['submit', 'withdraw'], submitted: ['withdraw'], escalated: ['withdraw'], approved: ['execute'] })
-    expect(personaResponse('risk_committee', DEFAULT_POLICY)).toMatchObject({ limitsPhp: { physical: null, derivative: null }, actions: { submitted: ['approve', 'reject'], escalated: ['approve', 'reject'], approved: [] } })
+    expect(personaResponse('risk_committee', DEFAULT_POLICY)).toMatchObject({ limitsPhp: { physical: null, derivative: null }, actions: { submitted: ['approve', 'reject'], escalated: ['approve', 'reject'], approved: ['execute'] } })
   })
 })
 

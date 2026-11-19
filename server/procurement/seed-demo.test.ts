@@ -254,7 +254,7 @@ describe('seedDemo', () => {
     expect(a.evidence.narrative).toBeUndefined()
     expect(getContract('DEMO-CT-0011')).toMatchObject({ status: 'submitted', approvalId: 1 })
     const zm = getApproval(ids['DEMO-APR-0002'])!
-    expect(zm).toMatchObject({ subjectId: 'DEMO-HG-0002', ladder: 'derivative', state: 'executed', requiredTier: 'treasury', decidedBy: 'treasury', evidence: { zmn27: 300, fill: 296.5 } })
+    expect(zm).toMatchObject({ subjectId: 'DEMO-HG-0002', ladder: 'derivative', state: 'executed', requiredTier: 'treasury', decidedBy: 'cfo', evidence: { zmn27: 300, fill: 296.5 } })
     expect(getHedge('DEMO-HG-0002')).toMatchObject({ status: 'open', approvalId: ids['DEMO-APR-0002'] })
     // The AUD contract crosses the seeded AUD/USD driver with the same USD leg, both legs named.
     const aud = getApproval(ids['DEMO-APR-0003'])!

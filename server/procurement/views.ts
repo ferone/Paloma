@@ -64,6 +64,7 @@ import type { Provenance } from '../../shared/api.js'
 import type { z } from 'zod'
 import {
   BUSINESS_UNITS,
+  canAdvise,
   FORECAST_METHODS,
   FORECAST_METHOD_IDS,
   HEDGE_ROOT_SPECS,
@@ -311,6 +312,10 @@ function titleFor(a: Approval): string {
   } else if (a.subjectType === 'hedge') {
     const h = repo.getHedge(a.subjectId)
     if (h && isFxHedge(h)) return `USD/PHP ${instrumentLabel(h.instrument)}, ${h.side} ${h.notionalUsd != null ? `$${grp(h.notionalUsd)}` : `${h.lots} lots`} at ${num(h.price)}, ${monthLabel(h.contractMonth)}`
+    if (h?.structureKind === 'collar') {
+      const put = repo.listHedges({ commodity: h.commodity }).find((x) => x.structureId === h.structureId && x.instrument === 'option_put')
+      return `${short} ${symbolOf(h.root, h.contractMonth)} collar: buy ${num(h.strike ?? 0)} call / sell ${put?.strike != null ? num(put.strike) : '—'} put, ${h.lots} lots, ${monthLabel(h.contractMonth)}`
+    }
     if (h) return `${short} ${symbolOf(h.root, h.contractMonth)} ${instrumentLabel(h.instrument)}, ${h.side} ${h.lots} lots, ${monthLabel(h.contractMonth)}`
   }
   return `${SUBJECT_LABEL[a.subjectType]} ${a.subjectId} (${short})`
@@ -322,7 +327,18 @@ export type ApprovalResponseRow = Approval & ApprovalRow & { blocked: Partial<Re
 export function approvalRow(a: Approval, persona: Persona, fx: GovernanceFx): ApprovalResponseRow {
   const { allowed, blocked } = actionsFor(a, persona, fx)
   const blockedReason = allowed.length ? null : (HEADLINE_ORDER.map((x) => blocked[x]).find((s) => s != null) ?? null)
-  return { ...a, line: a.commodity, asset: assetOf(a.commodity), title: titleFor(a), window: { from: a.windowStart, to: a.windowEnd }, allowedActions: allowed, blocked, blockedReason }
+  return {
+    ...a,
+    line: a.commodity,
+    asset: assetOf(a.commodity),
+    title: titleFor(a),
+    window: { from: a.windowStart, to: a.windowEnd },
+    allowedActions: allowed,
+    blocked,
+    blockedReason,
+    advice: repo.listAdvice({ approvalId: a.id }),
+    canAdvise: canAdvise(persona, a.ladder, a.state),
+  }
 }
 
 /** E's PolicyView with the domain provenance (`fxRate` is null in the one state no USD/PHP rate is stored at all). */

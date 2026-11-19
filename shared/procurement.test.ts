@@ -171,13 +171,19 @@ describe('governance', () => {
     expect(ladderForSubject('contract')).toBe('physical')
   })
 
-  it('routes approvals by ladder: head approves physical, treasury derivatives, treasury executes hedges', () => {
+  it('routes approvals by ladder: head approves physical, treasury derivatives; treasury, the CFO or the risk committee executes a hedge, never its approver', () => {
     const ctx = { isMaker: false, withinLimit: true }
     expect(allowedActions('submitted', 'head_procurement', { ...ctx, ladder: 'physical' }).map((t) => t.action)).toEqual(['approve', 'reject', 'escalate'])
     expect(allowedActions('submitted', 'head_procurement', { ...ctx, ladder: 'derivative' })).toEqual([])
     expect(allowedActions('submitted', 'treasury', { ...ctx, ladder: 'derivative' }).map((t) => t.action)).toEqual(['approve', 'reject', 'escalate'])
     expect(allowedActions('submitted', 'treasury', { ...ctx, ladder: 'physical' })).toEqual([])
     expect(allowedActions('approved', 'treasury', { ...ctx, ladder: 'derivative' }).map((t) => t.action)).toEqual(['execute', 'supersede'])
+    // Four-eyes on execution: the persona that approved never executes; another derivative signatory does.
+    expect(allowedActions('approved', 'treasury', { ...ctx, ladder: 'derivative', isApprover: true }).map((t) => t.action)).toEqual(['supersede'])
+    expect(allowedActions('approved', 'cfo', { ...ctx, ladder: 'derivative' }).map((t) => t.action)).toEqual(['execute', 'supersede'])
+    expect(allowedActions('approved', 'risk_committee', { ...ctx, ladder: 'derivative' }).map((t) => t.action)).toEqual(['execute'])
+    expect(allowedActions('approved', 'head_procurement', { ...ctx, ladder: 'derivative' })).toEqual([])
+    expect(checkTransition('approved', 'execute', 'cfo', { ...ctx, ladder: 'derivative', isApprover: true })).toEqual({ ok: false, error: 'approver_cannot_execute' })
     expect(allowedActions('approved', 'desk', { ...ctx, ladder: 'derivative' })).toEqual([])
     expect(allowedActions('approved', 'desk', { ...ctx, ladder: 'physical' }).map((t) => t.action)).toEqual(['execute'])
     // Maker-checker and the limit remove approve but keep escalate.

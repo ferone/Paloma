@@ -90,6 +90,7 @@ import {
   worldReferenceNote,
   type FanUnit,
 } from '../procurement/pages/outlook-helpers'
+import { deskItemOf } from '../procurement/deskQueue'
 import { alertGroups, type AlertGroup } from '../procurement/pages/overview-helpers'
 import { PLAN_MONTHS, driverNotesOf, matrixRows, monthTotals } from '../procurement/pages/requirements-helpers'
 import * as sh from '../procurement/pages/strategy-helpers'
@@ -654,7 +655,7 @@ export function requirementsSummary(d: RequirementsView, tab: string = 'plan'): 
  * month drilled into; on Approvals the filter and the rows kept in view after the persona acted on them. The page holds
  * it and passes it with the tab; a tab without it reads as it opens (the asset's first line, no month; the Open filter).
  */
-export type BookScreen = { tab: 'coverage'; line: ProcCommodityId; month: string | null } | { tab: 'approvals'; filter: 'open' | 'closed' | 'all'; kept: readonly number[] }
+export type BookScreen = { tab: 'coverage'; line: ProcCommodityId; month: string | null } | { tab: 'approvals'; filter: 'mine' | 'open' | 'closed' | 'all'; kept: readonly number[] }
 
 const OPEN_CONTRACT = new Set(['submitted', 'approved', 'open', 'shipped'])
 const OFF_CORRIDOR = new Set<CoverageStatus>(['below_min', 'above_max', 'capped'])
@@ -867,7 +868,7 @@ function coverageDetail(d: BookView, screen?: BookScreen): string[] {
   ]
 }
 
-const FILTER_WORD = { open: 'Open', closed: 'Closed', all: 'All' } as const
+const FILTER_WORD = { mine: 'Needs me', open: 'Open', closed: 'Closed', all: 'All' } as const
 
 /** An approval row as the queue shows it (A7): its decision note and window dates; a terminal row closed with no action; an open row with the actions the server computed for the persona, or why none. */
 function approvalText(a: ApprovalRow, d: BookView, kept: boolean): string {
@@ -888,11 +889,11 @@ function approvalsDetail(d: BookView, screen?: BookScreen): string[] {
   const on = screen?.tab === 'approvals' ? screen : null
   const filter = on?.filter ?? 'open'
   const kept = new Set(on?.kept ?? [])
-  const inFilter = (a: ApprovalRow) => filter === 'all' || isOpenState(a.state) === (filter === 'open')
+  const inFilter = (a: ApprovalRow) => (filter === 'mine' ? deskItemOf(a, d.persona) != null : filter === 'all' || isOpenState(a.state) === (filter === 'open'))
   const shown = d.approvals.filter((a) => inFilter(a) || kept.has(a.id)).sort((a, b) => b.id - a.id)
   const hidden = d.approvals.length - shown.length
   return [
-    `Approvals on screen: filter ${FILTER_WORD[filter]}, ${shown.length} of ${plural(d.approvals.length, 'row')}${hidden ? ` (${hidden} more under ${filter === 'open' ? 'Closed' : 'Open'})` : ''}, newest first; actions as ${personaName(d.persona)}.`,
+    `Approvals on screen: filter ${FILTER_WORD[filter]}, ${shown.length} of ${plural(d.approvals.length, 'row')}${hidden ? ` (${hidden} more under ${filter === 'open' ? 'Closed' : filter === 'mine' ? 'All' : 'Open'})` : ''}, newest first; actions as ${personaName(d.persona)}.`,
     ...shown.map((a) => `- ${approvalText(a, d, !inFilter(a))}.`),
   ]
 }

@@ -822,6 +822,47 @@ describe('options booking (options program Stage 2)', () => {
     const inverted = await call<ErrorBody>('POST', `${P}/hedges/collar`, { ...body, putStrike: 490 }, { persona: 'treasury' })
     expect(inverted.status).toBe(400)
   })
+
+  it('governs a collar as one unit: the sold leg is never submitted alone, both legs move with the approval, the Head advises, the approver never executes, the call never closes before the put', async () => {
+    seedSnapshots()
+    const body = { ...HEDGE, lots: 20, callStrike: 480, callPremium: 11, putStrike: 420, putPremium: 9 }
+    delete (body as Record<string, unknown>).instrument
+    delete (body as Record<string, unknown>).side
+    const { legs } = (await call<{ legs: HedgeBody[] }>('POST', `${P}/hedges/collar`, body, { persona: 'desk' })).body
+    const [callLeg, putLeg] = legs
+    const alone = await call<ErrorBody>('POST', `${P}/approvals`, { subjectType: 'hedge', subjectId: putLeg.id }, { persona: 'desk' })
+    expect(alone.status).toBe(409)
+    expect(alone.body.message).toContain(`submit the structure by its bought leg ${callLeg.id}`)
+    const sub = await call<ApprovalBody>('POST', `${P}/approvals`, { subjectType: 'hedge', subjectId: callLeg.id }, { persona: 'desk' })
+    expect(sub.status).toBe(201)
+    const id = sub.body.id
+    const status = async () => (await call<Rows<{ id: string; status: string }>>('GET', `${P}/hedges`)).body.rows.map((h) => [h.id, h.status])
+    expect(await status()).toEqual([[callLeg.id, 'submitted'], [putLeg.id, 'submitted']])
+
+    // Advice: the Head of Procurement advises on a derivative; Treasury (an approver) does not; the approval does not move.
+    const asHead = await call<ApprovalBody>('GET', `${P}/approvals/${id}`, undefined, { persona: 'head_procurement' })
+    expect(asHead.body).toMatchObject({ canAdvise: true, allowedActions: [], advice: [] })
+    const advised = await call<{ advice: { stance: string; persona: string }; approval: ApprovalBody }>('POST', `${P}/approvals/${id}/advice`, { stance: 'support', note: 'Physical is 60 % fixed for March; the cap protects the rest' }, { persona: 'head_procurement' })
+    expect(advised.status).toBe(201)
+    expect(advised.body.advice).toMatchObject({ stance: 'support', persona: 'head_procurement' })
+    expect(advised.body.approval).toMatchObject({ state: 'submitted', advice: [{ stance: 'support' }] })
+    expect((await call<ErrorBody>('POST', `${P}/approvals/${id}/advice`, { stance: 'note', note: 'x' }, { persona: 'treasury' })).body).toMatchObject({ error: 'persona_not_allowed' })
+    expect((await call<ErrorBody>('POST', `${P}/approvals/${id}/advice`, { stance: 'maybe', note: 'x' }, { persona: 'head_procurement' })).status).toBe(400)
+    expect((await call<Rows<{ action: string; actorPersona: string }>>('GET', `${P}/audit?entity=approval&entityId=${id}`)).body.rows[0]).toMatchObject({ action: 'advise', actorPersona: 'head_procurement' })
+
+    expect((await call<ApprovalBody>('POST', `${P}/approvals/${id}/approve`, { reason: 'within limit' }, { persona: 'treasury' })).body.state).toBe('approved')
+    expect(await status()).toEqual([[callLeg.id, 'approved'], [putLeg.id, 'approved']])
+    expect((await call<ErrorBody>('POST', `${P}/approvals/${id}/advice`, { stance: 'note', note: 'late' }, { persona: 'head_procurement' })).body).toMatchObject({ error: 'invalid_transition' })
+    expect((await call<ErrorBody>('POST', `${P}/approvals/${id}/execute`, {}, { persona: 'treasury' })).body).toMatchObject({ error: 'approver_cannot_execute' })
+    expect((await call<ApprovalBody>('POST', `${P}/approvals/${id}/execute`, { reason: 'filled' }, { persona: 'cfo' })).body.state).toBe('executed')
+    expect(await status()).toEqual([[callLeg.id, 'open'], [putLeg.id, 'open']])
+
+    const early = await call<ErrorBody>('POST', `${P}/hedges/${callLeg.id}/close`, { closePrice: 15, closeDate: '2026-11-12' }, { persona: 'treasury' })
+    expect(early.status).toBe(409)
+    expect(early.body.message).toContain(`close the sold leg ${putLeg.id} first`)
+    expect((await call('POST', `${P}/hedges/${putLeg.id}/close`, { closePrice: 4, closeDate: '2026-11-12' }, { persona: 'treasury' })).status).toBe(200)
+    expect((await call('POST', `${P}/hedges/${callLeg.id}/close`, { closePrice: 15, closeDate: '2026-11-12' }, { persona: 'treasury' })).status).toBe(200)
+  })
 })
 
 describe('coefficient edits', () => {

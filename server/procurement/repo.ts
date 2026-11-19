@@ -43,6 +43,7 @@ import {
   type Actor,
   type Alert,
   type AlertKind,
+  type Advice,
   type Approval,
   type ApprovalSubject,
   type AuditVerifyResponse,
@@ -870,6 +871,26 @@ export function upsertHedge(row: Hedge): Hedge {
       }),
   )
   return getHedge(row.id)!
+}
+
+/** Advice on approvals, oldest first (088 proc_advice); one approval's or all. */
+export function listAdvice(f: { approvalId?: number } = {}): Advice[] {
+  const w = new Filter()
+  if (f.approvalId != null) w.add('approval_id = ?', f.approvalId)
+  return getDb()
+    .prepare(`SELECT id, approval_id AS approvalId, persona, stance, note, tag, created_at AS createdAt FROM proc_advice ${w.sql} ORDER BY id`)
+    .all(...w.args) as Advice[]
+}
+
+/** Record advice and mirror it in the audit log (entity 'approval', action 'advise'); the approval itself is untouched. Inside the caller's rules (governance.ts advise). */
+export function insertAdvice(row: Omit<Advice, 'id' | 'createdAt'>, at?: string): Advice {
+  return withTransaction(() => {
+    const id = Number(
+      guarded(() => getDb().prepare(`INSERT INTO proc_advice (approval_id, persona, stance, note, tag${at ? ', created_at' : ''}) VALUES (?, ?, ?, ?, ?${at ? ', ?' : ''})`).run(row.approvalId, row.persona, row.stance, row.note, row.tag, ...(at ? [at] : [])).lastInsertRowid),
+    )
+    auditProc({ entity: 'approval', entityId: String(row.approvalId), action: 'advise', actorPersona: row.persona, reason: row.note, before: null, after: { stance: row.stance }, context: { adviceId: id }, tag: row.tag, at })
+    return listAdvice({ approvalId: row.approvalId }).find((x) => x.id === id)!
+  })
 }
 
 /** Store an option's repriced delta as Black-76 (optionPricer.ts refreshOptionDeltas; market data, not audited). */

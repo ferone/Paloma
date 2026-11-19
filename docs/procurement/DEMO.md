@@ -313,7 +313,7 @@ legs — the `modeled` flags of the corn budget row of 2026-12 (`proc_budgets.co
 |---|---|---|---|
 | 1. Desk submits | Desk (buyer) | The desk submitted #1 when the book was seeded: audit rows #2–#4 of 10 November (create, the contract's submit, the approval's submit). As the maker it may only Withdraw. | Nothing |
 | 2. Head blocked | Head of Procurement | Reject and Escalate, and beside them "Exceeds the Head of Procurement physical limit of ₱320 M (≈ US$5.0 M) — requires CFO". | Nothing; Escalate (optional) adds one audit row |
-| 3. Treasury | Treasury | No action: "Treasury cannot approve a physical purchase". Treasury's ladder is the derivative one: row #2 is closed, so Open hides it. [click] All: row #2, the soybean-meal futures hedge DEMO-HG-0002 (₱283.1M), reads executed, with Treasury's note "Delta cover for Apr–May SBM". [click] Open again. | Nothing |
+| 3. Treasury | Treasury | No action: "Treasury cannot approve a physical purchase". Treasury's ladder is the derivative one: row #2 is closed, so Open hides it. [click] All: row #2, the soybean-meal futures hedge DEMO-HG-0002 (₱283.1M), reads executed: the CFO approved it ("Delta cover for Apr–May SBM") and Treasury executed it, never the same signatory (four-eyes on execution). [click] Open again. | Nothing |
 | 4. CFO approves | CFO | Approve → Reason → Confirm: "Approve recorded for #1 as CFO — the row stays in view with its new state until the filter changes; …"; the state reads approved. | Two audit rows (the contract, the approval) |
 | 5. Executed | Desk (buyer) | Execute → Reason → Confirm: "Execute recorded for #1 as Desk (buyer) — …". The row stays in view under Open, reading executed with "no longer open" beneath it and "No further action: executed" in its actions cell, until the filter changes or you leave the tab; the eyebrow reads 2 open · 6 in total, and the contract opens. | Two audit rows |
 | 6. Chain verified | any | **Audit & policy** → Audit trail: "Chain verified · head …" | Nothing: the server recomputes the chain on every read |
@@ -333,11 +333,11 @@ legs — the `modeled` flags of the corn budget row of 2026-12 (`proc_budgets.co
 
   It goes on the derivative ladder. At the 63.65 budget rate it is about ₱636.5 M (derived: US$10 M × 63.65), above
   Treasury's ₱320 M, so it needs the CFO. In the room: the Head of Procurement has no button (no derivative authority); Treasury reads
-  "Exceeds the Treasury derivative limit of ₱320 M (≈ US$5.0 M) — requires CFO"; the CFO approves; only Treasury
-  executes. `e2e/procurement.spec.ts` runs this flow on the e2e database.
+  "Exceeds the Treasury derivative limit of ₱320 M (≈ US$5.0 M) — requires CFO"; the CFO approves; Treasury
+  executes (the CFO, having approved, cannot: "Approved by CFO: another derivative signatory … executes"). `e2e/procurement.spec.ts` runs this flow on the e2e database.
 
 Figures, all stored and demo: `proc_approvals` (6 rows; #1 `submitted`, `required_tier` `cfo`, notional
-₱903,803,886 and US$14,199,441; #2 `executed`, decided by `treasury`, ₱283,086,340); `proc_audit_log` (34 rows on
+₱903,803,886 and US$14,199,441; #2 `executed`, decided by `cfo`, ₱283,086,340); `proc_audit_log` (34 rows on
 13 November; the walk adds 4, or 5 with the escalation, and more for a card sent in beat 4 or the forward);
 DEMO-HG-0004 (`proc_hedges`: `draft`, `notional_usd` 10,000,000, `doc_threshold_met` 1). The sentences are
 `sentenceFor` in `server/procurement/governance.ts`; the transitions are `TRANSITIONS` in `shared/procurement.ts`;

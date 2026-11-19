@@ -331,7 +331,7 @@ test.describe('procurement', () => {
     await expect(row.getByRole('button', { name: 'Approve' })).toHaveCount(0)
   })
 
-  // Stage 11: the derivative ladder (shared/procurement.ts TRANSITIONS and DEFAULT_DOA). Treasury approves and executes
+  // Stage 11: the derivative ladder (shared/procurement.ts TRANSITIONS and DEFAULT_DOA). Treasury approves, and Treasury, the CFO or the Risk Committee executes (never the approver)
   // derivatives and FX within ₱320 M, the Head of Procurement holds no derivative authority and only the desk submits; the
   // forward's notional sits above Treasury's limit, so the CFO decides and Treasury executes. Every sentence asserted is the
   // server's for the persona, read off GET /approvals/:id in the same test. After the corn flow, so its count of 6 holds.
@@ -395,6 +395,10 @@ test.describe('procurement', () => {
       const deskRefused = await page.request.post(`/api/procurement/approvals/${id}/execute`, { data: { reason: 'e2e: the desk executes physical purchases only' } })
       expect(deskRefused.status()).toBe(403)
       expect(await deskRefused.json()).toMatchObject({ error: 'persona_not_allowed', ladder: 'derivative', message: desk.blocked.execute })
+      // Four-eyes on execution: the CFO approved, so the CFO cannot execute it.
+      const cfoRefused = await page.request.post(`/api/procurement/approvals/${id}/execute`, { headers: { 'X-Persona': 'cfo' }, data: { reason: 'e2e: the approver never executes' } })
+      expect(cfoRefused.status()).toBe(403)
+      expect(await cfoRefused.json()).toMatchObject({ error: 'approver_cannot_execute' })
 
       // Treasury executes through group treasury.
       await pickPersona(page, 'treasury', 'Treasury')

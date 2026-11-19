@@ -36,6 +36,7 @@
 //   and the base-scenario requirements this module needs are resolved here in a few lines.
 import { z } from 'zod'
 import {
+  ADVISORS,
   DEFAULT_PERSONA,
   HEDGE_ROOT_SPECS,
   PERSONAS,
@@ -45,6 +46,7 @@ import {
   TERMINAL_STATES,
   TRANSITIONS,
   allowedActions,
+  canAdvise,
   checkTransition,
   commoditySchema,
   doaLimitPhp,
@@ -57,6 +59,8 @@ import {
   monthsAhead,
   requiredTier,
   usdEquivalent,
+  type Advice,
+  type AdviceStance,
   type Approval,
   type ApprovalLadder,
   type ApprovalSubject,
@@ -97,6 +101,7 @@ import {
   getContract,
   getHedge,
   getSupplier,
+  insertAdvice,
   latestSnapshot,
   listApprovals,
   listContracts,
@@ -556,8 +561,8 @@ function limitCovers(a: Judged, persona: Persona, doa: DoaPolicy): boolean {
 }
 
 /** The hub's TransitionContext of a persona on an approval: maker-checker and `withinLimit` (limit covers the notional AND the persona ranks at or above requiredTier). */
-export function contextFor(a: Judged, persona: Persona, doa: DoaPolicy): TransitionContext {
-  return { ladder: a.ladder, isMaker: persona === a.makerPersona, withinLimit: limitCovers(a, persona, doa) && rankOk(doa.chains[a.ladder], persona, a.requiredTier) }
+export function contextFor(a: Judged & Partial<Pick<Approval, 'state' | 'decidedBy'>>, persona: Persona, doa: DoaPolicy): TransitionContext {
+  return { ladder: a.ladder, isMaker: persona === a.makerPersona, isApprover: a.state === 'approved' && a.decidedBy === persona, withinLimit: limitCovers(a, persona, doa) && rankOk(doa.chains[a.ladder], persona, a.requiredTier) }
 }
 
 /** Escalation: the tier above the acting persona in the ladder's chain, never below the current tier; a breach always goes to breachRoutesTo. */
@@ -587,6 +592,8 @@ function sentenceFor(code: TransitionErrorCode, a: Approval, persona: Persona, a
     }
     case 'maker_checker':
       return 'Approver must differ from the maker'
+    case 'approver_cannot_execute':
+      return `Approved by ${PERSONA_LABEL[persona]}: another derivative signatory (Treasury, CFO or Risk Committee) executes`
     case 'doa_exceeded': {
       if (a.policyBreach) return `Policy breach — requires ${PERSONA_LABEL[a.requiredTier]}`
       if (limitCovers(a, persona, doa)) return `Requires ${PERSONA_LABEL[a.requiredTier]}`
@@ -605,6 +612,7 @@ function transitionError(code: TransitionErrorCode, a: Approval, persona: Person
     case 'persona_not_allowed':
       return new GovernanceError(403, code, message, { persona, ladder: a.ladder })
     case 'maker_checker':
+    case 'approver_cannot_execute':
       return new GovernanceError(403, code, message)
     case 'doa_exceeded': {
       const limitPhp = doaLimitPhp(doa, a.ladder, persona)
@@ -618,6 +626,12 @@ interface SideEffect {
   subjectId: string
   from: string
   to: string
+}
+
+/** The hedge and every other leg of its structure (a collar's call and put), the subject first; the hedge alone when it has no structure. */
+export function structureLegs(h: Hedge): Hedge[] {
+  if (h.structureId == null) return [h]
+  return [h, ...listHedges().filter((x) => x.structureId === h.structureId && x.id !== h.id)]
 }
 
 /** The subject's status must agree with the approval before it moves (a contract cancelled by hand cannot be executed). */
@@ -642,10 +656,14 @@ function applySideEffect(a: Approval, action: ProcAction, persona: Persona, reas
   if (a.subjectType === 'hedge') {
     const h = getHedge(a.subjectId)
     if (!h) throw notFound('hedge', a.subjectId)
-    expectSubjectStatus(a, action, h.status, move.from)
-    const approvalId = linked ? a.id : h.approvalId
-    upsertHedge({ ...h, status: move.to, approvalId })
-    auditProc({ entity: 'hedge', entityId: h.id, action, actorPersona: persona, reason, before: { status: h.status, approvalId: h.approvalId }, after: { status: move.to, approvalId }, context: { approvalId: a.id, executedVia: h.executedVia }, tag: h.tag, at })
+    // Every leg of a structure moves with the approval, or none does: each leg's status is checked before any is written.
+    const legs = structureLegs(h)
+    for (const leg of legs) expectSubjectStatus(a, action, leg.status, move.from)
+    for (const leg of legs) {
+      const approvalId = linked ? a.id : leg.approvalId
+      upsertHedge({ ...leg, status: move.to, approvalId })
+      auditProc({ entity: 'hedge', entityId: leg.id, action, actorPersona: persona, reason, before: { status: leg.status, approvalId: leg.approvalId }, after: { status: move.to, approvalId }, context: { approvalId: a.id, executedVia: leg.executedVia, ...(leg.structureId ? { structureId: leg.structureId } : {}) }, tag: leg.tag, at })
+    }
     return { subjectType: 'hedge', subjectId: h.id, from: h.status, to: move.to }
   }
   return null
@@ -703,6 +721,11 @@ export function submit(input: ApprovalCreateInput, persona: Persona, fx: Governa
     const subject = loadSubject({ subjectType: input.subjectType, subjectId: input.subjectId, evidence })
     if ((subject.type === 'contract' || subject.type === 'hedge') && subject.row.status !== 'draft') {
       throw new GovernanceError(409, 'invalid_transition', `${subject.type} ${subject.id} is ${subject.row.status}, not draft`, { from: subject.row.status, action: 'submit' })
+    }
+    // A structure (a collar) is governed as one unit through its bought leg: the sold leg is never a subject of its own.
+    if (subject.type === 'hedge' && subject.row.structureId != null && subject.row.side === 'sell') {
+      const lead = structureLegs(subject.row).find((l) => l.side === 'buy')
+      throw new GovernanceError(409, 'invalid_transition', `hedge ${subject.id} is the sold leg of ${subject.row.structureKind ?? 'structure'} ${subject.row.structureId}: submit the structure by its bought leg${lead ? ` ${lead.id}` : ''}`, { from: subject.row.status, action: 'submit' })
     }
     const open = listApprovals({ subjectType: input.subjectType, subjectId: input.subjectId }).find((x) => !TERMINAL_STATES.includes(x.state))
     if (open) throw new GovernanceError(409, 'invalid_transition', `approval #${open.id} (${open.state}) is already open for ${input.subjectType} ${input.subjectId}`, { from: open.state, action: 'submit' })
@@ -796,6 +819,24 @@ export function allowedActionsFor(a: Approval, persona: Persona, fx?: Governance
 /** Why the persona cannot perform the action on the approval, as the sentence the UI shows; null when allowed. */
 export function blockedReasonFor(a: Approval, persona: Persona, action: ProcAction, fx?: GovernanceFx): string | null {
   return actionsFor(a, persona, fx).blocked[action] ?? null
+}
+
+/**
+ * Advice on an approval (POST /approvals/:id/advice): a persona without authority on the ladder — the
+ * Head of Procurement on a derivative — records a stance and a note while the decision is open. The
+ * approval never moves; the advice is stored and mirrored in the audit log. 404 without the approval;
+ * 403 persona_not_allowed for a persona that may not advise on the ladder; 409 invalid_transition once
+ * the decision is closed (approved, rejected, executed…).
+ */
+export function advise(id: number, persona: Persona, body: { stance: AdviceStance; note: string }, opts: Pick<GovernanceOptions, 'at'> = {}): Advice {
+  ensureProcurement()
+  const a = getApproval(id)
+  if (!a) throw notFound('approval', String(id))
+  if (!ADVISORS[a.ladder].includes(persona)) {
+    throw new GovernanceError(403, 'persona_not_allowed', `${PERSONA_LABEL[persona]} does not advise on ${SUBJECT_PHRASE[a.ladder]}${ADVISORS[a.ladder].length ? ` (advice comes from ${ADVISORS[a.ladder].map((p) => PERSONA_LABEL[p]).join(', ')})` : ''}`, { persona, ladder: a.ladder })
+  }
+  if (!canAdvise(persona, a.ladder, a.state)) throw new GovernanceError(409, 'invalid_transition', `Advice is taken while the decision is open (submitted or escalated); approval #${a.id} is ${a.state}`, { from: a.state, action: 'advise' })
+  return insertAdvice({ approvalId: a.id, persona, stance: body.stance, note: body.note, tag: a.tag }, opts.at)
 }
 
 /** GET /persona: the asserted persona, its limits per ladder and the actions it could take per state (within limit, not the maker, either ladder); never authenticated. */

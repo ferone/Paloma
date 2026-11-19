@@ -1,16 +1,16 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react'
-import { Link } from 'react-router-dom'
-import { PERSONAS, PERSONA_LABEL, PERSONA_SHORT, PRICE_BASIS_LABEL, PROC_COMMODITIES, PROC_COMMODITY_IDS, businessUnit, commoditiesForAsset, type Persona, type ProcAction, type ProcCommodityId } from '@shared/procurement'
+import { Link, useSearchParams } from 'react-router-dom'
+import { PERSONAS, PERSONA_LABEL, PERSONA_SHORT, PRICE_BASIS_LABEL, PROC_COMMODITIES, PROC_COMMODITY_IDS, businessUnit, commoditiesForAsset, type Advice, type AdviceStance, type Persona, type ProcAction, type ProcCommodityId } from '@shared/procurement'
 import type { ApprovalRow, AssetId, AuditRow, BasisSeries, BookView, ContractRow, CoverageCell, HedgeRow, MtmRow, PolicyView, PoolCoverage, SupplierRow } from '@shared/procurement-views'
 import { UNIVERSE } from '@shared/universe'
 import { PersonaPicker } from '../../../app/PersonaPicker'
 import { ChartLegend, CoverageLadder, TimeSeriesChart, Waterfall, monthLabel } from '../../../charts'
 import { fmtDate, fmtDateTime, fmtKt, fmtNum, fmtPct, fmtPhpCompact, fmtPhpCompactSigned, fmtTonnes, fmtUsdCompact } from '../../../design/format'
 import { PALETTE, signColor } from '../../../design/tokens'
-import { Button, Chip, DataTable, EmptyState, ErrorNote, Field, HelpTip, Panel, Segmented, Select, Stat, Textarea, type Column } from '../../../ui'
+import { Button, Chip, DataTable, EmptyState, ErrorNote, Field, HelpTip, Panel, Segmented, Select, Stat, Textarea, type ChipTone, type Column } from '../../../ui'
 import type { BookScreen } from '../../assistant/summaries-procurement'
 import { RULES, ceilingLines } from '../../settings/procurement-policy'
-import { procErrorMessage, useTransition as useApprovalTransition } from '../api'
+import { procErrorMessage, useAdvise, useTransition as useApprovalTransition } from '../api'
 import { FigureChip, ModeledFigure } from '../components/ModeledFigure'
 import {
   APPROVAL_ACTION_LABEL,
@@ -810,9 +810,67 @@ function PendingForm({ row, action, persona, onDone, onCancel }: { row: Approval
   )
 }
 
+const STANCE_OPTIONS: readonly { value: AdviceStance; label: string }[] = [
+  { value: 'support', label: 'Support' },
+  { value: 'oppose', label: 'Oppose' },
+  { value: 'note', label: 'Note' },
+]
+
+const STANCE_TONE: Record<AdviceStance, ChipTone> = { support: 'strong', oppose: 'avoid', note: 'neutral' }
+
+/** The Head of Procurement's advice on an open derivative: a stance and a note, stored and audited; the approval does not move. */
+function AdviseForm({ row, persona, onDone, onCancel }: { row: ApprovalRow; persona: Persona; onDone: (text: string) => void; onCancel: () => void }) {
+  const [stance, setStance] = useState<AdviceStance>('support')
+  const [note, setNote] = useState('')
+  const advise = useAdvise()
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (!note.trim() || advise.isPending) return
+    advise.mutate({ id: row.id, stance, note: note.trim() }, { onSuccess: () => onDone(`Advice (${stance}) recorded on #${row.id} as ${PERSONA_LABEL[persona]}: the decision stays with the derivative signatories.`) })
+  }
+  return (
+    <form onSubmit={submit} aria-label={`Advise on approval #${row.id}`} className="mt-4 space-y-3 rounded-md border border-border bg-surface-2/50 p-3">
+      <p className="text-xs">
+        <span className="font-medium text-foreground">Advise on #{row.id}</span>
+        <span className="text-muted"> · {row.title} · as {PERSONA_LABEL[persona]} (no derivative authority: advice only)</span>
+      </p>
+      <Segmented ariaLabel="Stance" value={stance} options={STANCE_OPTIONS} onChange={setStance} />
+      <Field label="Note" hint="Required: shown to the approvers and recorded on the audit trail">
+        <Textarea aria-label="Note" autoFocus rows={2} className="min-h-0" value={note} onChange={(e) => setNote(e.target.value)} disabled={advise.isPending} placeholder="What the physical side knows: cover already fixed, timing, supplier terms" />
+      </Field>
+      {advise.error != null && <ErrorNote error={new Error(procErrorMessage(advise.error))} />}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="submit" variant="primary" size="sm" disabled={!note.trim() || advise.isPending}>
+          Record advice
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onCancel} disabled={advise.isPending}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  )
+}
+
+/** The advice given on an approval, oldest first: persona, stance and note. */
+function AdviceList({ advice }: { advice: readonly Advice[] }) {
+  if (!advice.length) return null
+  return (
+    <ul className="mt-1 space-y-0.5 text-2xs text-muted">
+      {advice.map((a) => (
+        <li key={a.id} className="flex flex-wrap items-center gap-1.5">
+          <Chip tone={STANCE_TONE[a.stance]}>{`${PERSONA_SHORT[a.persona]} · ${a.stance}`}</Chip>
+          <span>{a.note}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 export function ApprovalsTab({ view, persona, onScreen }: { view: BookView; persona: Persona; onScreen?: (s: BookScreen) => void }) {
-  const [filter, setFilter] = useState<ApprovalFilter>('open')
-  const [pending, setPending] = useState<{ row: ApprovalRow; action: ProcAction } | null>(null)
+  // ?filter=mine (the Overview's "Waiting on you" link) opens the queue on what waits on the persona.
+  const [params] = useSearchParams()
+  const [filter, setFilter] = useState<ApprovalFilter>(() => (APPROVAL_FILTERS.some((f) => f.value === params.get('filter')) ? (params.get('filter') as ApprovalFilter) : 'open'))
+  const [pending, setPending] = useState<{ row: ApprovalRow; action: ProcAction | 'advise' } | null>(null)
   const [done, setDone] = useState<string | null>(null)
   // The rows the persona acted on stay in view under the filter, with the state the server now serves, until the filter
   // changes or the page reloads. `acting` is the row of a form opened under this filter: it stays too (the refetch can
@@ -821,7 +879,7 @@ export function ApprovalsTab({ view, persona, onScreen }: { view: BookView; pers
   const [stick, setStick] = useState<{ kept: ReadonlySet<number>; acting: number | null }>(() => ({ kept: new Set(), acting: null }))
   const openerRef = useRef<HTMLElement | null>(null)
   const statusRef = useRef<HTMLParagraphElement>(null)
-  const inFilter = new Set(filterApprovals(view.approvals, filter).map((r) => r.id))
+  const inFilter = new Set(filterApprovals(view.approvals, filter, view.persona).map((r) => r.id))
   const rows = view.approvals.filter((r) => inFilter.has(r.id) || stick.kept.has(r.id) || stick.acting === r.id)
   // The page publishes what the queue shows to the assistant (A7): the filter and the rows kept in view beside it.
   const keptKey = [...stick.kept, ...(stick.acting != null ? [stick.acting] : [])].sort((a, b) => a - b).join(',')
@@ -837,7 +895,7 @@ export function ApprovalsTab({ view, persona, onScreen }: { view: BookView; pers
     setFilter(f)
     setStick({ kept: new Set(), acting: null })
   }
-  const start = (row: ApprovalRow, action: ProcAction, opener: HTMLElement) => {
+  const start = (row: ApprovalRow, action: ProcAction | 'advise', opener: HTMLElement) => {
     openerRef.current = opener
     setDone(null)
     setPending({ row, action })
@@ -877,6 +935,7 @@ export function ApprovalsTab({ view, persona, onScreen }: { view: BookView; pers
               {r.decisionNote}
             </p>
           )}
+          <AdviceList advice={r.advice ?? []} />
           <EvidenceDetails row={r} />
         </div>
       ),
@@ -915,19 +974,31 @@ export function ApprovalsTab({ view, persona, onScreen }: { view: BookView; pers
       header: 'Actions',
       cell: (r) => {
         // Gated on the persona the server answered for (view.persona): the blocked map was computed for it, not for a picker value still refreshing.
-        const note = actionNote(r, canEverApprove(chains, r.ladder, view.persona)) ?? (r.allowedActions.length ? null : 'No action for this persona')
+        const canAdvise = r.canAdvise === true
+        const advised = (r.advice ?? []).some((x) => x.persona === view.persona)
+        const note = canAdvise
+          ? advised
+            ? 'Advice recorded; the decision rests with the derivative signatories'
+            : 'Advice asked: no derivative authority'
+          : (actionNote(r, canEverApprove(chains, r.ladder, view.persona)) ?? (r.allowedActions.length ? null : 'No action for this persona'))
+        const buttons = r.allowedActions.length > 0 || canAdvise
         return (
           <span className="block max-w-[16rem]">
-            {r.allowedActions.length > 0 && (
+            {buttons && (
               <span className="flex flex-wrap gap-1">
                 {r.allowedActions.map((a) => (
                   <Button key={a} size="sm" variant={a === 'approve' ? 'primary' : a === 'reject' ? 'danger' : 'secondary'} onClick={(e) => start(r, a, e.currentTarget)}>
                     {APPROVAL_ACTION_LABEL[a]}
                   </Button>
                 ))}
+                {canAdvise && (
+                  <Button size="sm" variant={advised ? 'ghost' : 'secondary'} onClick={(e) => start(r, 'advise', e.currentTarget)}>
+                    {advised ? 'Advise again' : 'Advise'}
+                  </Button>
+                )}
               </span>
             )}
-            {note && <span className={`block text-2xs text-muted ${r.allowedActions.length ? 'mt-1' : ''}`}>{note}</span>}
+            {note && <span className={`block text-2xs text-muted ${buttons ? 'mt-1' : ''}`}>{note}</span>}
           </span>
         )
       },
@@ -947,13 +1018,18 @@ export function ApprovalsTab({ view, persona, onScreen }: { view: BookView; pers
           {persona !== view.persona && ' · refreshing the actions for the new persona…'}
         </span>
       </div>
-      <DataTable columns={columns} rows={rows} rowKey={(r) => String(r.id)} initialSort={{ key: 'id', dir: 'desc' }} caption="Approvals queue" empty={filter === 'open' ? 'No open items for this filter.' : 'No items.'} />
+      <DataTable columns={columns} rows={rows} rowKey={(r) => String(r.id)} initialSort={{ key: 'id', dir: 'desc' }} caption="Approvals queue" empty={filter === 'mine' ? `Nothing waits on ${PERSONA_LABEL[view.persona]}.` : filter === 'open' ? 'No open items for this filter.' : 'No items.'} />
       <p className="mt-3 text-2xs text-muted">The UI hides buttons the persona may not use; the server enforces transitions, DOA routing and maker-checker regardless.</p>
       {/* A permanent live region (announced reliably because it exists before its text) and the focus landing after a confirmed action. */}
       <p ref={statusRef} role="status" tabIndex={-1} className={done ? 'mt-3 text-xs text-pos-text outline-none' : 'sr-only'}>
         {done}
       </p>
-      {pending && <PendingForm key={`${pending.row.id}-${pending.action}`} row={pending.row} action={pending.action} persona={persona} onDone={(text) => finish(pending.row.id, text)} onCancel={cancel} />}
+      {pending &&
+        (pending.action === 'advise' ? (
+          <AdviseForm key={`${pending.row.id}-advise`} row={pending.row} persona={persona} onDone={(text) => finish(pending.row.id, text)} onCancel={cancel} />
+        ) : (
+          <PendingForm key={`${pending.row.id}-${pending.action}`} row={pending.row} action={pending.action} persona={persona} onDone={(text) => finish(pending.row.id, text)} onCancel={cancel} />
+        ))}
     </Panel>
   )
 }

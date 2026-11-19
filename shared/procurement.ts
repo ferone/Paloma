@@ -401,6 +401,8 @@ export interface Transition {
   requiresWithinLimit?: boolean
   /** Maker-checker: the actor must differ from the maker. */
   requiresNotMaker?: boolean
+  /** Four-eyes on execution: the actor must differ from the persona that approved (decidedBy). */
+  requiresNotApprover?: boolean
 }
 
 export const TRANSITIONS: Record<ProcState, Transition[]> = {
@@ -425,7 +427,8 @@ export const TRANSITIONS: Record<ProcState, Transition[]> = {
   ],
   approved: [
     { action: 'execute', to: 'executed', personas: ['desk'], ladders: ['physical'] },
-    { action: 'execute', to: 'executed', personas: ['treasury'], ladders: ['derivative'] },
+    // A derivative is executed by Treasury, the CFO or the Risk Committee, never by the persona that approved it.
+    { action: 'execute', to: 'executed', personas: ['treasury', 'cfo', 'risk_committee'], ladders: ['derivative'], requiresNotApprover: true },
     { action: 'supersede', to: 'superseded', personas: ['head_procurement', 'cfo'], ladders: ['physical'] },
     { action: 'supersede', to: 'superseded', personas: ['treasury', 'cfo'], ladders: ['derivative'] },
   ],
@@ -489,19 +492,26 @@ export interface TransitionContext {
   isMaker: boolean
   /** The acting persona's limit on the ladder covers the notional (or the item is not sized). */
   withinLimit: boolean
+  /** The acting persona approved the item (four-eyes on execution); false when omitted. */
+  isApprover?: boolean
 }
 
 /** Transitions a persona may perform from a state, given the subject's ladder and the maker/limit facts. */
 export function allowedActions(state: ProcState, persona: Persona, ctx: TransitionContext): Transition[] {
   return TRANSITIONS[state].filter(
-    (t) => t.personas.includes(persona) && (!t.ladders || t.ladders.includes(ctx.ladder)) && (!t.requiresNotMaker || !ctx.isMaker) && (!t.requiresWithinLimit || ctx.withinLimit),
+    (t) =>
+      t.personas.includes(persona) &&
+      (!t.ladders || t.ladders.includes(ctx.ladder)) &&
+      (!t.requiresNotMaker || !ctx.isMaker) &&
+      (!t.requiresNotApprover || !ctx.isApprover) &&
+      (!t.requiresWithinLimit || ctx.withinLimit),
   )
 }
 
 /** Error codes of the procurement API (besides zod 400s, 401 admin_required and 403 module_disabled). */
-export const PROC_ERROR_CODES = ['invalid_transition', 'persona_not_allowed', 'maker_checker', 'doa_exceeded', 'invalid_persona', 'no_reference_price'] as const
+export const PROC_ERROR_CODES = ['invalid_transition', 'persona_not_allowed', 'maker_checker', 'approver_cannot_execute', 'doa_exceeded', 'invalid_persona', 'no_reference_price'] as const
 export type ProcErrorCode = (typeof PROC_ERROR_CODES)[number]
-export type TransitionErrorCode = Extract<ProcErrorCode, 'invalid_transition' | 'persona_not_allowed' | 'maker_checker' | 'doa_exceeded'>
+export type TransitionErrorCode = Extract<ProcErrorCode, 'invalid_transition' | 'persona_not_allowed' | 'maker_checker' | 'approver_cannot_execute' | 'doa_exceeded'>
 
 /** Why a transition is refused: the first failing rule, in the order the server reports them. */
 export function checkTransition(state: ProcState, action: ProcAction, persona: Persona, ctx: TransitionContext): { ok: true; transition: Transition } | { ok: false; error: TransitionErrorCode } {
@@ -511,6 +521,7 @@ export function checkTransition(state: ProcState, action: ProcAction, persona: P
   if (forPersona.length === 0) return { ok: false, error: 'persona_not_allowed' }
   const t = forPersona[0]
   if (t.requiresNotMaker && ctx.isMaker) return { ok: false, error: 'maker_checker' }
+  if (t.requiresNotApprover && ctx.isApprover) return { ok: false, error: 'approver_cannot_execute' }
   if (t.requiresWithinLimit && !ctx.withinLimit) return { ok: false, error: 'doa_exceeded' }
   return { ok: true, transition: t }
 }
@@ -1485,7 +1496,7 @@ export interface ProcAuditEntry {
   id: number
   entity: string
   entityId: string
-  action: ProcAction | 'create' | 'update' | 'override' | 'revert' | 'policy_update' | 'seed'
+  action: ProcAction | 'create' | 'update' | 'override' | 'revert' | 'policy_update' | 'seed' | 'advise'
   actorPersona: Actor
   actorNote: string | null
   reason: string | null
@@ -1887,6 +1898,37 @@ export const collarInputSchema = z
   .refine((c) => Math.abs(c.linkedMonths.reduce((s, m) => s + m.share, 0) - 1) <= SHARE_EPS, { message: 'linkedMonths shares must sum to 1' })
 export type CollarInput = z.output<typeof collarInputSchema>
 
+/** The stance of advice on an approval (088 proc_advice). */
+export const ADVICE_STANCES = ['support', 'oppose', 'note'] as const
+export type AdviceStance = (typeof ADVICE_STANCES)[number]
+
+/** Advice a persona without authority on the ladder gives on an approval; it never moves the approval. */
+export interface Advice {
+  id: number
+  approvalId: number
+  persona: Persona
+  stance: AdviceStance
+  note: string
+  createdAt: string
+  tag: 'live' | 'DEMO'
+}
+
+/** Who may advise on which ladder: the Head of Procurement (the Procurement Director) on derivatives, where it holds no authority. */
+export const ADVISORS: Record<ApprovalLadder, readonly Persona[]> = { physical: [], derivative: ['head_procurement'] }
+/** States an approval takes advice in: while a decision is still open. */
+export const ADVICE_STATES: readonly ProcState[] = ['submitted', 'escalated']
+
+/** May the persona advise on an approval on this ladder in this state? */
+export function canAdvise(persona: Persona, ladder: ApprovalLadder, state: ProcState): boolean {
+  return ADVISORS[ladder].includes(persona) && ADVICE_STATES.includes(state)
+}
+
+/** POST /approvals/:id/advice (persona from the header). */
+export const adviceSchema = z.object({
+  stance: z.enum(ADVICE_STANCES),
+  note: z.string().trim().min(1).max(1000),
+})
+
 export const approvalCreateSchema = z.object({
   subjectType: z.enum(APPROVAL_SUBJECTS),
   subjectId: z.string().min(1),
@@ -2085,7 +2127,8 @@ export interface DecisionBacktest {
 export type ProcErrorBody =
   | { error: 'doa_exceeded'; requiredTier: Persona; limitPhp: number | null; limitUsd: number | null; ladder: ApprovalLadder }
   | { error: 'maker_checker' }
-  | { error: 'invalid_transition'; from: ProcState; action: ProcAction }
+  | { error: 'approver_cannot_execute'; message?: string }
+  | { error: 'invalid_transition'; from: ProcState; action: ProcAction | 'advise' }
   | { error: 'persona_not_allowed' }
   | { error: 'invalid_persona'; allowed: readonly Persona[] }
   | { error: 'no_reference_price'; message: string }

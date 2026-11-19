@@ -640,7 +640,7 @@ describe('Book · Audit & policy', () => {
     expect(await screen.findByText('Audit trail')).toBeInTheDocument()
     // each panel takes its own height: the audit trail never stretches to the policy's
     expect(screen.getByText('Audit trail').closest('section')!.parentElement).toHaveClass('items-start')
-    expect(screen.getByText('Chain verified · head …e99f2c')).toBeInTheDocument()
+    expect(screen.getByText('Chain verified · head …a460e6')).toBeInTheDocument()
     const items = screen.getAllByRole('listitem')
     expect(items.length).toBeGreaterThanOrEqual(book.audit.rows.length)
     expect(items[0]).toHaveTextContent('#7')

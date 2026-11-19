@@ -8,6 +8,8 @@ import {
   LADDER_LABEL,
   PERSONA_LABEL,
   PROC_ERROR_CODES,
+  type Advice,
+  type AdviceStance,
   type AuditVerifyResponse,
   type BudgetRow,
   type CoverageResponse,
@@ -266,6 +268,21 @@ export function useTransition() {
   })
 }
 
+export interface AdviceInput {
+  id: number
+  stance: AdviceStance
+  note: string
+}
+
+/** POST /approvals/:id/advice: the Head of Procurement's stance on an open derivative; the approval does not move. */
+export function useAdvise() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async ({ id, stance, note }: AdviceInput) => (await api.post<{ advice: Advice; approval: ApprovalRow }>(url(`${PROC_VIEW_PATHS.approvals}/${id}/advice`), { stance, note })).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: procKeys.all }),
+  })
+}
+
 export function useSavePolicy() {
   const qc = useQueryClient()
   return useMutation({
@@ -358,6 +375,8 @@ export function procErrorMessage(err: unknown): string {
       }
       case 'maker_checker':
         return 'The approver must differ from the maker (maker-checker)'
+      case 'approver_cannot_execute':
+        return body.message ?? 'The persona that approved cannot execute it: another derivative signatory (Treasury, CFO or Risk Committee) executes'
       case 'invalid_transition':
         return `Cannot ${body.action} ${article(body.from)} ${body.from} item`
       case 'persona_not_allowed':

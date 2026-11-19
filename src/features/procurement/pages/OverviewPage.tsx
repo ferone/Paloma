@@ -15,6 +15,7 @@ import { procurementOverviewSummary } from '../../assistant/summaries-procuremen
 import { procErrorMessage, useProcOverview } from '../api'
 import { ModeledFigure } from '../components/ModeledFigure'
 import * as h from './overview-helpers'
+import { DeskPanel } from '../components/DeskPanel'
 import { AlertsPanel, FxPanel, RegimePanel } from './overview-panels'
 
 // The CFO cockpit: one table row per commodity asset (its requirement lines as sub-rows when it
@@ -61,6 +62,7 @@ export default function OverviewPage() {
         )}
         <Link to="/procurement/report" className="ml-auto text-foreground hover:text-brand">Committee report →</Link>
       </div>
+      <DeskPanel />
       {view.rows.length === 0 ? (
         <Panel provenance={view.provenance}>
           <EmptyState title="No procurement requirements are loaded">

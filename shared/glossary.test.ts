@@ -117,15 +117,15 @@ describe('glossary', () => {
     // confidence counts supporting evidence CHIPS (the five signals, coverage, substitution), not signals (recommend.ts)
     expect(glossaryEntry('action-rule').body).toContain('high needs three supporting evidence chips (the coverage and substitution chips count)')
     expect(glossaryEntry('action-rule').body).not.toContain('three supporting signals')
-    // the desk submits every request, on both ladders; it executes physical, Treasury derivative and FX legs (TRANSITIONS)
+    // the desk submits every request, on both ladders; it executes physical; Treasury, the CFO or the Risk Committee — never the approver — derivative and FX legs (TRANSITIONS)
     const submit = TRANSITIONS.draft.find((t) => t.action === 'submit')!
     expect(submit.personas).toEqual(['desk'])
     expect(submit.ladders).toBeUndefined()
     expect(TRANSITIONS.approved.filter((t) => t.action === 'execute').map((t) => [t.personas, t.ladders])).toEqual([
       [['desk'], ['physical']],
-      [['treasury'], ['derivative']],
+      [['treasury', 'cfo', 'risk_committee'], ['derivative']],
     ])
-    expect(glossaryEntry('persona-doa').body).toContain('The desk drafts and submits every request and executes physical purchases; Treasury approves and executes derivative and FX legs; no one else executes.')
+    expect(glossaryEntry('persona-doa').body).toContain('The desk drafts and submits every request and executes physical purchases. Derivative and FX legs are approved on the derivative ladder and executed by Treasury, the CFO or the Risk Committee, never by the persona that approved them (four-eyes)')
     // positioning: barley (malt) has no COT market; ethanol and molasses no free price series (strategy/cot.ts, skillGate.ts lineReference)
     expect(UNIVERSE[PROC_COMMODITIES.malt.asset].cot).toBeNull()
     expect(PROC_COMMODITIES.ethanol.priceBasis).toBe('none')

@@ -22,10 +22,10 @@ errors with the sentence the UI shows. Nothing is enforced in the browser.
 | Persona | Label | Role |
 |---|---|---|
 | `desk` | Desk (buyer) | Drafts and submits requests, withdraws them, executes approved **physical** purchases. The default when no header is sent. |
-| `head_procurement` | Head of Procurement | Approves, rejects, escalates and supersedes physical requests within the physical limit. No derivative authority. |
+| `head_procurement` | Head of Procurement (the Procurement Director) | Approves, rejects, escalates and supersedes physical requests within the physical limit. No derivative authority: on a derivative proposal it **advises** (support, oppose or a note, `POST /approvals/:id/advice`), which never moves the approval. |
 | `treasury` | Treasury | Approves, rejects, escalates, supersedes and **executes derivative and FX legs** within the derivative limit. No physical authority. |
-| `cfo` | CFO | Both ladders, within the CFO limit; may escalate to the Risk Committee. |
-| `risk_committee` | Risk Committee | Unlimited on both ladders; the destination of every policy breach. |
+| `cfo` | CFO | Both ladders, within the CFO limit; may escalate to the Risk Committee; **executes derivative and FX legs** it did not approve. |
+| `risk_committee` | Risk Committee | Unlimited on both ladders; the destination of every policy breach; **executes derivative and FX legs** it did not approve. |
 
 Why Treasury: the group's derivatives and FX are "executed through SMC" group treasury, and
 `Hedge.executedVia` defaults to `SMC`. The desk never trades a derivative; Treasury never buys
@@ -75,7 +75,8 @@ required tier.
 ## 4. The transition table
 
 `TRANSITIONS` in `shared/procurement.ts`; `checkTransition` names the first failing rule in this
-order: no such transition from the state → the persona may not take it → maker-checker → limit.
+order: no such transition from the state → the persona may not take it → maker-checker → four-eyes on
+execution → limit.
 
 | From | Action | To | Physical ladder | Derivative ladder | Rules |
 |---|---|---|---|---|---|
@@ -89,7 +90,7 @@ order: no such transition from the state → the persona may not take it → mak
 | escalated | reject | rejected | cfo, risk_committee | cfo, risk_committee | not the maker |
 | escalated | escalate | escalated | cfo | cfo | — |
 | escalated | withdraw | withdrawn | desk | desk | — |
-| approved | execute | executed | desk | treasury | — |
+| approved | execute | executed | desk | treasury, cfo, risk_committee | derivative: not the approver |
 | approved | supersede | superseded | head_procurement, cfo | treasury, cfo | — |
 
 `rejected`, `withdrawn`, `executed` and `superseded` are terminal.
@@ -109,6 +110,12 @@ API only the desk can submit, so the maker is the desk in every live flow and th
 earlier as `persona_not_allowed`; the rule is enforced on the stored maker regardless, so an
 approval created with another maker (a seeded or imported row) cannot be decided by that persona.
 In the demo this compares persona labels, nothing more (see section 10).
+
+**Four-eyes on execution (derivative ladder).** `execute` of a derivative or FX leg requires the
+acting persona to differ from the one that approved it (`decidedBy`): a hedge Treasury approved is
+executed by the CFO or the Risk Committee, one the CFO approved by Treasury or the Risk Committee.
+The refusal is `403 approver_cannot_execute`, "Approved by Treasury: another derivative signatory
+(Treasury, CFO or Risk Committee) executes". A physical purchase is executed by the desk as before.
 
 ## 6. Escalation
 
@@ -140,6 +147,7 @@ Risk Committee and is written into the evidence with its reasons.
 | 400 | zod | A malformed body or as-of date | the schema issues |
 | 403 | `persona_not_allowed` | The persona may not take the action on this ladder | "Only the desk can submit" · "Treasury cannot approve a physical purchase" · "Escalated — requires CFO" |
 | 403 | `maker_checker` | Approver is the maker | "Approver must differ from the maker" |
+| 403 | `approver_cannot_execute` | The persona that approved a derivative tries to execute it | "Approved by Treasury: another derivative signatory (Treasury, CFO or Risk Committee) executes" |
 | 403 | `doa_exceeded` | Limit does not cover, or rank below the required tier; carries `requiredTier`, `limitPhp`, `limitUsd`, `ladder` | "Exceeds the Head of Procurement physical limit of ₱320 M (≈ US$5.0 M) — requires CFO" (the USD figure at the 63.65 budget rate, the one tick governance sizes with — `fx.ts governanceFx`, the same the ladder table above uses) · "Requires CFO" (the limit covers but the tier sits above) · "Policy breach — requires Risk Committee" |
 | 404 | `not_found` | No such approval or subject | — |
 | 409 | `invalid_transition` | No such transition from the state, the subject disagrees, an open approval already exists | "Execute is not available from submitted" |
@@ -228,7 +236,7 @@ server with `MODULES=procurement DB_PATH=data/demo.db npm run dev:server`; the A
 5. **The desk executes** (2:10).
    `POST /api/procurement/approvals/1/execute` with `X-Persona: desk` → `200`,
    `state: executed`; the contract is now `open` and counts in the April 2027 coverage cell. Two
-   more audit rows. (A hedge would be executed by `treasury`, not the desk.)
+   more audit rows. (A hedge would be executed by Treasury, the CFO or the Risk Committee — whichever did not approve it — never the desk.)
 6. **The chain** (2:30).
    `GET /api/procurement/audit/verify` → `{ "ok": true, "rows": N, "brokenAt": null, "head":
    "<sha256>" }`. The flow added five rows to the seeded chain (escalate 1, approve 2, execute 2);

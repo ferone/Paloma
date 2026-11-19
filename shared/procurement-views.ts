@@ -36,6 +36,7 @@ import {
   type AlertKind,
   type AlertSeverity,
   type ApprovalLadder,
+  type Advice,
   type ApprovalSubject,
   type AuditVerifyResponse,
   type BusinessUnitId,
@@ -837,6 +838,10 @@ export interface ApprovalRow {
   allowedActions: ProcAction[]
   blockedReason: string | null
   tag: 'live' | 'DEMO'
+  /** Advice given on the approval, oldest first (options program Stage 3); absent from an older server. */
+  advice?: Advice[]
+  /** The asserted persona may advise on it now (the Head of Procurement on an open derivative). */
+  canAdvise?: boolean
 }
 
 export interface ApprovalListView extends PersonaStamp {

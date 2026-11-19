@@ -517,7 +517,7 @@ describe('procurement page summaries (pure)', () => {
     const refused = { ...book, approvals: book.approvals.map((a) => (a.state === 'executed' ? { ...a, blockedReason: 'Approve is not available from executed' } : a)) }
     const all = bookSummary(refused, 'approvals', { tab: 'approvals', filter: 'all', kept: [] }).summary
     expect(all).toContain('Approvals on screen: filter All, 7 of 7 rows, newest first; actions as Desk (buyer).')
-    expect(all).toContain('- #2 SBM ZMN27 futures, buy 150 lots (13,608 t), Apr–May 2027 — executed, derivative, ₱286.4M ($4.5M), 13.6 kt, window 01 Apr 2027 → 31 May 2027, requires Treasury, maker Desk (buyer), decided by Treasury; Treasury: "Executed through SMC treasury at 296.50"; closed (executed), no action.')
+    expect(all).toContain('- #2 SBM ZMN27 futures, buy 150 lots (13,608 t), Apr–May 2027 — executed, derivative, ₱286.4M ($4.5M), 13.6 kt, window 01 Apr 2027 → 31 May 2027, requires Treasury, maker Desk (buyer), decided by CFO; CFO: "Delta cover for Apr–May SBM"; closed (executed), no action.')
     expect(all).toContain('closed (rejected), no action.')
     expect(all).toContain('closed (withdrawn), no action.')
     expect(all).not.toMatch(/not available from|no further transitions/)

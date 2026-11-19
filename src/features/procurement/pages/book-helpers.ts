@@ -31,6 +31,7 @@ import {
   type ProcState,
   type RequirementSource,
 } from '@shared/procurement'
+import { deskItemOf } from '../deskQueue'
 import { coverageTone, type ApprovalRow, type BookView, type ContractRow, type CoverageCell, type HedgeRow, type MtmRow, type SupplierRow } from '@shared/procurement-views'
 import { MONTH_CODES } from '@shared/universe'
 import type { WaterfallChartLeg } from '../../../charts'
@@ -186,15 +187,18 @@ export function windowText(w: { from: string | null; to: string | null }): strin
 
 export const isOpenState = (s: ProcState): boolean => !TERMINAL_STATES.includes(s)
 
-export type ApprovalFilter = 'open' | 'closed' | 'all'
+export type ApprovalFilter = 'mine' | 'open' | 'closed' | 'all'
 export const APPROVAL_FILTERS: readonly { value: ApprovalFilter; label: string }[] = [
+  { value: 'mine', label: 'Needs me' },
   { value: 'open', label: 'Open' },
   { value: 'closed', label: 'Closed' },
   { value: 'all', label: 'All' },
 ]
 
-export function filterApprovals<T extends Pick<ApprovalRow, 'state'>>(rows: T[], filter: ApprovalFilter): T[] {
+/** The rows under a filter; 'mine' = what waits on the persona (deskQueue.ts: a decision open to it, or advice asked of it). */
+export function filterApprovals(rows: ApprovalRow[], filter: ApprovalFilter, persona?: Persona): ApprovalRow[] {
   if (filter === 'all') return rows
+  if (filter === 'mine') return persona ? rows.filter((r) => deskItemOf(r, persona) != null) : []
   return rows.filter((r) => isOpenState(r.state) === (filter === 'open'))
 }
 

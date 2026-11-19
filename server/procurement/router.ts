@@ -111,6 +111,7 @@ import {
   freightRoutePutSchema,
   hedgeInputSchema,
   collarInputSchema,
+  adviceSchema,
   inventoryInputSchema,
   isoDateSchema,
   landedCostQuoteSchema,
@@ -150,7 +151,7 @@ import { exposureView } from './exposure.js'
 import { createForecastRouter } from './forecast/router.js'
 import { forecastSkillSummary, type ForecastSkillSummary } from './forecast/service.js'
 import { FX_FIX, audPhp, budgetRate, fxQuoteFor, governanceFx } from './fx.js'
-import { GovernanceError, personaOf, personaResponse, submit, transition } from './governance.js'
+import { GovernanceError, advise, personaOf, personaResponse, structureLegs, submit, transition } from './governance.js'
 import { registerProcurementJobs, simulateGroup } from './jobs.js'
 import { DEFAULT_ORIGINS, budgetsFromStrip, landedCostResponse, quoteLandedCost } from './landedCost.js'
 import * as repo from './repo.js'
@@ -666,6 +667,9 @@ router.post(
     const hedge = repo.getHedge(id)
     if (!hedge) return res.status(404).json({ error: 'not_found', message: `hedge ${id} not found` })
     if (hedge.status !== 'open') return res.status(409).json({ error: 'invalid_transition', from: hedge.status, action: 'close', message: `hedge ${id} is ${hedge.status}; only an open hedge can be closed` })
+    // A collar's bought call never leaves the book before its sold put: that would leave a written put naked.
+    const liveSold = hedge.side === 'buy' ? structureLegs(hedge).filter((l) => l.side === 'sell' && (l.status === 'open' || l.status === 'approved')) : []
+    if (liveSold.length) return res.status(409).json({ error: 'invalid_transition', from: hedge.status, action: 'close', message: `hedge ${id} is the bought leg of ${hedge.structureKind ?? 'structure'} ${hedge.structureId}: close the sold leg ${liveSold.map((l) => l.id).join(', ')} first` })
     res.json(repo.setHedgeStatus(id, 'closed', persona, body, str(req.body?.reason) ?? null))
   }),
 )
@@ -961,6 +965,17 @@ router.post(
     const body = approvalFromRecommendationSchema.parse(req.body)
     const out = approvalFromRecommendation(body, persona)
     res.status(201).json({ ...approvalRow(out.approval, persona, out.fx), recommendationId: out.recommendation.id, decisionId: out.decision.id, ...stamp(persona) })
+  }),
+)
+
+router.post(
+  '/approvals/:id/advice',
+  wrap((req, res) => {
+    const persona = personaOf(req)
+    const id = idParam(req)
+    const advice = advise(id, persona, adviceSchema.parse(req.body ?? {}))
+    const fx = governanceFx(today())
+    res.status(201).json({ advice, approval: { ...approvalRow(repo.getApproval(id)!, persona, fx), ...stamp(persona) } })
   }),
 )
 

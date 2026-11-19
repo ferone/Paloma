@@ -356,7 +356,7 @@ const HISTORY: History[] = [
     subjectId: ZM_HEDGE.id,
     evidence: () => ({ pricesAsOf: DEMO_AS_OF, zmn27: DEMO_SETTLES.ZM?.[ZM_HEDGE.contractMonth] ?? null, fill: ZM_HEDGE.price }),
     steps: [
-      { action: 'approve', persona: 'treasury', from: 'submitted', reason: 'Delta cover for Apr–May SBM' },
+      { action: 'approve', persona: 'cfo', from: 'submitted', reason: 'Delta cover for Apr–May SBM' },
       { action: 'execute', persona: 'treasury', from: 'approved', reason: `Executed through SMC treasury at ${ZM_HEDGE.price.toFixed(2)}`, actorNote: 'SMC treasury desk' },
     ],
   },

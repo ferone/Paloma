@@ -258,8 +258,22 @@ export function ladder(strategy: 'ladder_time' | 'ladder_model', deliveries: rea
 /** What ladder_options decides for one tranche: the structure, and when an option, its economics in USD/t of the futures leg. */
 export type OptionTranche =
   | { kind: 'lock' }
-  | { kind: 'call'; strikeUsdT: number; premiumUsdT: number }
-  | { kind: 'collar'; capUsdT: number; floorUsdT: number; netPremiumUsdT: number }
+  | { kind: 'call'; strikeUsdT: number; premiumUsdT: number; forwardUsdT?: number }
+  | { kind: 'collar'; capUsdT: number; floorUsdT: number; netPremiumUsdT: number; forwardUsdT?: number }
+
+/**
+ * The control of ladder_options (the advisor's like-for-like test): the same tranches, but each one optioned is instead
+ * a futures position at the decision's forward (a collar with cap = floor = F, no premium) on physical bought at the same
+ * last cell. Against ladder_model it measures the drift of deferring the physical (basis, freight and FX left open to
+ * the last cell); against ladder_options it measures the options themselves. PURE.
+ */
+export function futuresControl(pick: PickFn): PickFn {
+  return (d, h) => {
+    const p = pick(d, h)
+    if (p.kind === 'lock' || p.forwardUsdT == null) return p
+    return { kind: 'collar', capUsdT: p.forwardUsdT, floorUsdT: p.forwardUsdT, netPremiumUsdT: 0 }
+  }
+}
 
 /** The structure of the tranche ladder_model bought of D at D − h (the live rule on point-in-time inputs); 'lock' keeps the model's purchase. */
 export type PickFn = (d: DeliveryMonth, h: number) => OptionTranche

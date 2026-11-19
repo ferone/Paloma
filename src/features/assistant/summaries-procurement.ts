@@ -1620,7 +1620,7 @@ export function strategyPlanText(d: StrategyView, roomBytes: number): string[] {
     const tail = [
       firstWhy ? ` Structure rule (first month compared): ${firstWhy}.` : '',
       ` Options booked: ${options.length ? within(options, 300, '; ', 'option') : 'none'}.`,
-      l.cfar ? ` Cost at risk (95 %) ${fmtPhpCompact(l.cfar.beforeCfar95Php)} before, ${fmtPhpCompact(l.cfar.afterCfar95Php)} after (options at delta).` : '',
+      l.cfar ? ` Cost at risk (95 %) ${fmtPhpCompact(l.cfar.beforeCfar95Php)} before, ${fmtPhpCompact(l.cfar.afterCfar95Php)} after (options at their payoff).` : '',
     ].join('')
     const head = `${lineLabel(l.line)} plan (${l.runId != null ? `run #${l.runId}` : 'no run'}): `
     out.push(`${head}${months.length ? within(months, Math.max(120, perLine - head.length - tail.length), ' | ', 'month') : 'no month with a requirement'}.${tail}`)

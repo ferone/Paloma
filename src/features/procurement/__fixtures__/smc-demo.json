@@ -549,7 +549,7 @@
             },
             { "month": "2027-04", "monthsAhead": 5, "bucket": "M5-6", "requirementT": 85500, "priceProtectedT": 12000, "pricedPct": 14.0350877193, "band": { "minPct": 50, "targetPct": 65, "maxPct": 85 }, "layers": { "inventoryT": 0, "physicalT": 12000, "futuresT": 0, "callsT": 0, "collarsT": 0, "otherT": 0, "priceOpenT": 0, "openT": 73500, "netShortT": 0 }, "options": [], "pending": [{ "approvalId": 1, "state": "submitted", "title": "Corn 60,000 t US Gulf FOB, ZCK27 + $59.5/t, Apr-2027", "layer": "physical", "tonnes": 60000, "next": { "step": "approve", "who": ["cfo", "risk_committee"], "label": "CFO or Risk Committee approves" } }], "unwind": null, "action": null }
           ],
-          "cfar": { "beforeCfar95Php": 3260923642.94, "afterCfar95Php": 3201788911.01, "linear": true },
+          "cfar": { "beforeCfar95Php": 3260923642.94, "afterCfar95Php": 3201788911.01 },
           "notes": []
         }
       ],
@@ -1161,7 +1161,7 @@
               "action": { "recommendationId": 102, "action": "wait", "instrument": "none", "layer": null, "tonnes": 0, "window": { "from": "2026-11-11", "to": "2026-11-30" }, "dueNow": false, "text": "Wait on Sep-2027: cover sits at the band minimum, the harvest-low window favours later buying, and the WASDE-677 release blackout clips the 15 kt the model proposed to zero. Re-assess after WASDE-677 (11-Nov) and the COT (16-Nov).", "approvalId": null, "state": null, "ladder": "physical", "requiredTier": "head_procurement", "next": { "step": "none", "who": [], "label": "Nothing to submit" }, "hedge": null, "noHedgeReason": null }
             }
           ],
-          "cfar": { "beforeCfar95Php": 3260923642.94, "afterCfar95Php": 3201788911.01, "linear": true },
+          "cfar": { "beforeCfar95Php": 3260923642.94, "afterCfar95Php": 3201788911.01 },
           "notes": []
         }
       ],

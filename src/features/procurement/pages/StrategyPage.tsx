@@ -796,7 +796,17 @@ function BacktestBlock({ state }: { state: h.BacktestState }) {
           b.options.note
         ) : (
           <>
-            <span className="num text-foreground">{fmtPerTonne(b.options.vsModelPhpT.mean, 'PHP')}</span> vs the ladder&rsquo;s locks of the same tonnes (95% CI <span className="num">{fmtPhp(b.options.vsModelPhpT.ciLo, 0)} … {fmtPhp(b.options.vsModelPhpT.ciHi, 0)}</span>; positive = the options cost less) · {b.options.calls} call and {b.options.collars} collar tranches over {b.options.months} delivery months · modeled
+            {b.options.vsFuturesPhpT && (
+              <>
+                the options themselves <span className="num text-foreground">{fmtPerTonne(b.options.vsFuturesPhpT.mean, 'PHP')}</span> against a futures lock of the same tranches (95% CI <span className="num">{fmtPhp(b.options.vsFuturesPhpT.ciLo, 0)} … {fmtPhp(b.options.vsFuturesPhpT.ciHi, 0)}</span>; positive = cheaper);{' '}
+              </>
+            )}
+            {b.options.deferralPhpT && (
+              <>
+                deferring the physical to the last cell <span className="num">{fmtPerTonne(b.options.deferralPhpT.mean, 'PHP')}</span>;{' '}
+              </>
+            )}
+            in all <span className="num">{fmtPerTonne(b.options.vsModelPhpT.mean, 'PHP')}</span> vs the ladder&rsquo;s locks · {b.options.calls} call and {b.options.collars} collar tranches over {b.options.months} delivery months · one price history · modeled
           </>
         )}
       </p>

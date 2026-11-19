@@ -308,13 +308,16 @@ Background: [OPTIONS.md](OPTIONS.md).
      - Treasury, the CFO or the Risk Committee decide the July call, which the Head of Procurement has advised on;
      - one option needs a decision at its expiry."
    - [say] "Each delivery month shows how it is priced, layer by layer: physical, futures, calls and collars at their delta, then what is still open."
-2. **The Expiry watch.** [say] "The December call expires on 20 November and is in the money: let it exercise into futures, or sell it, with its value split into intrinsic and time value. The collar on May corn sits between its floor and cap: hold."
+2. **The Expiry watch.** The decision is judged against the real date, so the December call (expiry 20 November 2026) reads differently over the demo's life.
+   - **Up to 20 November:** [say] "The December call expires on 20 November and is in the money: let it exercise into futures, or sell it, with its value split into intrinsic and time value."
+   - **From 21 November:** it reads "expired; no settle is stored for the expiry day: record the exchange's outcome with Settle at expiry", with a breach alert. demo.db's prices stop at 11 November and the demo's nightly mark is off. [say] "The exchange has decided; the book still has to record it. That is the signatories' job, at the expiry-day price."
+   - **In both cases:** [say] "The collar on May corn sits between its floor and cap: hold."
 3. **Lock, call or collar.** [click] open a month's comparison. [say] "Prices are cheap against history, so the rule locks. A call or a collar would protect the same tonnes at the costs shown."
 4. **Four eyes on the trade.**
    - [click] Persona → **Treasury**, then Book → Positions: "Exercise" and "Sell" on the December call.
    - [click] Persona → **CFO**, the collar: "You approved it: another signatory acts."
    - Do not press **Exercise** on the live demo: it closes the call and opens a futures position.
-5. **The evidence.** [click] Strategy → **Evidence**. [say] "The backtest replays the options rule on ten years. Options at dear prices cost more than the ladder's locks on every line, mostly collars capped 5 % above the forward. The rule stays a policy choice, with this evidence beside it."
+5. **The evidence.** [click] Strategy → **Evidence**. [say] "The backtest replays the options rule on ten years and splits the result. Against a futures lock of the same tranches, the options themselves changed the cost by a few tens of pesos a tonne, significant on no line. The larger gap against the ladder comes from leaving basis, freight and FX open until the physical purchase. One history, mostly the 2020–22 episode: the rule stays a policy choice, with this evidence beside it."
 
 ### Beat 5 — Book: coverage, approvals, the audit chain
 

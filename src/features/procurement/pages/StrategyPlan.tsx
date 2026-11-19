@@ -186,7 +186,7 @@ function LinePlan({ line, multi }: { line: HedgePlanLine; multi: boolean }) {
         {line.cfar && (
           <p className="text-2xs text-muted">
             Cost at risk (95 %) over the run&rsquo;s horizon: <span className="num text-foreground">{fmtPhpCompact(line.cfar.beforeCfar95Php)}</span> before →{' '}
-            <span className="num text-foreground">{fmtPhpCompact(line.cfar.afterCfar95Php)}</span> after the proposed actions (options counted at their delta until the payoff-based risk lands).
+            <span className="num text-foreground">{fmtPhpCompact(line.cfar.afterCfar95Php)}</span> after the proposed actions (options priced at their payoff on each path).
           </p>
         )}
         {line.notes.map((n) => (

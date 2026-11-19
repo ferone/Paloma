@@ -295,7 +295,7 @@ export function hedgePlanLine<R extends PlanRec>(i: PlanLineInput<R>, asOf: stri
     runId: i.run?.id ?? null,
     runAsOf: i.run?.asOf ?? null,
     rows,
-    cfar: i.cfar ? { beforeCfar95Php: i.cfar.before.cfar95Php, afterCfar95Php: i.cfar.after?.cfar95Php ?? null, linear: true } : null,
+    cfar: i.cfar ? { beforeCfar95Php: i.cfar.before.cfar95Php, afterCfar95Php: i.cfar.after?.cfar95Php ?? null } : null,
     notes,
     expiries,
   }

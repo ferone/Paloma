@@ -627,6 +627,10 @@ export interface BacktestOptionsSummary {
   months: number
   /** Mean of (ladder_model − ladder_options) achieved cost, tonnage-weighted, PHP/t, with its block-bootstrap interval: > 0 = the options cost less. */
   vsModelPhpT: { mean: number; ciLo: number; ciHi: number } | null
+  /** The options' own effect: (the same tranches locked on futures at the decision, physical at the same last cell − ladder_options); > 0 = the options cost less. */
+  vsFuturesPhpT?: { mean: number; ciLo: number; ciHi: number } | null
+  /** The deferral's effect: (ladder_model − that futures control), what leaving basis, freight and FX open to the last cell did. */
+  deferralPhpT?: { mean: number; ciLo: number; ciHi: number } | null
   note: string
 }
 
@@ -821,8 +825,8 @@ export interface HedgePlanLine {
   runId: number | null
   runAsOf: string | null
   rows: HedgePlanRow[]
-  /** The run's cost at risk before and after its actions; options counted at delta (linear) until the payoff-based risk lands. */
-  cfar: { beforeCfar95Php: number; afterCfar95Php: number | null; linear: true } | null
+  /** The run's cost at risk before and after its actions; options at their payoff on each path (risk.ts, Stage 7). */
+  cfar: { beforeCfar95Php: number; afterCfar95Php: number | null } | null
   notes: string[]
 }
 

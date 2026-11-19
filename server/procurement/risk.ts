@@ -339,6 +339,11 @@ export interface RiskInput {
   seed?: number
   /** estimateFactors(asOf) from the mark job; the defaults when omitted. */
   factors?: FactorEstimate
+  /**
+   * Options program Stage 7: the underlying an option leg is priced off — its OWN contract's settle (ZCK27 for a May
+   * collar), not the root's front mark; null falls back to the mark, then the hedge's trade price.
+   */
+  optionForwardQuote?: (h: Hedge) => number | null
 }
 
 /** Tonnes of a line-month left out of the simulation because they have no price. */
@@ -550,21 +555,22 @@ function compile(input: RiskInput): Compiled {
   }
   const counted = countedHedges(input.hedges)
   const hedges = counted.filter((h) => !h.hedgeAccounted).map((h) => compileHedge(h, usdPhp, input.marks))
-  const options = compileOptions(counted, entries, commodities, asOfMonth, input.marks)
+  const options = compileOptions(counted, entries, commodities, asOfMonth, input.marks, input.optionForwardQuote)
   return { paths, seed, horizon, steps: Math.max(horizon, EAR_STEPS), usdPhp, commodities, entries, options, hedges, designated: counted.length - hedges.length, missing }
 }
 
 /** The counted option legs as payoff entries, their delta-counted tonnes released from the months' covered tonnes (OptionEntry). */
-function compileOptions(counted: readonly Hedge[], entries: Entry[], commodities: readonly ProcCommodityId[], asOfMonth: string, marks: RiskInput['marks']): OptionEntry[] {
+function compileOptions(counted: readonly Hedge[], entries: Entry[], commodities: readonly ProcCommodityId[], asOfMonth: string, marks: RiskInput['marks'], ownQuote?: RiskInput['optionForwardQuote']): OptionEntry[] {
   const out: OptionEntry[] = []
   for (const h of counted) {
     if ((h.instrument !== 'option_call' && h.instrument !== 'option_put') || h.strike == null || isFxHedge(h)) continue
     const line = commodities.indexOf(h.commodity)
     const asset = HEDGE_ROOT_SPECS[h.root].asset
     if (line < 0 || asset == null) continue
+    const own = ownQuote?.(h) ?? null
     const mark = marks?.[h.root]
     const toUsdT = (q: number) => usdPerTonne(asset, q)
-    const forwardUsdT = toUsdT(mark != null && mark > 0 ? mark : h.price)
+    const forwardUsdT = toUsdT(own != null && own > 0 ? own : mark != null && mark > 0 ? mark : h.price)
     const strikeUsdT = toUsdT(h.strike)
     const premiumUsdT = h.premium != null ? toUsdT(h.premium) : 0
     if (forwardUsdT == null || strikeUsdT == null || premiumUsdT == null) continue

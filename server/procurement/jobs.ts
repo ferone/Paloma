@@ -120,6 +120,7 @@ import { refreshAll } from './data/refresh.js'
 import { scoreDecisions } from './decisions.js'
 import { exposureView } from './exposure.js'
 import { settleExpiredOptions } from './optionActions.js'
+import { settleFor } from './prices.js'
 import { refreshOptionDeltas } from './optionPricer.js'
 import { failRun, listRuns } from './forecast/repo.js'
 import { backtestTimeoutMs, priceRunLines, requireRunLine, runBacktest, runLiveForecast, scoreLive, type ForecastOutcome } from './forecast/service.js'
@@ -347,6 +348,8 @@ export function simulateGroup(coverage: CoverageResponse, exposure: ExposureView
     lines: inputs.lines,
     // `extraHedges`: an option card's legs on the strategy's 'after' side (options program Stage 7), priced at their payoff.
     hedges: [...listHedges(), ...extraHedges],
+    // An option is priced off its own contract's settle (a card's legs carry their overlay's forward as their price).
+    optionForwardQuote: (h) => (h.id.startsWith('CARD-') ? h.price : (settleFor(h.root, h.contractMonth, asOf)?.price ?? null)),
     marks: inputs.marks,
     fx: { usdPhp: fx.usdPhp, audPhp: audPhp(asOf)?.toPhp ?? null },
     budgetPhp: inputs.budgetPhp,

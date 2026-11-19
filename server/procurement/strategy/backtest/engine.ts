@@ -110,7 +110,7 @@ import { fmtNum, fmtSigned, forecastSignal, lineReference, pValueText, type Fore
 import { CPI_SERIES, VALUE_LOOKBACK_MONTHS, valueSignal, valueThresholds, type CpiPoint, type ValueMonth, type ValueSignal, type ValueThresholds } from '../value.js'
 import { demandPath, landedPath } from './paths.js'
 import { backtestRegimes, regimesOfMonth, type RegimeWindow } from './regimes.js'
-import { budgetLock, deliverySchedule, ladder, ladderGap, ladderOptions, ladderTimeDecide, perfectForesight, ratable, type DecideFn, type OptionTranche, type PickFn, type PriceGrid, type StrategyOutcome } from './strategies.js'
+import { budgetLock, deliverySchedule, futuresControl, ladder, ladderGap, ladderOptions, ladderTimeDecide, perfectForesight, ratable, type DecideFn, type OptionTranche, type PickFn, type PriceGrid, type StrategyOutcome } from './strategies.js'
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -453,8 +453,8 @@ function optionPick(input: LineBacktestInput): PickFn | null {
     const outlook = { centerUsdT: F, sigmaLog: m.sigma * Math.sqrt(T), source: 'futures' as const }
     const candidates = evaluateStructures({ forwardUsdT: F, callStrikeUsdT: F, callPremiumUsdT: call, collarCallStrikeUsdT: Kp == null ? null : Kc, collarCallPremiumUsdT: Kp == null ? null : collarCall, putStrikeUsdT: Kp, putPremiumUsdT: put, sigma: m.sigma, T }, outlook, allowed)
     const choice = chooseHedgeStructure(candidates, { rule: 'layer', valuePct: pct * 100, restrictPct: input.policy.hardRules.valuePctRestrict, maxPremiumPct: opts.maxPremiumPct, forwardUsdT: F, budgetUsdT: F, outlook })
-    if (choice.pick === 'call') return { kind: 'call', strikeUsdT: F, premiumUsdT: call }
-    if (choice.pick === 'collar' && Kp != null && put != null) return { kind: 'collar', capUsdT: Kc, floorUsdT: Kp, netPremiumUsdT: collarCall - put }
+    if (choice.pick === 'call') return { kind: 'call', strikeUsdT: F, premiumUsdT: call, forwardUsdT: F }
+    if (choice.pick === 'collar' && Kp != null && put != null) return { kind: 'collar', capUsdT: Kc, floorUsdT: Kp, netPremiumUsdT: collarCall - put, forwardUsdT: F }
     return { kind: 'lock' }
   }
 }
@@ -544,6 +544,8 @@ export async function backtestLine(input: LineBacktestInput): Promise<LineBackte
   // ladder_options (options program Stage 7): only with the futures closes and the option markets; else no row.
   const pick = optionPick(input)
   const withOptions = pick ? ladderOptions(model, D, input.grid, pick) : null
+  // The like-for-like control: the same tranches locked on futures at the decision, physical at the same last cell.
+  const control = pick ? ladderOptions(model, D, input.grid, futuresControl(pick)) : null
   if (withOptions) outcomes.ladder_options = withOptions
   const order = STRATEGY_ORDER.filter((s) => s !== 'ladder_options' || withOptions != null)
 
@@ -664,20 +666,30 @@ export async function backtestLine(input: LineBacktestInput): Promise<LineBackte
   if (KEYS.every((k) => liveSignals[k] === 0)) notes.push('no weighted signal was live in any decision month: ladder_model takes ladder_time’s decisions, and every shift ties')
   // ladder_options against ladder_model, paired month by month (a fairly priced option saves nothing on average against ratable by construction: the question is what it changes against the lock it replaces).
   let options: BacktestOptionsSummary | null = null
-  if (withOptions) {
-    const diff = D.map((_, j) => ((model.achieved[j] - withOptions.achieved[j]) * demandT[j]) / meanT)
-    const ci = withOptions.calls + withOptions.collars > 0 ? blockBootstrapCi(diff, o.block, o.draws, o.seed, meanStat) : null
-    const meanDiff = diff.reduce((s, x) => s + x, 0) / diff.length
+  if (withOptions && control) {
     const n = withOptions.calls + withOptions.collars
+    const paired = (a: readonly number[], b: readonly number[]): { mean: number; ciLo: number; ciHi: number } | null => {
+      if (n === 0) return null
+      const v = D.map((_, j) => ((a[j] - b[j]) * demandT[j]) / meanT)
+      const mean = v.reduce((s, x) => s + x, 0) / v.length
+      const ci = blockBootstrapCi(v, o.block, o.draws, o.seed, meanStat)
+      return { mean, ciLo: Math.min(ci?.lo ?? mean, ci?.hi ?? mean), ciHi: Math.max(ci?.lo ?? mean, ci?.hi ?? mean) }
+    }
+    const vsModel = paired(model.achieved, withOptions.achieved)
+    const vsFutures = paired(control.achieved, withOptions.achieved)
+    const drift = paired(model.achieved, control.achieved)
+    const meanDiff = vsModel?.mean ?? 0
     options = {
       calls: withOptions.calls,
       collars: withOptions.collars,
       months: withOptions.optionedMonths,
-      vsModelPhpT: n > 0 ? { mean: meanDiff, ciLo: Math.min(ci?.lo ?? meanDiff, ci?.hi ?? meanDiff), ciHi: Math.max(ci?.lo ?? meanDiff, ci?.hi ?? meanDiff) } : null,
+      vsModelPhpT: vsModel,
+      vsFuturesPhpT: vsFutures,
+      deferralPhpT: drift,
       note:
         n === 0
           ? 'no decision of the period met the options rule (a dear price at a lead of 3 months or more): ladder_options is ladder_model'
-          : `${withOptions.calls} call and ${withOptions.collars} collar tranche(s) over ${withOptions.optionedMonths} delivery month(s), against ladder_model's locks of the same tonnes: ${php(meanDiff)} (${meanDiff > 0 ? 'the options cost less' : 'the options cost more'}); one tonne of option per tonne decided, at the money on the covering contract's close, Black-76 on the pricer's σ and r at each month-end; modeled`,
+          : `${withOptions.calls} call and ${withOptions.collars} collar tranche(s) over ${withOptions.optionedMonths} delivery month(s). Against ladder_model's full locks: ${php(meanDiff)}, of which deferring the physical to the last cell (basis, freight and FX left open; the same tranches locked on futures instead) is ${php(drift?.mean ?? 0)} and the options themselves ${php(vsFutures?.mean ?? 0)} (positive = cheaper). One tonne of option per tonne decided, at the money on the covering contract's close, Black-76 on the pricer's σ and r at each month-end; one price history, mostly one episode (2020–22); modeled`,
     }
   }
   const summary: BacktestCoreSummary = {

@@ -502,6 +502,16 @@ describe('simulateCost: options at their payoff (options program Stage 7)', () =
     expect(capped.expectedCostPhp).toBeGreaterThan(linear.expectedCostPhp * 0.97)
   })
 
+  it('the leg is priced off its own contract’s settle (optionForwardQuote), not the root’s front mark', () => {
+    const capPhp = T * usdPerTonne('corn', 470 + 15)! * USDPHP
+    // A front mark 40 ¢ under the option's own contract: with the contract's own price the cap holds on every path.
+    const own = simulateCost(input({ ...base, marks: { ZC: Q - 40 }, optionForwardQuote: () => Q, hedges: [call()] }))
+    expect(own.p95Php).toBeLessThanOrEqual(capPhp * (1 + 1e-9))
+    // Read off the front mark instead, the payoff starts 40 ¢ low and the cap leaks.
+    const front = simulateCost(input({ ...base, marks: { ZC: Q - 40 }, hedges: [call()] }))
+    expect(front.p95Php).toBeGreaterThan(own.p95Php)
+  })
+
   it('a collar’s sold put costs its payoff below the floor: the month never falls under floor + net premium', () => {
     const collar = [call({ id: 'H-C', strike: 480, premium: 10, structureId: 'ST', structureKind: 'collar' }), call({ id: 'H-P', instrument: 'option_put', side: 'sell', strike: 420, premium: 10, delta: -0.35, structureId: 'ST', structureKind: 'collar' })]
     const r = simulateCost(input({ ...base, lines: [one(0.75 * T, 0.25 * T)], hedges: collar }))

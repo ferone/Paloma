@@ -75,9 +75,13 @@ When physical purchases price a month to its target while hedges still sit on it
 
 - **Cost at risk** prices every option at its payoff on each simulated path. A call caps the month at strike plus premium; a collar holds it between floor and cap. The strategy's "after" side prices an option card as the legs it would book.
 - **The decision backtest's `ladder_options` strategy** replays ladder_model's tonnes. Where the rule picks an option, it buys an at-the-money call or a zero-cost collar on the futures, priced at the time. It is compared with the ladder's own locks, month by month.
-  - **First run (demo history, 2015–2026):** the options cost more than the locks on every line. Corn was −168 PHP/t, milling wheat −228 PHP/t (significant).
-  - **Why:** mostly collars, capped 5 % above the forward, letting through a rise a lock kept.
-  - **Cards:** option cards therefore stay "untested". The rule is the policy's choice; this evidence sits beside it on the Evidence tab.
+  - **First run (demo history, 2015–2026), split against a control** (the same tranches locked on futures at the decision, physical at the same last cell). The options themselves:
+    - corn −25 PHP/t (CI −73 … 5);
+    - feed wheat −11;
+    - milling wheat −30 (CI −117 … 36);
+    - soybean meal +12.
+  - **Reading it:** small, and significant on no line. Most of the gap against the ladder's full locks (corn −168, milling wheat −228) comes from leaving basis, freight and FX open until the physical purchase, not from the options. It is one price history, mostly the 2020–22 episode.
+  - **Cards:** option cards stay "untested". The rule is the policy's choice; this evidence sits beside it on the Evidence tab.
 
 ## 6. The demo
 

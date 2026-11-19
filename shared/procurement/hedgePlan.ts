@@ -1,0 +1,278 @@
+// The Monthly plan (options program Stage 5): for every line of an asset, one row per delivery month —
+// what is priced and how (stock, physical, futures, calls, collars), what is bought but still unpriced,
+// what is open, the month's action from the latest strategy run, who moves it next and what it costs —
+// and "this month": the actions to take now across those months. PURE: server/procurement/views.ts
+// reads the stores and hands the ladder, the book and the cards in (the fixture generator builds the
+// same plan from its hand-written book); nothing here reads a store or the clock.
+// Decisions a reader must know:
+// - The layers are the coverage ladder's own figures split by instrument, never a parallel count: the
+//   physical layer is the cell's priced tonnes less stock and its derivative cover; the derivative
+//   layers walk the cell's hedge ids with the ladder's share, side and delta. They sum to the cell's
+//   price-protected tonnes. A net-short derivative book protects nothing (the ladder clamps it at 0):
+//   its layers are then 0 and the short is said (netShortT).
+// - Options count at their delta cover, as the ladder counts them; each booked option also lists its
+//   notional tonnes, cap, floor and expiry (the expiry watch reads them).
+// - Who acts is the transition table's, from the approval's state and ladder (persona-free): an
+//   approval waits on its tier and above; a derivative executes by Treasury, the CFO or the Risk
+//   Committee other than the approver; the Head of Procurement advises on a derivative.
+// - Two time axes: rows are DELIVERY months; "this month" is the calendar month of the as-of — the
+//   actions whose window has opened by its end, and every approval waiting on a decision or an execution.
+import {
+  ADVISORS,
+  HEDGE_ROOT_SPECS,
+  PERSONA_LABEL,
+  PROC_COMMODITIES,
+  bandFor,
+  isFxHedge,
+  lotTonnes,
+  monthEnd,
+  type Approval,
+  type ApprovalLadder,
+  type CoverageCell,
+  type Hedge,
+  type Persona,
+  type ProcCommodityId,
+  type ProcPolicy,
+  type ProcState,
+} from '../procurement.js'
+import type { CfarView, HedgePlanLine, HedgePlanRow, HedgePlanToDo, HedgePlanView, PlanAction, PlanLayerKind, PlanLayers, PlanNextStep, PlanOption } from '../procurement-views.js'
+import { UNIVERSE } from '../universe.js'
+import { MIN_STRUCTURE_LEAD } from './hedgeStructure'
+import type { Recommendation, StrategyInstrument } from './strategy'
+
+/** What the plan reads of a stored recommendation (the server's StoredRecommendation is one). */
+export type PlanRec = Pick<Recommendation, 'id' | 'deliveryMonth' | 'action' | 'instrument' | 'tonnes' | 'text' | 'hedge'> & { requiredTier: Persona; approvalId: number | null }
+
+/** The months a plan shows (the strategy's twelve). */
+export const PLAN_MONTHS = 12
+
+/** The approvers of a ladder, junior first: an approval waits on its required tier and everyone above it. */
+const APPROVERS: Record<ApprovalLadder, readonly Persona[]> = {
+  physical: ['head_procurement', 'cfo', 'risk_committee'],
+  derivative: ['treasury', 'cfo', 'risk_committee'],
+}
+const ESCALATED: readonly Persona[] = ['cfo', 'risk_committee']
+const DERIVATIVE_EXECUTORS: readonly Persona[] = ['treasury', 'cfo', 'risk_committee']
+
+const names = (ps: readonly Persona[]): string => {
+  const l = ps.map((p) => PERSONA_LABEL[p].replace(' (buyer)', ''))
+  return l.length <= 1 ? (l[0] ?? 'nobody') : `${l.slice(0, -1).join(', ')} or ${l[l.length - 1]}`
+}
+const fromTier = (list: readonly Persona[], tier: Persona): Persona[] => {
+  const i = list.indexOf(tier)
+  return i < 0 ? [...list] : list.slice(i)
+}
+
+/** Who moves an action next, from its approval (null = not submitted yet). PURE. */
+export function nextStepOf(a: { state: ProcState | null; ladder: ApprovalLadder; requiredTier: Persona; decidedBy: Persona | null }, submittable: boolean): PlanNextStep {
+  const advises = ADVISORS[a.ladder].length ? ` (${names(ADVISORS[a.ladder])} advises)` : ''
+  switch (a.state) {
+    case null:
+    case 'draft':
+      return submittable || a.state === 'draft' ? { step: 'submit', who: ['desk'], label: 'Desk submits' } : { step: 'none', who: [], label: 'Nothing to submit' }
+    case 'submitted': {
+      const who = fromTier(APPROVERS[a.ladder], a.requiredTier)
+      return { step: 'approve', who, label: `${names(who)} approves${advises}` }
+    }
+    case 'escalated': {
+      const who = fromTier(ESCALATED, a.requiredTier)
+      return { step: 'approve', who, label: `${names(who)} decides (escalated)${advises}` }
+    }
+    case 'approved': {
+      if (a.ladder === 'physical') return { step: 'execute', who: ['desk'], label: 'Desk executes' }
+      const who = DERIVATIVE_EXECUTORS.filter((p) => p !== a.decidedBy)
+      return { step: 'execute', who, label: `${names(who)} executes${a.decidedBy ? ` (not the ${PERSONA_LABEL[a.decidedBy]}, who approved)` : ''}` }
+    }
+    case 'executed':
+      return { step: 'done', who: [], label: 'Executed' }
+    default:
+      return { step: 'closed', who: [], label: `Closed (${a.state}): the next run proposes again` }
+  }
+}
+
+const LAYER_OF: Record<StrategyInstrument, PlanLayerKind | null> = {
+  physical_fixed: 'physical',
+  cfr_basis_fix_futures: 'futures',
+  futures: 'futures',
+  call: 'options',
+  collar: 'options',
+  none: null,
+}
+
+function linkedShare(h: Hedge, month: string): number {
+  let s = 0
+  for (const l of h.linkedMonths) if (l.month === month) s += Number.isFinite(l.share) ? l.share : 0
+  return s
+}
+
+/** A hedge's delta cover in a month, as the ladder counts it (coverage.ts). */
+const coverOf = (h: Hedge, month: string): number => (h.side === 'buy' ? 1 : -1) * h.lots * lotTonnes(h.root) * h.delta * linkedShare(h, month)
+
+/** The month's layers from its ladder cell and the counted hedges it names (header). PURE. */
+export function planLayers(cell: CoverageCell, hedgeById: ReadonlyMap<string, Hedge>): PlanLayers {
+  let futuresT = 0
+  let callsT = 0
+  let collarsT = 0
+  let otherT = 0
+  for (const id of cell.hedgeIds) {
+    const h = hedgeById.get(id)
+    if (h == null || isFxHedge(h)) continue
+    const t = coverOf(h, cell.month)
+    if (h.instrument === 'futures') futuresT += t
+    else if (h.structureKind === 'collar') collarsT += t
+    else if (h.instrument === 'option_call' && h.side === 'buy') callsT += t
+    else otherT += t
+  }
+  const derivative = Math.max(0, cell.derivativeT)
+  const physicalT = Math.max(0, cell.priceProtectedT - cell.inventoryT - derivative)
+  const short = cell.derivativeT < 0
+  return {
+    inventoryT: cell.inventoryT,
+    physicalT,
+    futuresT: short ? 0 : futuresT,
+    callsT: short ? 0 : callsT,
+    collarsT: short ? 0 : collarsT,
+    otherT: short ? 0 : otherT,
+    priceOpenT: Math.max(0, cell.volumeSecuredT - cell.inventoryT - physicalT),
+    openT: Math.max(0, cell.r50 - cell.priceProtectedT),
+    netShortT: short ? -cell.derivativeT : 0,
+  }
+}
+
+const unitOf = (h: Hedge): string => {
+  const asset = HEDGE_ROOT_SPECS[h.root]?.asset
+  return asset ? UNIVERSE[asset].unitLabel : ''
+}
+
+/** The booked option positions the month counts, a collar's two legs as one entry. PURE. */
+export function planOptions(cell: CoverageCell, hedgeById: ReadonlyMap<string, Hedge>): PlanOption[] {
+  const legs = cell.hedgeIds.map((id) => hedgeById.get(id)).filter((h): h is Hedge => h != null && (h.instrument === 'option_call' || h.instrument === 'option_put'))
+  const out: PlanOption[] = []
+  const seen = new Set<string>()
+  for (const h of legs) {
+    if (seen.has(h.id)) continue
+    const group = h.structureId ? legs.filter((x) => x.structureId === h.structureId) : [h]
+    for (const g of group) seen.add(g.id)
+    const bought = group.find((g) => g.side === 'buy') ?? h
+    const put = group.find((g) => g.instrument === 'option_put' && g.side === 'sell') ?? null
+    const share = linkedShare(bought, cell.month)
+    out.push({
+      hedgeId: bought.id,
+      structureId: bought.structureId ?? null,
+      kind: bought.structureKind === 'collar' ? 'collar' : bought.instrument === 'option_put' ? 'put' : 'call',
+      root: bought.root,
+      contractMonth: bought.contractMonth,
+      status: bought.status,
+      lots: bought.lots,
+      notionalT: bought.lots * lotTonnes(bought.root) * share,
+      coverT: group.reduce((s, g) => s + coverOf(g, cell.month), 0),
+      capQuote: bought.instrument === 'option_call' ? bought.strike : null,
+      floorQuote: put?.strike ?? (bought.instrument === 'option_put' ? bought.strike : null),
+      unit: unitOf(bought),
+      expiry: bought.optionExpiry ?? null,
+    })
+  }
+  return out
+}
+
+/** Why a month with tonnes compared no structure (the reasons structure.ts structureWanted gives, the run's own last). PURE. */
+export function noHedgeReason(line: ProcCommodityId, cell: Pick<CoverageCell, 'monthsAhead' | 'bucket'>, policy: ProcPolicy): string {
+  if (cell.monthsAhead < MIN_STRUCTURE_LEAD) return `within ${MIN_STRUCTURE_LEAD - 1} months of delivery: bought physical at a fixed price, no option compared`
+  if (PROC_COMMODITIES[line].priceBasis !== 'futures') return `${PROC_COMMODITIES[line].short} has no listed future to write an option on`
+  const allowed = cell.bucket ? (bandFor(policy, line, cell.bucket)?.allowedInstruments ?? []) : []
+  if (!allowed.includes('call') && !allowed.includes('collar')) return `the ${cell.bucket ?? 'month'} band allows no call or collar`
+  return 'no comparison stored with this run (run before the options program, or no option could be priced): re-run the strategy'
+}
+
+export interface PlanLineInput<R extends PlanRec = PlanRec> {
+  line: ProcCommodityId
+  /** The ladder's cells from the as-of month on. */
+  cells: readonly CoverageCell[]
+  /** The line's hedges (the cells name the counted ones). */
+  hedges: readonly Hedge[]
+  run: { id: number; asOf: string } | null
+  recs: readonly R[]
+  /** Each card's window (views.ts cardWindow) and whether the seam can draft it (nothingToSubmit is null). */
+  windowOf: (rec: R) => { from: string; to: string }
+  submittable: (rec: R) => boolean
+  approvals: ReadonlyMap<number, Pick<Approval, 'state' | 'ladder' | 'requiredTier' | 'decidedBy'>>
+  ladderOf: (rec: R) => ApprovalLadder
+  cfar: CfarView | null
+}
+
+function planAction<R extends PlanRec>(rec: R, cell: CoverageCell, i: PlanLineInput<R>, monthEndDay: string, policy: ProcPolicy): PlanAction {
+  const a = rec.approvalId != null ? (i.approvals.get(rec.approvalId) ?? null) : null
+  const ladder = a?.ladder ?? i.ladderOf(rec)
+  const requiredTier = a?.requiredTier ?? rec.requiredTier
+  const submittable = i.submittable(rec)
+  const next = nextStepOf({ state: a?.state ?? null, ladder, requiredTier, decidedBy: a?.decidedBy ?? null }, submittable)
+  const window = i.windowOf(rec)
+  const hedge = rec.hedge ?? null
+  return {
+    recommendationId: rec.id,
+    action: rec.action,
+    instrument: rec.instrument,
+    layer: LAYER_OF[rec.instrument],
+    tonnes: rec.tonnes,
+    window,
+    dueNow: next.step === 'approve' || next.step === 'execute' || (next.step === 'submit' && window.from <= monthEndDay),
+    text: rec.text,
+    approvalId: rec.approvalId,
+    state: a?.state ?? null,
+    ladder,
+    requiredTier,
+    next,
+    hedge,
+    noHedgeReason: hedge == null && submittable ? noHedgeReason(i.line, cell, policy) : null,
+  }
+}
+
+/** One line's plan. PURE. */
+export function hedgePlanLine<R extends PlanRec>(i: PlanLineInput<R>, asOf: string, policy: ProcPolicy): HedgePlanLine {
+  const hedgeById = new Map(i.hedges.map((h) => [h.id, h]))
+  const recByMonth = new Map(i.recs.map((r) => [r.deliveryMonth, r]))
+  const monthEndDay = monthEnd(asOf.slice(0, 7))
+  const rows: HedgePlanRow[] = i.cells.slice(0, PLAN_MONTHS).map((cell) => {
+    const rec = recByMonth.get(cell.month)
+    return {
+      month: cell.month,
+      monthsAhead: cell.monthsAhead,
+      bucket: cell.bucket,
+      requirementT: cell.r50,
+      priceProtectedT: cell.priceProtectedT,
+      pricedPct: cell.pct.priceProtected,
+      band: cell.band ? { minPct: cell.band.minPct, targetPct: cell.band.targetPct, maxPct: cell.band.maxPct } : null,
+      layers: planLayers(cell, hedgeById),
+      options: planOptions(cell, hedgeById),
+      action: rec ? planAction(rec, cell, i, monthEndDay, policy) : null,
+    }
+  })
+  const notes: string[] = []
+  if (i.run == null) notes.push(`No strategy run yet for ${PROC_COMMODITIES[i.line].label}: the rows show the book only`)
+  return {
+    line: i.line,
+    runId: i.run?.id ?? null,
+    runAsOf: i.run?.asOf ?? null,
+    rows,
+    cfar: i.cfar ? { beforeCfar95Php: i.cfar.before.cfar95Php, afterCfar95Php: i.cfar.after?.cfar95Php ?? null, linear: true } : null,
+    notes,
+  }
+}
+
+/** The steps that are a to-do this month (header). */
+const TODO_STEPS = new Set<PlanNextStep['step']>(['submit', 'approve', 'execute'])
+
+/** The asset's plan: its lines and this month's to-dos across them. PURE. */
+export function hedgePlan<R extends PlanRec>(inputs: readonly PlanLineInput<R>[], asOf: string, policy: ProcPolicy): HedgePlanView {
+  const lines = inputs.map((i) => hedgePlanLine(i, asOf, policy))
+  const items: HedgePlanToDo[] = []
+  for (const l of lines) {
+    for (const r of l.rows) {
+      const a = r.action
+      if (a == null || !a.dueNow || !TODO_STEPS.has(a.next.step)) continue
+      items.push({ line: l.line, month: r.month, recommendationId: a.recommendationId, layer: a.layer, action: a.action, tonnes: a.tonnes, next: a.next, premiumPhp: a.layer === 'options' ? (a.hedge?.premiumPhpTotal ?? null) : null })
+    }
+  }
+  const premiums = items.map((x) => x.premiumPhp).filter((x): x is number => x != null)
+  return { asOf, month: asOf.slice(0, 7), lines, thisMonth: { items, premiumPhp: premiums.length ? premiums.reduce((s, x) => s + x, 0) : null } }
+}

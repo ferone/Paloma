@@ -54,8 +54,9 @@ import { cellStatus, effectiveCorridor } from '@shared/procurement/coverage'
 import { waterfallTotal } from '@shared/procurement/landedCost'
 import { FORECAST_TARGETS, FVA_STEPS, HORIZON_BUCKET_IDS, validationStatus, type HorizonBucket, type MethodFamilyLabel, type ValidationStatus } from '@shared/procurement/forecast'
 import type { SeriesFrequency } from '@shared/procurement/series'
+import { STRUCTURE_LABEL } from '@shared/procurement/hedgeStructure'
 import { RECOMMENDATION_ACTION_LABEL, SIGNAL_WEIGHTS, STRATEGY_INSTRUMENT_LABEL, STRATEGY_LABEL, type CarryVerdict, type ClipRule, type EvidenceKind, type EvidenceStance } from '@shared/procurement/strategy'
-import { FX_MODES, type BookView, type CommitteeReportView, type FxTile, type OutlookView, type PpvComponent, type ProcOverview, type RequirementsView, type SkillCell, type StrategyView, type SubstitutionView } from '@shared/procurement-views'
+import { FX_MODES, PLAN_LAYER_KINDS, PLAN_STEPS, type BookView, type CommitteeReportView, type FxTile, type OutlookView, type PpvComponent, type ProcOverview, type RequirementsView, type SkillCell, type StrategyView, type SubstitutionView } from '@shared/procurement-views'
 import fixture from './__fixtures__/smc-demo.json'
 
 // JSON modules widen literals ("modeled" → string, false → boolean, [a, b] → number[]), so a
@@ -175,7 +176,7 @@ function vocabularyFor(key: string, path: string): Vocabulary | null {
     case 'severity':
       return ALERT_SEVERITIES
     case 'instrument':
-      return under(/hedges\[/) ? HEDGE_INSTRUMENTS : under(/(recommendations|decisions)\[/) ? STRATEGY_INSTRUMENTS : null
+      return under(/hedges\[/) ? HEDGE_INSTRUMENTS : under(/(recommendations|decisions)\[|\.plan\.lines\[/) ? STRATEGY_INSTRUMENTS : null
     case 'allowedInstruments':
       return POLICY_INSTRUMENTS
     case 'root':
@@ -216,7 +217,7 @@ function vocabularyFor(key: string, path: string): Vocabulary | null {
     case 'tier':
       return TIERS
     case 'action':
-      return under(/\.audit\.rows\[/) ? AUDIT_ACTIONS : under(/(recommendations|decisions)\[/) ? RECOMMENDATION_ACTIONS : null
+      return under(/\.audit\.rows\[/) ? AUDIT_ACTIONS : under(/(recommendations|decisions)\[|\.plan\.(lines|thisMonth)\./) ? RECOMMENDATION_ACTIONS : null
     case 'allowedActions':
       return PROC_ACTIONS
     case 'stance':
@@ -231,7 +232,13 @@ function vocabularyFor(key: string, path: string): Vocabulary | null {
     case 'bucket':
       return under(/fva\[/) ? HORIZON_BUCKET_IDS : under(/cells\[|coverageGap\[|\.ladder\.(futures|contract|regulated|none)\[/) ? BUCKET_KEYS : null
     case 'step':
-      return FVA_STEPS
+      return under(/\.next\.step$/) ? PLAN_STEPS : FVA_STEPS
+    case 'layer':
+      return under(/\.plan\./) ? PLAN_LAYER_KINDS : null
+    case 'who':
+      return under(/\.next\.who$/) ? PERSONAS : null
+    case 'pick':
+      return under(/\.hedge\.pick$/) ? Object.keys(STRUCTURE_LABEL) : null
     case 'metric':
       return under(/skill\[/) ? SKILL_METRICS : under(/fva\[/) ? FVA_METRICS : null
     case 'benchmark':

@@ -8,6 +8,8 @@ import { VALIDATION_CHIP } from '../../../design/tokens'
 import { fmtDate, fmtKt, fmtNum, fmtPhpCompact, fmtPhpCompactSigned, fmtUsdCompact } from '../../../design/format'
 import { monthLabel } from '../../../charts/procurement-util'
 import { askPrompt, useAssistant } from '../../assistant/context'
+import { STRUCTURE_LABEL } from '@shared/procurement/hedgeStructure'
+import { HedgeComparison } from './HedgeComparison'
 import { ACTION_LABEL, STANCE_TONE, agreementTone, pickEvidence } from './units'
 
 // One purchase-window recommendation: the action sized in tonnes and pesos, three dated
@@ -241,6 +243,16 @@ export function RecommendationCard({
           </dd>
         </div>
       </dl>
+
+      {r.hedge && (
+        // Options program: lock, call or collar compared for the month — open when an option was picked, and always on paper.
+        <details className={clsx('mt-3 rounded border border-border px-3 py-2', printable && 'break-inside-avoid')} open={printable || r.hedge.pick !== 'lock'}>
+          <summary className="cursor-pointer text-xs text-muted hover:text-foreground">
+            Lock, call or collar: <span className="text-foreground">{STRUCTURE_LABEL[r.hedge.pick].toLowerCase()}</span> picked
+          </summary>
+          <HedgeComparison hedge={r.hedge} className="mt-2" />
+        </details>
+      )}
 
       <div className="mt-3">
         <EvidenceList items={r.evidence} printable={printable} />

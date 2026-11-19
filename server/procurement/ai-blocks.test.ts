@@ -236,7 +236,7 @@ describe('routes, names and the text contract (pure)', () => {
     expect(namesOf('book')).toEqual(['Book exposure', 'Policy status', 'Freight & FX'])
     expect(namesOf('requirements')).toEqual(['Requirements & coverage', 'PSD Philippines balance', 'GAIN excerpts'])
     expect(namesOf('outlook')).toEqual(['Prices & curve', 'Forecast scorecard', 'WASDE balance', 'PSD Philippines balance', 'COT positioning', 'Freight & FX'])
-    expect(namesOf('strategy')).toEqual(['Recommendations', 'Requirements & coverage', 'Prices & curve', 'Seasonality & windows', 'Landed cost', 'Cost at risk', 'WASDE balance', 'COT positioning'])
+    expect(namesOf('strategy')).toEqual(['Recommendations', 'Monthly plan', 'Requirements & coverage', 'Prices & curve', 'Seasonality & windows', 'Landed cost', 'Cost at risk', 'WASDE balance', 'COT positioning'])
   })
 
   it('an overflowing block drops whole trailing lines and says how many, within the cap; a single long line is cut at a word', () => {
@@ -752,6 +752,13 @@ describe('the provider on the seeded demo database', () => {
         expect(body.some((r) => r.startsWith(`${labelOf(line)}, featured card ${featured.deliveryMonth}: `)), `featured ${line}`).toBe(true)
         expect(body.some((r) => r.startsWith(`${labelOf(line)}, strongest case against ${featured.deliveryMonth}: `)), `against ${line}`).toBe(true)
       }
+      // Monthly plan (options program Stage 5): this month's to-dos, then one row per line, each month's priced share and its actions.
+      const plan = blockOf(procurementBlocks(ROUTES.strategy, asset), 'Monthly plan')
+      expect(plan.text.length).toBeLessThanOrEqual(PROC_BLOCK_MAX_CHARS)
+      if (s.plan.lines.every((l) => l.runId == null)) continue
+      const rows = bodyOf(plan)
+      expect(rows.some((r) => r.startsWith('This month: ')), asset).toBe(true)
+      for (const line of lines) expect(rows.some((r) => r.startsWith(`${labelOf(line)} (`)), `plan ${line}`).toBe(true)
     }
   })
 

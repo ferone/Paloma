@@ -15,7 +15,7 @@ export interface TabSpec<T extends string> {
 
 export type RequirementsTab = 'plan' | 'drivers'
 export type OutlookTab = 'outlook' | 'scorecard'
-export type StrategyTab = 'windows' | 'landed-cost' | 'evidence'
+export type StrategyTab = 'windows' | 'plan' | 'landed-cost' | 'evidence'
 export type BookTab = 'positions' | 'coverage' | 'approvals' | 'governance'
 
 export const REQUIREMENTS_TABS: readonly TabSpec<RequirementsTab>[] = [
@@ -30,6 +30,7 @@ export const OUTLOOK_TABS: readonly TabSpec<OutlookTab>[] = [
 
 export const STRATEGY_TABS: readonly TabSpec<StrategyTab>[] = [
   { tab: 'windows', path: '', label: 'Windows & actions' },
+  { tab: 'plan', path: 'plan', label: 'Monthly plan' },
   { tab: 'landed-cost', path: 'landed-cost', label: 'Landed cost' },
   { tab: 'evidence', path: 'evidence', label: 'Evidence' },
 ]

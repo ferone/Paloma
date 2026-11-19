@@ -107,6 +107,7 @@ import type {
   EvidenceChip,
   FxMode,
   OutlookView,
+  PlanLayerKind,
   ProcOverview,
   ProcOverviewRow,
   RecommendationView,
@@ -122,6 +123,7 @@ import { landedCost } from '../../shared/procurement/landedCost.js'
 import { releaseInstant } from '../../shared/procurement/releases.js'
 import { procSeries } from '../../shared/procurement/series.js'
 import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL, reachableCoverage, type BuyWindow, type Recommendation } from '../../shared/procurement/strategy.js'
+import { STRUCTURE_LABEL } from '../../shared/procurement/hedgeStructure.js'
 import { UNIVERSE, type AssetId } from '../../shared/universe.js'
 import { registerBlockProvider } from '../ai/analyst/providers.js'
 import { cotBlock, type ContextBlock } from '../ai/context.js'
@@ -204,6 +206,7 @@ export const PROC_BLOCK_NAMES = {
   seasonality: 'Seasonality & windows',
   landed: 'Landed cost',
   cfar: 'Cost at risk',
+  hedgePlan: 'Monthly plan',
 } as const
 export type ProcBlockKey = keyof typeof PROC_BLOCK_NAMES
 
@@ -216,7 +219,7 @@ export const PROC_ROUTE_BLOCKS: Readonly<Record<ProcPage, readonly ProcBlockKey[
   book: ['book', 'policy', 'freightFx'],
   requirements: ['requirements', 'psd', 'gain'],
   outlook: ['prices', 'scorecard', 'wasde', 'psd', 'cot', 'freightFx'],
-  strategy: ['recommendations', 'requirements', 'prices', 'seasonality', 'landed', 'cfar', 'wasde', 'cot'],
+  strategy: ['recommendations', 'hedgePlan', 'requirements', 'prices', 'seasonality', 'landed', 'cfar', 'wasde', 'cot'],
 }
 
 /** The pages read per commodity (src/features/procurement/tabs.ts ASSET_SCOPED_ROUTE). */
@@ -2084,6 +2087,44 @@ export function costAtRiskBlock(s: StrategyView, lineRuns: readonly StrategyLine
   return presentBlock(name, assetScope(s.asset, s.lines), latestDate(simulated.map((x) => x.r.asOf)), body)
 }
 
+/** The plan's layer kinds in words. */
+const PLAN_LAYER_WORD: Record<PlanLayerKind, string> = { physical: 'physical', futures: 'futures lock', options: 'options' }
+
+/**
+ * Monthly plan (options program Stage 5): this month's to-dos with who moves each next; per line of the asset the priced
+ * share of every delivery month, then the months with an action — how the month is priced by layer (options at their
+ * delta), the action, the structure picked and who acts next; the booked options with their cap, floor and expiry as a
+ * detail. Persona-free, as the view serves it.
+ */
+export function hedgePlanBlock(s: StrategyView): ContextBlock {
+  const name = PROC_BLOCK_NAMES.hedgePlan
+  const p = s.plan
+  if (p.lines.length === 0 || p.lines.every((l) => l.runId == null)) return unavailableBlock(name, `No strategy run yet: ${STRATEGY_RUN_FIX}`)
+  const kt = (t: number) => `${fixed(t / 1000, 1)} kt`
+  const todo = p.thisMonth.items.map((x) => `${label(x.line)} ${x.month}: ${RECOMMENDATION_ACTION_LABEL[x.action]} ${tonnes(x.tonnes)}${x.layer ? ` (${PLAN_LAYER_WORD[x.layer]})` : ''} — ${x.next.label}${x.premiumPhp != null ? `, premium ${php(x.premiumPhp)}` : ''}`)
+  const rows: Line[] = p.lines.map((l): Line => {
+    const priced = l.rows.filter((r) => r.requirementT > 0).map((r) => `${r.month} ${pct(r.pricedPct)}${r.band ? `/${pct(r.band.targetPct)}` : ''}`)
+    const acting = l.rows
+      .filter((r) => r.action != null && r.action.tonnes > 0)
+      .map((r) => {
+        const a = r.action!
+        const y = r.layers
+        const layers = [`physical ${kt(y.inventoryT + y.physicalT)}`, `futures ${kt(y.futuresT)}`, `options ${kt(y.callsT + y.collarsT + y.otherT)}`, `price open ${kt(y.priceOpenT)}`, `open ${kt(y.openT)}`].join(', ')
+        const how = a.hedge ? `${STRUCTURE_LABEL[a.hedge.pick].toLowerCase()} picked of lock, call and collar` : (a.noHedgeReason ?? (a.layer ? PLAN_LAYER_WORD[a.layer] : 'no structure'))
+        return `${r.month} [${layers}]: ${RECOMMENDATION_ACTION_LABEL[a.action]} ${tonnes(a.tonnes)}, ${how}; next ${a.next.label}`
+      })
+    return { text: `${label(l.line)} (${l.runId != null ? `run #${l.runId}` : 'no strategy run'}): priced/target by delivery month ${priced.join(', ') || NA}. Actions: ${acting.join(' | ') || 'none with tonnes'}.`, keep: 'row' }
+  })
+  const options = p.lines.flatMap((l) => [...new Map(l.rows.flatMap((r) => r.options).map((o) => [o.hedgeId, o])).values()].map((o) => `${label(l.line)} ${o.kind} ${o.hedgeId} ${o.lots} lots ${o.root} ${o.contractMonth}${o.capQuote != null ? ` cap ${fixed(o.capQuote, 2)} ${o.unit}` : ''}${o.floorQuote != null ? ` floor ${fixed(o.floorQuote, 2)} ${o.unit}` : ''}, expires ${o.expiry ?? NA}, ${o.status}`))
+  const body: Line[] = [
+    `MODELED: rows are delivery months; this month is ${p.month}. Layers count options at their delta, as the coverage ladder does. Options are approved and executed by Treasury, the CFO or the Risk Committee (never the one who approved); the Head of Procurement advises.`,
+    { text: `This month: ${todo.length ? todo.join('; ') : 'nothing to do'}; option premium due ${p.thisMonth.premiumPhp == null ? 'none' : php(p.thisMonth.premiumPhp)}.`, keep: 'row' },
+    ...rows,
+    { text: `Options booked: ${options.length ? options.join('; ') : 'none'}.`, keep: 'detail' },
+  ]
+  return presentBlock(name, assetScope(s.asset, s.lines), p.asOf, body)
+}
+
 // ---------------------------------------------------------------------------
 // The provider
 // ---------------------------------------------------------------------------
@@ -2230,6 +2271,7 @@ const BUILDERS: Readonly<Record<ProcBlockKey, Builder>> = {
     return landedCostBlock(s, modes)
   },
   cfar: (r) => costAtRiskBlock(r.strategy(), r.lineRuns()),
+  hedgePlan: (r) => hedgePlanBlock(r.strategy()),
 }
 
 /**

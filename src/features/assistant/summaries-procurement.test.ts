@@ -1560,6 +1560,16 @@ describe('strategy summary (pure)', () => {
     expect(lineStarting(shown, '- Mar ’27: ')).toContain('; cover 71.8% → target 85%, counting awaiting approval: 60,000 t (approval #12); ')
     // wheat: each line names its own run, in the head and over its cards
     const wheat: StrategyView = { ...v, asset: 'wheat', line: 'milling_wheat', lines: ['milling_wheat', 'feed_wheat'], recommendations: [{ ...jan, line: 'milling_wheat' }, { ...jan, id: 402, runId: 8, line: 'feed_wheat' }] }
+    // the Monthly plan of a two-line asset, every month compared with a long rule sentence, fits uncut: months beyond the room are counted
+    const row = demo.plan.lines[0].rows.find((r) => r.action?.hedge != null)!
+    const longWhy = `${row.action!.hedge!.why} `.repeat(4)
+    const compared = demo.plan.lines[0].rows.map((r) => ({ ...r, action: { ...row.action!, hedge: { ...row.action!.hedge!, why: longWhy } } }))
+    const twoLines = { ...demo.plan, lines: [{ ...demo.plan.lines[0], line: 'milling_wheat' as const, rows: compared }, { ...demo.plan.lines[0], line: 'feed_wheat' as const, rows: compared }] }
+    const planned = strategySummary({ ...wheat, plan: twoLines }, 'plan').summary
+    expect(planned).not.toContain('[truncated]')
+    expect(utf8(planned)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset - 64)
+    expect(planned).toContain('Milling wheat plan (run #14): ')
+    expect(planned).toContain('Feed wheat plan (run #14): ')
     const w = strategySummary(wheat, 'windows').summary
     expect(w).toContain('Strategy for Wheat: lines Milling wheat · Feed wheat; as of 2026-11-12; Milling wheat run #7 · Feed wheat run #8; policy v1;')
     expect(w).toContain('Recommendations, Milling wheat (run #7): 1 card on screen')
@@ -1642,6 +1652,10 @@ describe('strategy summary (pure)', () => {
         expect(lineStarting(s.summary, 'Later months ')).toBe(
           'Later months (one-line rows on screen; all Layer in; CFR basis contract, fix futures, medium confidence, approver Head of Procurement unless noted): Dec ’26 12.0 kt; Jan ’27 12.0 kt; Feb ’27 12.0 kt; Mar ’27 12.0 kt; Apr ’27 12.0 kt; May ’27 12.0 kt; Jun ’27 12.0 kt; Jul ’27 12.0 kt; Aug ’27 12.0 kt; Sep ’27 12.0 kt; Oct ’27 12.0 kt.',
         )
+      } else if (t.tab === 'plan') {
+        // the plan names each month's action itself, in the plan helpers' strings
+        expect(s.summary).toContain('Monthly plan: rows are delivery months')
+        expect(s.summary).toContain('Yellow corn plan (run #14): Nov ’26: ')
       } else {
         // the other tabs carry the cards as one line, the nearest month as its row
         expect(s.summary).toContain('Recommendations (on the Windows & actions tab, not on this screen): Yellow corn (run #7) 12 cards, 0 months inside policy, nearest Nov ’26 Layer in 12.0 kt, CFR basis contract, fix futures, medium confidence, approver Head of Procurement.')
@@ -1649,6 +1663,16 @@ describe('strategy summary (pure)', () => {
     }
     // a multi-line asset: the room never runs out before the second line is counted and its cards named
     const wheat: StrategyView = { ...big, asset: 'wheat', line: 'milling_wheat', lines: ['milling_wheat', 'feed_wheat'], recommendations: [...cards.map((r) => ({ ...r, line: 'milling_wheat' as const })), ...cards.map((r) => ({ ...r, id: r.id + 100, runId: 8, line: 'feed_wheat' as const }))] }
+    // the Monthly plan of a two-line asset, every month compared with a long rule sentence, fits uncut: months beyond the room are counted
+    const row = demo.plan.lines[0].rows.find((r) => r.action?.hedge != null)!
+    const longWhy = `${row.action!.hedge!.why} `.repeat(4)
+    const compared = demo.plan.lines[0].rows.map((r) => ({ ...r, action: { ...row.action!, hedge: { ...row.action!.hedge!, why: longWhy } } }))
+    const twoLines = { ...demo.plan, lines: [{ ...demo.plan.lines[0], line: 'milling_wheat' as const, rows: compared }, { ...demo.plan.lines[0], line: 'feed_wheat' as const, rows: compared }] }
+    const planned = strategySummary({ ...wheat, plan: twoLines }, 'plan').summary
+    expect(planned).not.toContain('[truncated]')
+    expect(utf8(planned)).toBeLessThanOrEqual(PAGE_SUMMARY_MAX_BYTES.asset - 64)
+    expect(planned).toContain('Milling wheat plan (run #14): ')
+    expect(planned).toContain('Feed wheat plan (run #14): ')
     const w = strategySummary(wheat, 'windows').summary
     expect(w).not.toContain('[truncated]')
     expect(w).toContain('Recommendations, Milling wheat (run #7): 12 cards on screen, 0 months inside policy (folded).')
@@ -1856,6 +1880,7 @@ const skillAt = (line: ProcCommodityId, h: number, value: number | null, dmP: nu
 
 function reportDecision(over: Partial<RecommendationView> & Pick<RecommendationView, 'id' | 'line' | 'asset'>): RecommendationView {
   return {
+    hedge: null,
     runId: 5,
     action: 'layer',
     deliveryMonth: '2027-01',

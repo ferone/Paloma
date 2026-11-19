@@ -27,6 +27,8 @@ import {
 } from '@shared/procurement'
 import { FVA_STEPS, MIN_SCORED_ORIGINS, OUTLOOK_HEADLINE_BUCKET, priceRunLine, validationStatus, type LeaderboardRow, type ValidationStatus } from '@shared/procurement/forecast'
 import { RECOMMENDATION_ACTION_LABEL, STRATEGY_INSTRUMENT_LABEL, reachableCoverage, type EvidenceChip } from '@shared/procurement/strategy'
+import { STRUCTURE_LABEL } from '@shared/procurement/hedgeStructure'
+import * as ph from '../procurement/pages/plan-helpers'
 import { plainRemedies, plainReportText } from '../procurement/remedies'
 import type {
   ApprovalRow,
@@ -1588,6 +1590,42 @@ function strategyCfarText(d: StrategyView): string {
  * go to the figures on screen (A15: the chat prompt stays within its budget). Every figure takes the page's own format
  * call (strategy-helpers); the cards take the bytes the other lines leave, so the summary fits its budget uncut.
  */
+/**
+ * The Monthly plan tab (options program Stage 5), persona-free and date-stable: this month's to-dos by who moves them
+ * next, then each line's delivery months with a requirement — how the month is priced by layer, its action, who
+ * acts next and the structure picked — in the plan helpers' own strings, so the page and the reading match. Each line
+ * takes an equal share of `roomBytes` (months kept whole while they fit, the rest counted); the rule's sentence of the
+ * first month compared is said once per line, since the rule is one for every month.
+ */
+export function strategyPlanText(d: StrategyView, roomBytes: number): string[] {
+  const p = d.plan
+  const out = [`Monthly plan: rows are delivery months; "this month" is ${p.month}, the as-of's calendar month. ${ph.thisMonthTitle(p)}; option premium due this month ${p.thisMonth.premiumPhp == null ? 'none' : fmtPhpCompact(p.thisMonth.premiumPhp)}.`]
+  for (const g of ph.toDoGroups(p.thisMonth.items)) out.push(`${g.label}: ${within(g.items.map((x) => `${ph.toDoText(x)}${x.premiumPhp != null ? ` (premium ${fmtPhpCompact(x.premiumPhp)})` : ''}`), 600, '; ', 'item')}.`)
+  // A few characters here take three bytes (’, —, ₱): the character budget keeps 15 % of slack for them.
+  const perLine = Math.max(400, Math.floor((roomBytes - utf8(out.join('\n'))) / Math.max(1, p.lines.length) / 1.15))
+  for (const l of p.lines) {
+    const months = l.rows
+      .filter((r) => r.requirementT > 0)
+      .map((r) => {
+        const a = r.action
+        const h = a?.hedge ?? null
+        const how = `${ph.segmentsText(r).replace(/^[^:]+: /, '')}; priced ${r.pricedPct == null ? 'n/a' : `${fmtNum(r.pricedPct, 0)}%`}${r.band ? ` (target ${fmtNum(r.band.targetPct, 0)}%)` : ''}`
+        const act = a == null ? 'no recommendation' : `${ph.actionText(a)}; next: ${a.next.label}${h ? `; ${STRUCTURE_LABEL[h.pick].toLowerCase()} picked` : a.noHedgeReason ? `; ${a.noHedgeReason}` : ''}`
+        return `${monthLabel(r.month)}: ${how}; ${act}`
+      })
+    const firstWhy = l.rows.find((r) => r.action?.hedge != null)?.action?.hedge?.why
+    const options = [...new Set(l.rows.flatMap((r) => r.options.map((o) => `${o.kind} ${o.hedgeId} ${o.lots} lots ${o.contractMonth}${o.expiry ? ` expiring ${o.expiry}` : ''}`)))]
+    const tail = [
+      firstWhy ? ` Structure rule (first month compared): ${firstWhy}.` : '',
+      ` Options booked: ${options.length ? within(options, 300, '; ', 'option') : 'none'}.`,
+      l.cfar ? ` Cost at risk (95 %) ${fmtPhpCompact(l.cfar.beforeCfar95Php)} before, ${fmtPhpCompact(l.cfar.afterCfar95Php)} after (options at delta).` : '',
+    ].join('')
+    const head = `${lineLabel(l.line)} plan (${l.runId != null ? `run #${l.runId}` : 'no run'}): `
+    out.push(`${head}${months.length ? within(months, Math.max(120, perLine - head.length - tail.length), ' | ', 'month') : 'no month with a requirement'}.${tail}`)
+  }
+  return out
+}
+
 export function strategySummary(d: StrategyView, tab: string): PageContextValue {
   const spec = STRATEGY_TABS.find((x) => x.tab === tab)
   const tabLabel = spec?.label ?? tab
@@ -1599,6 +1637,7 @@ export function strategySummary(d: StrategyView, tab: string): PageContextValue 
     notesLine(d.provenance.note),
   ]
   const label = `Strategy — ${assetLabel(d.asset)} · ${tabLabel}`
+  if (spec?.tab === 'plan') return { label, summary: lines('asset', ...head, ...strategyPlanText(d, PAGE_SUMMARY_MAX_BYTES.asset - STRATEGY_HEADROOM - utf8(head.filter(Boolean).join('\n')) - 1)) }
   if (spec?.tab === 'landed-cost' || spec?.tab === 'evidence') {
     const detail = spec.tab === 'landed-cost' ? [...strategyLandedText(d), strategySubstitutionText(d)] : [...strategyBacktestText(d), strategyCfarText(d)]
     return { label, summary: lines('asset', ...head, strategyCardsBrief(d), ...detail) }

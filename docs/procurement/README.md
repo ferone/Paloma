@@ -38,7 +38,7 @@ show a "switched off" state, its assets leave the pickers, its six jobs skip the
 | Overview | `/procurement` | For each input: requirement, cover against policy, landed cost against budget, PPV, cost at risk, the next action | — |
 | Requirements | `/procurement/requirements` | How many tonnes, by business unit and month; where the numbers come from; how well demand was forecast | Plan · Drivers |
 | Price outlook | `/procurement/outlook` | What the price is likely to do and how reliable that view has been (fan, scorecard, FVA, hedgehog) | Outlook · Scorecard |
-| Strategy | `/procurement/strategy` | When and how to buy or hedge the uncovered part; landed cost by origin; the backtest behind the rules | Windows & actions · Landed cost · Evidence |
+| Strategy | `/procurement/strategy` | When and how to buy or hedge the uncovered part; landed cost by origin; the backtest behind the rules | Windows & actions · Monthly plan · Landed cost · Evidence |
 | Book | `/procurement/book` | Contracts, hedges, suppliers, coverage and marks, approvals, the audit trail and the policy | Positions · Coverage & MTM · Approvals · Audit & policy |
 | Committee report | `/procurement/report` | The month's position for the CFO and the Risk Committee, ready to print | — |
 

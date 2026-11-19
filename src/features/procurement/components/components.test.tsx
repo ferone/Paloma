@@ -194,8 +194,8 @@ describe('RecommendationCard', () => {
     expect(screen.getByText('80%')).toBeInTheDocument()
     expect(screen.getByText('strong agreement')).toBeInTheDocument()
     expect(screen.getByText('Validated')).toBeInTheDocument()
-    // the card's Modeled chip plus one per modeled evidence row shown (carry, value)
-    expect(screen.getAllByText('Modeled')).toHaveLength(3)
+    // the card's Modeled chip, one per modeled evidence row shown (carry, value) and the lock / call / collar comparison's
+    expect(screen.getAllByText('Modeled')).toHaveLength(4)
     expect(screen.getByText(/Requires Head of Procurement · Physical procurement authority · policy v1/)).toBeInTheDocument()
     // the figures sit in no-break spans, so a term reads as one text across its elements
     expect(screen.getByText(wholeText('11 Nov 2026 → 15 Dec 2026'))).toBeInTheDocument()

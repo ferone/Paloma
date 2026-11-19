@@ -26,6 +26,7 @@ import { provenanceNotes } from './book-helpers'
 import { chartDates, codeSpans, lineLabel } from './outlook-helpers'
 import { policyChip } from './overview-helpers'
 import * as h from './strategy-helpers'
+import { PlanTab } from './StrategyPlan'
 
 // The Strategy page: Windows & actions (the purchase-window calendar with its gated signals, the
 // recommendations per line with their validation and forecast lines, the coverage gap, the seasonal
@@ -926,6 +927,7 @@ export default function StrategyPage({ tab }: { tab: StrategyTab }) {
   } else if (isNotConfigured(q.data)) body = <NotConfiguredState info={q.data} />
   else if (!view) body = <ErrorNote error={new Error('The server answered without a strategy view')} onRetry={() => q.refetch()} />
   else if (tab === 'windows') body = <WindowsTab view={view} />
+  else if (tab === 'plan') body = <PlanTab view={view} />
   else if (tab === 'landed-cost') body = <LandedTab view={view} fx={fx} onFx={setFx} onOrigin={(o) => setPicked({ asset, origin: o })} refreshing={q.isFetching} />
   else body = <EvidenceTab view={view} />
 

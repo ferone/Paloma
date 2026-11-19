@@ -29,6 +29,7 @@ import { DerivationProvider, useDerivation } from '../components/derivation-cont
 import type { StrategyTab } from '../tabs'
 import StrategyPage from './StrategyPage'
 import * as h from './strategy-helpers'
+import * as ph from './plan-helpers'
 
 const get = vi.fn()
 const post = vi.fn()
@@ -72,6 +73,7 @@ const NOT_JUDGED = 'not judged: no margin facility recorded'
 
 function card(over: Partial<RecommendationView> & Pick<RecommendationView, 'id' | 'deliveryMonth'>): RecommendationView {
   return {
+    hedge: null,
     runId: 7,
     asset: 'corn',
     line: 'corn',
@@ -207,6 +209,7 @@ function demoView(over: Partial<StrategyView> = {}): StrategyView {
     landed: landedAt('spot'),
     backtest: BACKTEST_FAILED,
     cfar: CFAR,
+    plan: corn.plan,
     provenance: { source: 'proc_strategy_runs #7 (recommend, 2026-11-12) · coverage ladder v1 · forecast backtest #3', asOf: AS_OF, modeled: true, note: 'every seasonal walk-forward failed: the engine runs on value, carry, COT and the coverage gap' },
     ...over,
   }
@@ -575,7 +578,7 @@ describe('StrategyPage · Windows & actions', () => {
     const actions = await panel('Recommended actions')
     expect(get).toHaveBeenCalledWith('/procurement/views/strategy', { params: { asset: 'corn', origin: undefined, fx: 'spot' } })
     const tabs = screen.getByRole('navigation', { name: 'Section' })
-    expect(within(tabs).getAllByRole('link').map((a) => a.textContent)).toEqual(['Windows & actions', 'Landed cost', 'Evidence'])
+    expect(within(tabs).getAllByRole('link').map((a) => a.textContent)).toEqual(['Windows & actions', 'Monthly plan', 'Landed cost', 'Evidence'])
     expect(screen.getByText('Yellow corn', { selector: '.label' })).toBeInTheDocument()
     expect(screen.getByText('run #14')).toBeInTheDocument()
     expect(screen.getByText('policy v1')).toBeInTheDocument()
@@ -974,6 +977,63 @@ describe('StrategyPage · Evidence', () => {
     renderPage('evidence')
     const none = await panel('Cost at risk — 12 months, before and after the proposed actions')
     expect(within(none).getByText('No strategy run yet')).toBeInTheDocument()
+  })
+})
+
+describe('StrategyPage · Monthly plan', () => {
+  it('this month’s to-dos grouped by who acts, one row per delivery month with its layers, and the lock / call / collar comparison of the month compared', async () => {
+    const registry = renderPage('plan')
+    const plan = corn.plan
+    const head = await panel(ph.thisMonthTitle(plan))
+    expect(ph.thisMonthTitle(plan)).toBe('This month (Nov 2026): 1 thing to do')
+    const desk = within(head).getByRole('region', { name: 'Desk submits' })
+    expect(desk).toHaveTextContent(ph.toDoText(plan.thisMonth.items[0]))
+    expect(within(head).getByText(/Option premium due this month/)).toHaveTextContent('none')
+    const table = screen.getByRole('table', { name: 'Monthly plan, Yellow corn' })
+    expect(within(table).getAllByRole('row')).toHaveLength(1 + plan.lines[0].rows.length)
+    const mar = plan.lines[0].rows.find((r) => r.month === '2027-03')!
+    expect(within(table).getByText(ph.actionText(mar.action!))).toBeInTheDocument()
+    expect(within(table).getByRole('img', { name: ph.segmentsText(mar) })).toBeInTheDocument()
+    // The month compared: the lock picked, the call and the collar beside it.
+    const compared = screen.getByRole('table', { name: 'Structures compared' })
+    const rows = within(compared).getAllByRole('row').slice(1)
+    expect(rows.map((r) => r.querySelector('th')?.textContent)).toEqual(['Futures lockPicked', 'Call (cap)', 'Zero-cost collar'])
+    expect(rows[0]).toHaveAttribute('aria-current', 'true')
+    expect(screen.getByText('No option is booked on these months.')).toBeInTheDocument()
+    expect(registry.getSnapshot().find((e) => e.layer === 'page')).toMatchObject({ label: 'Strategy — Corn · Monthly plan', summary: expect.stringContaining('Monthly plan: rows are delivery months') })
+  })
+
+  it('a collar month: the option layer, its premium, who approves (the Head of Procurement advising), and a booked collar’s cap, floor and expiry', async () => {
+    const base = corn.plan
+    const row = base.lines[0].rows.find((r) => r.month === '2027-03')!
+    const recHedge = corn.recommendations[0].hedge!
+    const hedge = {
+      ...recHedge,
+      pick: 'collar' as const,
+      why: 'price at the 85th percentile (restrict ≥ 80): a call would cost 5.4 % of the forward (limit 5 %), so a zero-cost collar caps the rise',
+      legs: [
+        { kind: 'call' as const, side: 'buy' as const, strikeQuote: 495.5, strikeUsdT: 195, premiumQuote: 12, premiumUsdT: 4.7, delta: 0.36 },
+        { kind: 'put' as const, side: 'sell' as const, strikeQuote: 430.25, strikeUsdT: 169.4, premiumQuote: 12, premiumUsdT: 4.7, delta: -0.3 },
+      ],
+      premiumUsdTotal: 0,
+      premiumPhpTotal: 0,
+      premiumPhpPerT: 0,
+    }
+    const next = { step: 'approve' as const, who: ['treasury', 'cfo', 'risk_committee'] as const, label: 'Treasury, CFO or Risk Committee approves (Head of Procurement advises)' }
+    const action = { ...row.action!, instrument: 'collar' as const, layer: 'options' as const, hedge, state: 'submitted' as const, approvalId: 77, ladder: 'derivative' as const, next: { ...next, who: [...next.who] } }
+    const option = { hedgeId: 'DEMO-HG-0009', structureId: 'ST-0001', kind: 'collar' as const, root: 'ZC' as const, contractMonth: '2027-03', status: 'open' as const, lots: 40, notionalT: 40 * 127.006, coverT: 40 * 127.006 * 0.66, capQuote: 495.5, floorQuote: 430.25, unit: '¢/bu', expiry: '2027-02-19' }
+    const rows = base.lines[0].rows.map((r) => (r.month === '2027-03' ? { ...r, action, options: [option] } : r))
+    served.corn = demoView({ plan: { ...base, lines: [{ ...base.lines[0], rows }], thisMonth: { items: [{ line: 'corn', month: '2027-03', recommendationId: action.recommendationId, layer: 'options', action: action.action, tonnes: action.tonnes, next: action.next, premiumPhp: 0 }], premiumPhp: 0 } } })
+    renderPage('plan')
+    const head = await panel('This month (Nov 2026): 1 thing to do')
+    expect(within(head).getByRole('region', { name: next.label })).toHaveTextContent('Corn · Mar ’27: Layer in 12.0 kt · Options')
+    const table = screen.getByRole('table', { name: 'Monthly plan, Yellow corn' })
+    expect(within(table).getByText('Layer in 12.0 kt · Zero-cost collar')).toBeInTheDocument()
+    expect(within(table).getByText(`submitted · ${next.label}`)).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'Options booked' })).toHaveTextContent('DEMO-HG-0009 · 40 lots ZC 2027-03 · cap 495.50 ¢/bu · floor 430.25 ¢/bu · expires 19 Feb 2027')
+    const compared = screen.getByRole('table', { name: 'Structures compared' })
+    expect(within(compared).getAllByRole('row')[3]).toHaveAttribute('aria-current', 'true')
+    expect(screen.getByRole('region', { name: 'Lock, call or collar, ZCH27' })).toHaveTextContent('sell the 430.25 ¢/bu put (margined)')
   })
 })
 

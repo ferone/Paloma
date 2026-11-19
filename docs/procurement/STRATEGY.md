@@ -254,6 +254,15 @@ backtest before the strategy, so confidence, validation and the expected saving 
 - **Windows & actions**: the signal calendar (gated rows say why), the seasonal pattern, the recommendation cards (action,
   tonnes, instrument, tranches, the evidence for and against, the clips, the approver, Send to committee), and the coverage gap
   per month.
+- **Monthly plan** (options program): "this month" — the actions whose window has opened and the approvals waiting on a
+  decision or an execution, grouped by who moves each next (the desk submits; the approver's tier and above decide; Treasury,
+  the CFO or the Risk Committee execute an option, never the one who approved; the Head of Procurement advises), with the month's
+  option premium — then, per line, one row per delivery month: the P50 need, how it is priced by layer (stock, physical with a
+  fixed price, futures, calls and collars at their delta as the ladder counts them, bought on basis with the price still open,
+  open), the month's action, who acts next, the premium and the picked structure's cost if prices fall, stay flat or rise, then
+  the options booked (cap, floor, expiry) and each compared month's lock / call / collar table (section 7a). Rows are delivery
+  months; "this month" is the as-of's calendar month. Built by `shared/procurement/hedgePlan.ts` from the ladder, the book and
+  the latest run's cards; the layers sum to the ladder's price-protected tonnes.
 - **Landed cost**: the cost waterfall at the chosen FX (spot, forward, budget or locked) with the "FX vs budget" leg, the cost by
   origin with the duty basis, and the corn / feed-wheat switch.
 - **Evidence**: the decision backtest per strategy with its interval, the permutation p and its number of shifts, the regime

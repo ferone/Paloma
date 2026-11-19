@@ -463,8 +463,9 @@ describe('a check through the request and the lookup', () => {
     const sent = calls[0].body
     expect(sent).toMatchObject({ model: getAssistantSettings().model, max_tokens: 1400, temperature: 0.1 })
     expect(sent.messages.map((m) => m.role)).toEqual(['system', 'user'])
-    const blocks = procurementBlocks(WINDOW_CHECK_ROUTE, 'corn')
-    expect(blocks.map((b) => b.name)).toEqual(PROC_ROUTE_BLOCKS.strategy.map((k) => PROC_BLOCK_NAMES[k]))
+    // The page's blocks less the Monthly plan, which restates the cards month by month (windowCheckScope).
+    const blocks = procurementBlocks(WINDOW_CHECK_ROUTE, 'corn').filter((b) => b.name !== PROC_BLOCK_NAMES.hedgePlan)
+    expect(blocks.map((b) => b.name)).toEqual(PROC_ROUTE_BLOCKS.strategy.filter((k) => k !== 'hedgePlan').map((k) => PROC_BLOCK_NAMES[k]))
     expect(blocks).toHaveLength(8)
     const proposal = proposalText(getRecommendation(card.id)!, 'corn')
     const glossary = retrieve(proposal, WINDOW_CHECK_ROUTE, { budgetTokens: 1500, maxQuestionMatches: 2 })

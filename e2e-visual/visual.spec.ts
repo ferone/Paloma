@@ -24,6 +24,7 @@ const ROUTES = [
   '/procurement/outlook',
   '/procurement/outlook/scorecard',
   '/procurement/strategy',
+  '/procurement/strategy/plan',
   '/procurement/strategy/landed-cost',
   '/procurement/strategy/evidence',
   '/procurement/book',

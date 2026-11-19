@@ -22,6 +22,8 @@
 import { black76Call } from './black76'
 
 export type StructureKind = 'lock' | 'call' | 'collar'
+/** Months nearer than this are bought physical at a fixed price (the lead rule): no structure is compared. */
+export const MIN_STRUCTURE_LEAD = 3
 export const STRUCTURE_LABEL: Record<StructureKind, string> = { lock: 'Futures lock', call: 'Call (cap)', collar: 'Zero-cost collar' }
 
 /** z of the 90th percentile of a standard normal. */

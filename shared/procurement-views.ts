@@ -83,7 +83,7 @@ import {
 } from './procurement.js'
 import type { ForecastTarget, FvaStep, HorizonBucket, LeaderboardRow, ValidationStatus } from './procurement/forecast.js'
 import type { SeriesFrequency } from './procurement/series.js'
-import type { BuyWindow, CarryRead, EvidenceChip, PolicyClip, RecommendationAction, SignalKey, StrategyBacktestResult, StrategyInstrument } from './procurement/strategy.js'
+import type { BuyWindow, CarryRead, EvidenceChip, PolicyClip, RecommendationAction, RecommendationHedge, SignalKey, StrategyBacktestResult, StrategyInstrument } from './procurement/strategy.js'
 
 // The domain types the pages render next to the view shapes, re-exported so page code imports
 // from one place (a rename in the hub is then one import line here).
@@ -124,7 +124,7 @@ export type {
   WaterfallKey,
 } from './procurement.js'
 export type { FvaStep, HorizonBucket, LeaderboardRow, ValidationStatus } from './procurement/forecast.js'
-export type { BuyWindow, CarryRead, EvidenceChip, PolicyClip, RecommendationAction, StrategyBacktestResult, StrategyInstrument } from './procurement/strategy.js'
+export type { BuyWindow, CarryRead, EvidenceChip, PolicyClip, RecommendationAction, RecommendationHedge, StrategyBacktestResult, StrategyInstrument } from './procurement/strategy.js'
 
 /** Paths under /api/procurement the hooks and the demo fixture share (query strings excluded). */
 export const PROC_VIEW_PATHS = {
@@ -518,6 +518,8 @@ export interface RecommendationView {
   blockedReason: string | null
   policyVersion: number
   text: string
+  /** Options program: lock, call and collar compared for the month and the one picked; null when none were compared (or the run predates the comparison). */
+  hedge: RecommendationHedge | null
   modeled: true
 }
 
@@ -662,7 +664,140 @@ export interface StrategyView extends PersonaStamp {
   landed: LandedCostView | null
   backtest: BacktestView | null
   cfar: CfarView | null
+  /** The Monthly plan tab: every line of the asset, month by month (options program Stage 5). */
+  plan: HedgePlanView
   provenance: Provenance
+}
+
+// ── The Monthly plan (options program Stage 5) ──────────────────────────────
+// One row per delivery month: what is priced and how (physical, futures, options), what is still open,
+// the month's action, who moves it next and what it costs. Persona-free: the same figures for everyone.
+
+/** Where a month's price-protected tonnes come from. Options count at their delta cover, as the ladder counts them. */
+export interface PlanLayers {
+  /** Stock on hand allocated to the month. */
+  inventoryT: number
+  /** Physical bought at a fixed price, plus the fixed tonnes of basis contracts. */
+  physicalT: number
+  /** Futures hedges (a short is negative). */
+  futuresT: number
+  /** Bought calls not part of a collar, at delta. */
+  callsT: number
+  /** Collars, at their net delta (bought call less sold put). */
+  collarsT: number
+  /** Any other derivative leg (a bought put, a swap), at delta. */
+  otherT: number
+  /** Bought on basis or index, futures not fixed yet: volume secured, price still open (not in the protected sum). */
+  priceOpenT: number
+  /** Requirement (P50) not price-protected. */
+  openT: number
+  /** A net-short derivative book protects nothing: its tonnes, shown instead of negative layers (0 otherwise). */
+  netShortT: number
+}
+
+/** A booked option position linked to the month (a collar is one entry, its two legs together). */
+export interface PlanOption {
+  /** The bought leg's id (the approval subject of a collar). */
+  hedgeId: string
+  structureId: string | null
+  kind: 'call' | 'collar' | 'put'
+  root: HedgeRoot
+  contractMonth: string
+  status: HedgeStatus
+  lots: number
+  /** The month's share of the position's notional tonnes. */
+  notionalT: number
+  /** The month's share of its delta cover. */
+  coverT: number
+  /** Cap (call strike) and, for a collar, floor (put strike), in the root's quote unit. */
+  capQuote: number | null
+  floorQuote: number | null
+  unit: string
+  /** Last trading day of the option (null when the book has none). */
+  expiry: string | null
+}
+
+export const PLAN_STEPS = ['submit', 'approve', 'execute', 'done', 'closed', 'none'] as const
+export type PlanStep = (typeof PLAN_STEPS)[number]
+
+/** Who moves a month's action next (persona-free: the roles, never the reader). */
+export interface PlanNextStep {
+  step: PlanStep
+  /** The personas who can take the step (the approver's tier and above; an executor other than the approver). */
+  who: Persona[]
+  /** One line: 'Desk submits', 'Treasury approves (Head of Procurement advises)', 'Treasury, CFO or Risk Committee executes, not the approver'. */
+  label: string
+}
+
+export const PLAN_LAYER_KINDS = ['physical', 'futures', 'options'] as const
+export type PlanLayerKind = (typeof PLAN_LAYER_KINDS)[number]
+
+export interface PlanAction {
+  recommendationId: number
+  action: RecommendationAction
+  instrument: StrategyInstrument
+  /** The layer the action adds to: physical (fixed-price purchase), futures (a basis contract with its futures fixed: the lock) or options (a call or collar). */
+  layer: PlanLayerKind | null
+  tonnes: number
+  window: { from: string; to: string }
+  /** The window opens on or before the end of the plan's month: to do now. */
+  dueNow: boolean
+  text: string
+  approvalId: number | null
+  state: ProcState | null
+  ladder: ApprovalLadder
+  requiredTier: Persona
+  next: PlanNextStep
+  hedge: RecommendationHedge | null
+  /** Why no structures were compared for a month with tonnes; null when they were or there is nothing to protect. */
+  noHedgeReason: string | null
+}
+
+export interface HedgePlanRow {
+  month: string
+  monthsAhead: number
+  bucket: CoverageCell['bucket']
+  requirementT: number
+  priceProtectedT: number
+  pricedPct: number | null
+  band: { minPct: number; targetPct: number; maxPct: number } | null
+  layers: PlanLayers
+  options: PlanOption[]
+  action: PlanAction | null
+}
+
+export interface HedgePlanLine {
+  line: ProcCommodityId
+  runId: number | null
+  runAsOf: string | null
+  rows: HedgePlanRow[]
+  /** The run's cost at risk before and after its actions; options counted at delta (linear) until the payoff-based risk lands. */
+  cfar: { beforeCfar95Php: number; afterCfar95Php: number | null; linear: true } | null
+  notes: string[]
+}
+
+export interface HedgePlanToDo {
+  line: ProcCommodityId
+  month: string
+  recommendationId: number
+  layer: PlanLayerKind | null
+  action: RecommendationAction
+  tonnes: number
+  next: PlanNextStep
+  /** Net option premium for the action (PHP); null for a lock or without an FX rate. */
+  premiumPhp: number | null
+}
+
+export interface HedgePlanView {
+  asOf: string
+  /** The calendar month "this month" refers to (the as-of's month). */
+  month: string
+  lines: HedgePlanLine[]
+  thisMonth: {
+    items: HedgePlanToDo[]
+    /** Sum of the items' option premiums (PHP); null when none has one. */
+    premiumPhp: number | null
+  }
 }
 
 // ---------------------------------------------------------------------------

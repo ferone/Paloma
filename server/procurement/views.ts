@@ -225,6 +225,7 @@ import { backtestViewOf } from './strategy/backtest/engine.js'
 import { STRATEGY_MONTHS, coverageGapRow } from './strategy/coverage.js'
 import { optionOverlayFor } from './strategy/options.js'
 import { MIN_TONNES, ladderOfInstrument } from './strategy/policy.js'
+import { hedgePlan } from '../../shared/procurement/hedgePlan.js'
 import { getRecommendation, latestRecommendations, latestStrategyBacktests, latestStrategyRun, linkRecommendation, type StoredRecommendation, type StrategyRun } from './strategy/repo.js'
 import { readSeasonalSignal } from './strategy/seasonal.js'
 import { STRATEGY_RUN_FIX, type StrategyRunSummary } from './strategy/service.js'
@@ -2658,6 +2659,7 @@ export function recommendationView(rec: StoredRecommendation, asset: AssetId, si
     ...cardActions(rec, approval, ctx),
     policyVersion: rec.policyVersion,
     text: rec.text,
+    hedge: rec.hedge ?? null,
     modeled: true,
   }
 }
@@ -2934,6 +2936,30 @@ export function strategyView(asset: AssetId, origin: Origin | null, fx: FxMode, 
   if (main != null && cfar == null) notes.push(`Cost at risk of ${label(line)}: ${quoted(mainSummary?.cfarNote ?? 'not stored with the run')}`)
   if (cfar != null && lines.length > 1) notes.push(`Cost at risk: ${label(line)} only (each line's run simulates its own line)`)
 
+  // The Monthly plan (options program Stage 5): every line of the asset on its own ladder, as of the line's run.
+  const plan = hedgePlan(
+    reads.map(({ line: l, latest }) => {
+      const lineAsOf = latest?.run.asOf ?? asOf
+      const lineCells = l === line && lineAsOf === asOf ? (ladder?.cells ?? []) : (coverageFor({ commodity: l, asOf: lineAsOf }).ladders.find((x) => x.commodity === l)?.cells ?? [])
+      const recs = latest?.recommendations ?? []
+      const approvals = new Map(recs.flatMap((r) => (r.approvalId == null ? [] : [[r.approvalId, repo.getApproval(r.approvalId)] as const])).filter((x): x is readonly [number, Approval] => x[1] != null))
+      return {
+        line: l,
+        cells: lineCells,
+        hedges: repo.listHedges({ commodity: l }),
+        run: latest ? { id: latest.run.id, asOf: latest.run.asOf } : null,
+        recs,
+        windowOf: cardWindow,
+        submittable: (r: StoredRecommendation) => nothingToSubmit(r) == null,
+        approvals,
+        ladderOf: (r: StoredRecommendation) => ladderOfInstrument(r.instrument),
+        cfar: summaryOf(latest?.run)?.cfar ?? null,
+      }
+    }),
+    asOf,
+    policy.policy,
+  )
+
   const runs = reads.flatMap((x) => (x.latest ? [`#${x.latest.run.id} (${x.line} ${x.latest.run.asOf})`] : []))
   const root = rootOf(line)
   const source = [
@@ -2961,6 +2987,7 @@ export function strategyView(asset: AssetId, origin: Origin | null, fx: FxMode, 
     landed,
     backtest,
     cfar,
+    plan,
     provenance: provenance(source, asOf, { modeled: true, ...(notes.length ? { note: [...new Set(notes)].join(' · ') } : {}) }),
   }
 }

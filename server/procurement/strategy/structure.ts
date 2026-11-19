@@ -16,7 +16,7 @@
 //   to the lead rule (not one lot fits the band max, for instance): the hedge block always says what
 //   the card finally is, and why.
 import { PROC_COMMODITIES, bandFor, optionsPolicy, type BucketKey, type ProcCommodityId, type ProcPolicy } from '../../../shared/procurement.js'
-import { chooseHedgeStructure, evaluateStructures, type Outlook, type StructureChoice, type StructureKind, type StructureMetrics, type StructurePricing } from '../../../shared/procurement/hedgeStructure.js'
+import { MIN_STRUCTURE_LEAD, chooseHedgeStructure, evaluateStructures, type Outlook, type StructureChoice, type StructureKind, type StructureMetrics, type StructurePricing } from '../../../shared/procurement/hedgeStructure.js'
 import type { HedgeLeg, RecommendationHedge, StrategyInstrument } from '../../../shared/procurement/strategy.js'
 import type { PricedOverlay } from './options.js'
 import { futuresPriced } from './recommend.js'
@@ -24,8 +24,7 @@ import type { ForecastSignal } from './skillGate.js'
 
 /** The action-rule branches that want price protection on the month's tonnes. */
 const PROTECTING_RULES = new Set(['buy', 'layer', 'wait_topup'])
-/** Nearer months are bought physical at a fixed price (the lead rule): no structure is compared. */
-export const MIN_STRUCTURE_LEAD = 3
+export { MIN_STRUCTURE_LEAD }
 
 /** Whether the month compares structures (header), and the reason when it does not. PURE. */
 export function structureWanted(input: { line: ProcCommodityId; lead: number; rule: string; tonnes: number; policy: ProcPolicy; bucket: BucketKey | null }): { ok: true; allowed: Record<StructureKind, boolean> } | { ok: false; reason: string } {

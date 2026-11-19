@@ -22,7 +22,7 @@ const PROCUREMENT_ROUTES = [
   '/procurement',
   '/procurement/requirements', '/procurement/requirements/drivers',
   '/procurement/outlook', '/procurement/outlook/scorecard',
-  '/procurement/strategy', '/procurement/strategy/landed-cost', '/procurement/strategy/evidence',
+  '/procurement/strategy', '/procurement/strategy/plan', '/procurement/strategy/landed-cost', '/procurement/strategy/evidence',
   '/procurement/book', '/procurement/book/coverage', '/procurement/book/approvals', '/procurement/book/governance',
   '/procurement/report',
 ]

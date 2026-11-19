@@ -98,7 +98,11 @@ import { procSeries } from '../../shared/procurement/series.js'
 import { driverIdsFor, driverNotes, driverOf, driverPointsAt } from '../../shared/procurement/drivers.js'
 import { coverageLadder, poolCoverage } from '../../shared/procurement/coverage.js'
 import { freightUsdT, landedCost, stepsSumCheck } from '../../shared/procurement/landedCost.js'
-import { black76Call } from '../../shared/procurement/black76.js'
+import { black76Call, black76Put, zeroCostPutStrike } from '../../shared/procurement/black76.js'
+import { chooseHedgeStructure, evaluateStructures, type StructurePricing } from '../../shared/procurement/hedgeStructure.js'
+import { hedgePlan, type PlanRec } from '../../shared/procurement/hedgePlan.js'
+import { optionExpiry } from '../../shared/procurement/optionExpiry.js'
+import type { RecommendationHedge } from '../../shared/procurement/strategy.js'
 import {
   DEMO_AS_OF,
   DEMO_CONTRACTS,
@@ -155,8 +159,8 @@ import type {
 } from '../../shared/procurement-views.js'
 
 const OUT = fileURLToPath(new URL('../../src/features/procurement/__fixtures__/smc-demo.json', import.meta.url))
-/** 175 KB since Stage 11 (150 KB before): the committee report serves every ladder's window cells, as the server does (about 14 KB). */
-const SIZE_BUDGET_BYTES = 175 * 1024
+/** 190 KB since the options program (175 KB since Stage 11, 150 KB before): the strategy view serves the Monthly plan (twelve corn months with their layers, about 8 KB) and each card its lock / call / collar comparison. */
+const SIZE_BUDGET_BYTES = 190 * 1024
 
 // ── Constants ────────────────────────────────────────────────────────────────
 const ASOF = DEMO_AS_OF
@@ -1262,6 +1266,27 @@ function strategyBacktestStatus(b: StrategyView['backtest']): ValidationStatus {
 }
 /** A recommendation's validation (decision 2): the forecast gate at its h where the tilt is allowed, else the strategy backtest's status. */
 const recValidation = (h: number): ValidationStatus => (gateAt('corn', h) === 'passed' ? 'passed' : strategyBacktestStatus(BACKTEST))
+/**
+ * Options program Stage 4: the layer month's lock / call / collar comparison, priced as the engine prices it
+ * (Black-76 on the ZCH27 forward, σ 0.25, r 4 %, T to the standard option's last trading day; the budget leg
+ * 2 % over the forward; the collar capped at the forward + 5 % with its zero-cost put). The value percentile
+ * (27th) is under the restrict 80th: the rule locks, and the card says so beside the alternatives.
+ */
+const LAYER_HEDGE: RecommendationHedge = (() => {
+  const F = cornUsdT(ZC_QUOTE[LOCK.month])
+  const K = r2(F * 1.02)
+  const expiry = optionExpiry('ZC', LOCK.month) ?? fail('ZCH27 lists no option')
+  const T = (Date.parse(expiry.lastTrade) - Date.parse(ASOF)) / (365 * 86_400_000)
+  const sigma = 0.25
+  const r = 0.04
+  const Kc = Math.max(K, F * 1.05)
+  const Kp = zeroCostPutStrike(F, Kc, sigma, T, r) ?? fail('no zero-cost put')
+  const pricing: StructurePricing = { forwardUsdT: F, callStrikeUsdT: K, callPremiumUsdT: black76Call(F, K, sigma, T, r), collarCallStrikeUsdT: Kc, collarCallPremiumUsdT: black76Call(F, Kc, sigma, T, r), putStrikeUsdT: Kp, putPremiumUsdT: black76Put(F, Kp, sigma, T, r), sigma, T }
+  const outlook = { centerUsdT: F, sigmaLog: sigma * Math.sqrt(T), source: 'futures' as const }
+  const candidates = evaluateStructures(pricing, outlook, { lock: true, call: true, collar: true })
+  const choice = chooseHedgeStructure(candidates, { rule: 'layer', valuePct: 27, restrictPct: POLICY.hardRules.valuePctRestrict, maxPremiumPct: 5, forwardUsdT: F, budgetUsdT: K, outlook })
+  return { pick: choice.pick, why: choice.why, contract: 'ZCH27', optionExpiry: expiry.lastTrade, unit: UNIVERSE.corn.unitLabel, forwardUsdT: F, budgetUsdT: K, outlook, candidates, legs: [], premiumUsdTotal: null, premiumPhpTotal: null, premiumPhpPerT: null, usdPhp: BUDGET_FX, modeled: true }
+})()
 /** The forecast horizon of the layer month (origin-based, decision 1). */
 const LOCK_H = forecastH(LOCK.month)
 const REC_LAYER: RecommendationView = {
@@ -1301,6 +1326,7 @@ const REC_LAYER: RecommendationView = {
   allowedActions: ['submit'],
   blockedReason: null,
   policyVersion: POLICY_VERSION,
+  hedge: LAYER_HEDGE,
   text: `Layer in ${LOCK.tonnes.toLocaleString('en-US')} t of ${shortMonth(LOCK.month)} corn as a CFR basis contract (fix the ZCH27 leg in three tranches) between 11-Nov and 15-Dec: value and seasonal signals agree, the ensemble is validated at h${LOCK_H}, and March sits ${pct1(MAR.band!.targetPct - MAR.pct.priceProtected!)} points below target. Carry contradicts.`,
   modeled: true,
 }
@@ -1348,6 +1374,7 @@ const REC_WAIT: RecommendationView = {
   blockedReason: 'No tonnes to submit: the recommendation is to wait',
   policyVersion: POLICY_VERSION,
   text: `Wait on ${shortMonth(SEP.month)}: cover sits at the band minimum, the harvest-low window favours later buying, and the WASDE-677 release blackout clips the 15 kt the model proposed to zero. Re-assess after WASDE-677 (11-Nov) and the COT (16-Nov).`,
+  hedge: null,
   modeled: true,
 }
 /** Gap to the reachable target (band target clipped by the effective maximum) and to the raw band target. */
@@ -1438,6 +1465,24 @@ const STRATEGY_CORN: StrategyView = {
   landed: LANDED_CORN,
   backtest: BACKTEST,
   cfar: CFAR,
+  plan: hedgePlan(
+    [
+      {
+        line: 'corn',
+        cells: CORN_LADDER.cells,
+        hedges: HEDGE_INPUTS,
+        run: { id: 14, asOf: '2026-11-06' },
+        recs: [REC_LAYER, REC_WAIT].map((r): PlanRec & { window: { from: string; to: string } } => ({ id: r.id, deliveryMonth: r.deliveryMonth, action: r.action, instrument: r.instrument, tonnes: r.sizeT, text: r.text, hedge: r.hedge, requiredTier: r.requiredTier, approvalId: r.approvalId, window: r.window })),
+        windowOf: (r) => r.window,
+        submittable: (r) => r.tonnes > 0 && r.instrument !== 'none',
+        approvals: new Map(),
+        ladderOf: (r) => (r.instrument === 'call' || r.instrument === 'collar' ? 'derivative' : 'physical'),
+        cfar: CFAR,
+      },
+    ],
+    ASOF,
+    POLICY,
+  ),
   provenance: prov('proc_strategy_runs #14 (2026-11-06) over coverage ladder v1 and forecast run #12', true),
 }
 

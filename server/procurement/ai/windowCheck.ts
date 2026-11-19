@@ -81,7 +81,7 @@ import { chat, extractJson, type ChatMessage } from '../../ai/openrouter.js'
 import { NOT_CONFIGURED } from '../../ai/service.js'
 import { readArtifact } from '../../db/repo.js'
 import { env } from '../../lib/env.js'
-import { procurementBlocks } from '../ai-blocks.js'
+import { PROC_BLOCK_NAMES, procurementBlocks } from '../ai-blocks.js'
 import { bookTag } from '../alerts.js'
 import type { ProcTag } from '../repo.js'
 import {
@@ -244,7 +244,9 @@ export interface WindowCheckScope {
 /** The blocks, the judged text and the key of a card (reads the asset's strategy blocks once). */
 export function windowCheckScope(rec: StoredRecommendation): WindowCheckScope {
   const asset = PROC_COMMODITIES[rec.commodity].asset
-  const blocks = procurementBlocks(WINDOW_CHECK_ROUTE, asset)
+  // The Monthly plan block (options program) restates the cards month by month: the check judges one window on the eight
+  // blocks it was written for, so its prompt, its cost and the cache keys of the checks already stored stay as they were.
+  const blocks = procurementBlocks(WINDOW_CHECK_ROUTE, asset).filter((b) => b.name !== PROC_BLOCK_NAMES.hedgePlan)
   const serverAsOf = blocks.map((b) => b.asOf).filter((d): d is string => !!d).sort().at(-1) ?? null
   const proposal = proposalText(rec, commoditiesForAsset(asset)[0] ?? rec.commodity)
   const windowId = windowIdOf(rec)

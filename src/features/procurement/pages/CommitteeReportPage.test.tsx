@@ -87,6 +87,7 @@ const skill = (line: ProcCommodityId, h: number, value: number | null, dmP: numb
 
 function decision(over: Partial<RecommendationView> & Pick<RecommendationView, 'id' | 'line' | 'asset'>): RecommendationView {
   return {
+    hedge: null,
     runId: 5,
     action: 'layer',
     deliveryMonth: '2027-01',

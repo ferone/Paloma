@@ -545,10 +545,11 @@ test.describe('procurement', () => {
     expect(errors, 'console errors').toEqual([])
   })
 
-  test('/procurement/strategy renders its three tabs without horizontal overflow @mobile', async ({ page }) => {
+  test('/procurement/strategy renders its four tabs without horizontal overflow @mobile', async ({ page }) => {
     const errors = watchConsole(page)
     const tabs: [string, string][] = [
       ['/procurement/strategy', 'Recommended actions'],
+      ['/procurement/strategy/plan', 'Month by month'],
       ['/procurement/strategy/landed-cost', 'Landed cost by origin'],
       ['/procurement/strategy/evidence', 'Decision backtest — strategies on identical demand'],
     ]

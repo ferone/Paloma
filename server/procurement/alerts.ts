@@ -329,8 +329,8 @@ function optionFirings(d: string, policy: ProcPolicy): Firing[] {
       // Its own key once past: an open alert keeps its severity, so the watch resolves and the breach is raised fresh.
       dedupeKey: key('time_trigger', h.commodity, `option:${h.id}${past ? ':expired' : ''}`),
       message: past
-        ? `${what} expired on ${expiry} and is still open: settle it at the expiry settle (exercise, assignment or lapse) — Strategy › Monthly plan, Expiry watch`
-        : `${what} expires ${expiry}: decide whether to exercise, sell or let it lapse — Strategy › Monthly plan, Expiry watch`,
+        ? `${what} expired on ${expiry} and is still open: record the exchange's outcome with Settle at expiry on Book › Positions (Strategy › Monthly plan, Expiry watch, says what it was)`
+        : `${what} expires ${expiry}: decide whether to exercise, sell or let it lapse — the advice on Strategy › Monthly plan (Expiry watch), the action on Book › Positions`,
       payload: { hedgeId: h.id, expiry, bizDaysLeft: left, expiryWarnDays: warn },
     })
   }

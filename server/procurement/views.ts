@@ -1142,7 +1142,7 @@ function positionActionsOf(h: Hedge, persona: Persona, day: string): Pick<HedgeR
   const liveSold = h.side === 'buy' && h.structureId ? repo.listHedges({ commodity: h.commodity }).some((x) => x.structureId === h.structureId && x.side === 'sell' && x.status === 'open') : false
   const actions: HedgePositionAction[] = []
   if (!liveSold && (expiry == null || day <= expiry)) actions.push('close')
-  if (option && h.side === 'buy' && h.structureId == null && expiry != null && day <= expiry) actions.push('exercise')
+  if (option && h.side === 'buy' && !liveSold && expiry != null && day <= expiry) actions.push('exercise')
   if (option && h.side === 'buy' && expiry != null && day >= expiry) actions.push('expire')
   return { positionActions: actions, positionBlocked: null }
 }
@@ -2952,7 +2952,9 @@ function optionMarksOf(line: ProcCommodityId, day: string, policy: ProcPolicy, m
   const out = new Map<string, OptionMark>()
   for (const h of repo.listHedges({ commodity: line, status: ['approved', 'open'] })) {
     if ((h.instrument !== 'option_call' && h.instrument !== 'option_put') || h.strike == null) continue
-    const s = settleFor(h.root, h.contractMonth, day)
+    // Past its expiry the option is judged at the expiry-day settle, never a later price of the future that trades on.
+    const expiry = expiryOf(h)
+    const s = settleFor(h.root, h.contractMonth, expiry != null && expiry < day ? expiry : day)
     const settle = s ? { quote: s.price, date: s.asOf } : null
     const kind = h.instrument === 'option_call' ? 'call' : 'put'
     let valueQuote: number | null = null

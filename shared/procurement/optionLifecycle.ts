@@ -17,13 +17,14 @@
 import { addCalendarDays, isBusinessDay } from '../calendar/cme.js'
 
 export type ExpiryWindow = 'far' | 'watch' | 'due' | 'past'
-export type ExpiryAction = 'hold' | 'lapse' | 'sell' | 'exercise_or_sell' | 'assigned'
+export type ExpiryAction = 'hold' | 'lapse' | 'sell' | 'exercise_or_sell' | 'assigned' | 'settle'
 export const EXPIRY_ACTION_LABEL: Record<ExpiryAction, string> = {
   hold: 'Hold',
   lapse: 'Let it lapse',
   sell: 'Sell it',
   exercise_or_sell: 'Exercise at expiry, or sell',
   assigned: 'Put will be assigned',
+  settle: 'Settle at expiry',
 }
 
 export interface ExpiryLeg {
@@ -111,19 +112,27 @@ export function expiryWatch(i: ExpiryInput): ExpiryWatch {
   const exp = `expires ${i.expiry}`
   const base = { expiry: i.expiry, bizDaysLeft, window, settle: i.settle, intrinsicPhp, timeValuePhp, valuePhp }
 
+  // Past its expiry the exchange has decided, at the EXPIRY-DAY settle (the future trades on after the option expires):
+  // the outcome is said and recorded with Settle at expiry.
+  if (window === 'past') {
+    if (F == null || i.settle!.date !== i.expiry) return { ...base, moneyness: null, action: 'settle', why: `expired on ${i.expiry}; no settle is stored for the expiry day: record the exchange's outcome with Settle at expiry, giving that day's settle` }
+    const out = expiryOutcome(i.legs, F)
+    const said = out.map((o) => `the ${fmt(i.legs.find((l) => l.id === o.id)!.strike)} ${i.legs.find((l) => l.id === o.id)!.kind} ${o.outcome === 'exercised' ? 'was exercised into long futures' : o.outcome === 'assigned' ? 'was assigned (long futures at the settle)' : 'lapsed'}`).join(', ')
+    return { ...base, moneyness: collar ? (F >= bought.strike ? 'above_cap' : F <= sold!.strike ? 'below_floor' : 'between') : intrinsicOf(bought, F) > 0 ? 'in' : 'out', action: 'settle', why: `expired on ${i.expiry}; at the ${at}, ${said}: record it with Settle at expiry` }
+  }
   if (F == null) return { ...base, moneyness: null, action: 'hold', why: `${exp}; ${at}: no decision without a price — load the contract's settles` }
   const moneyness: ExpiryWatch['moneyness'] = collar ? (F >= bought.strike ? 'above_cap' : F <= sold!.strike ? 'below_floor' : 'between') : intrinsicOf(bought, F) > 0 ? 'in' : 'out'
   const inTheMoney = moneyness === 'in' || moneyness === 'above_cap'
-  const verb = window === 'past' ? 'expired' : exp
+  const verb = exp
   if (window === 'far') {
     const state = collar ? (moneyness === 'between' ? `between its floor ${fmt(sold!.strike)} and cap ${fmt(bought.strike)}` : moneyness === 'above_cap' ? `above its cap ${fmt(bought.strike)}` : `below its floor ${fmt(sold!.strike)}`) : `${moneyness === 'in' ? 'in' : 'out of'} the money against the ${fmt(bought.strike)} strike`
     return { ...base, moneyness, action: 'hold', why: `${exp}; at the ${at} it is ${state}: hold — the decision opens ${i.warnDays} business days before expiry` }
   }
   if (moneyness === 'below_floor') {
-    return { ...base, moneyness, action: 'assigned', why: `${verb}; the ${at} is below the ${fmt(sold!.strike)} floor: the sold put ${window === 'past' ? 'was' : 'will be'} assigned — a long futures position at ${fmt(sold!.strike)} ${i.unit}, margined until then — and the call lapses; buying the put back costs about ${money(values[i.legs.indexOf(sold!)] == null ? null : toMoney(values[i.legs.indexOf(sold!)]!, sold!.lots))}` }
+    return { ...base, moneyness, action: 'assigned', why: `${verb}; the ${at} is below the ${fmt(sold!.strike)} floor: the sold put will be assigned — a long futures position at ${fmt(sold!.strike)} ${i.unit}, margined until then — and the call lapses; buying the put back costs about ${money(values[i.legs.indexOf(sold!)] == null ? null : toMoney(values[i.legs.indexOf(sold!)]!, sold!.lots))}` }
   }
   if (!inTheMoney) {
-    const left = timeValuePhp != null && timeValuePhp > 0 && window !== 'past' ? `; its time value left (${money(timeValuePhp)}) is the most a sale would fetch` : ''
+    const left = timeValuePhp != null && timeValuePhp > 0 ? `; its time value left (${money(timeValuePhp)}) is the most a sale would fetch` : ''
     return { ...base, moneyness, action: 'lapse', why: `${verb}; the ${at} is ${collar ? `between the ${fmt(sold!.strike)} floor and the ${fmt(bought.strike)} cap` : `out of the money against the ${fmt(bought.strike)} strike`}: let it lapse${collar ? ' (both legs)' : ''}${left}` }
   }
   const leg = `the ${fmt(bought.strike)} ${bought.kind}${collar ? ` (the put lapses)` : ''}`

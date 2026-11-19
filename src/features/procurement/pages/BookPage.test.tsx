@@ -233,7 +233,8 @@ describe('Book · Positions: acting on an open position (options program Stage 6
     const row = within(table).getByText('HG-OPT-1').closest('tr') as HTMLElement
     expect(within(row).getByRole('button', { name: 'Sell' })).toBeInTheDocument()
     expect(within(row).queryByRole('button', { name: 'Settle at expiry' })).toBeNull()
-    expect(within(within(table).getByText('HG-OPT-2').closest('tr') as HTMLElement).getByText(/approved by this persona/)).toBeInTheDocument()
+    const refused = within(within(table).getByText('HG-OPT-2').closest('tr') as HTMLElement).getByText('You approved it: another signatory acts')
+    expect(refused).toHaveAttribute('title', expect.stringContaining('was approved by this persona'))
     // Exercise with the stored settle (the price left blank) and a reason.
     fireEvent.click(within(row).getByRole('button', { name: 'Exercise' }))
     const form = within(row).getByRole('form', { name: 'Exercise HG-OPT-1' })

@@ -67,7 +67,10 @@ describe('expiryWatch: lapse, sell, exercise or assignment', () => {
 
   it('on the day "due", after it "past"; no settle, no decision', () => {
     expect(expiryWatch(input({ today: EXPIRY })).window).toBe('due')
-    expect(expiryWatch(input({ today: '2027-02-22' }))).toMatchObject({ window: 'past', why: expect.stringMatching(/^expired;/) })
+    // Past: the exchange's outcome at the EXPIRY-DAY settle, whatever the future did since; without that settle, said.
+    expect(expiryWatch(input({ today: '2027-02-22', settle: { quote: 470, date: EXPIRY } }))).toMatchObject({ window: 'past', action: 'settle', moneyness: 'out', why: 'expired on 2027-02-19; at the 2027-02-19 settle 470.00 ¢/bu, the 480.00 call lapsed: record it with Settle at expiry' })
+    expect(expiryWatch(input({ today: '2027-02-22', legs: [CALL, PUT], settle: { quote: 410, date: EXPIRY } })).why).toContain('the 480.00 call lapsed, the 425.00 put was assigned (long futures at the settle)')
+    expect(expiryWatch(input({ today: '2027-02-22', settle: { quote: 530, date: '2027-02-22' } }))).toMatchObject({ action: 'settle', moneyness: null, why: expect.stringContaining('no settle is stored for the expiry day') })
     expect(expiryWatch(input({ settle: null }))).toMatchObject({ action: 'hold', moneyness: null, why: expect.stringContaining('no settle stored') })
   })
 })

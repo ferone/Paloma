@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { PROC_COMMODITIES } from '@shared/procurement'
 import { STRATEGY_INSTRUMENT_LABEL } from '@shared/procurement/strategy'
 import { EXPIRY_ACTION_LABEL, type ExpiryWindow } from '@shared/procurement/optionLifecycle'
@@ -281,6 +282,15 @@ function ExpiryWatchPanel({ plan }: { plan: HedgePlanView }) {
               <p className="mt-1 text-xs text-foreground/90">{w.why}</p>
               <p className="mt-0.5 text-2xs text-muted">
                 Value now <span className="num">{fmtPhpCompact(w.valuePhp)}</span> = intrinsic <span className="num">{fmtPhpCompact(w.intrinsicPhp)}</span> + time value <span className="num">{fmtPhpCompact(w.timeValuePhp)}</span> · covers {e.months.map(monthLabel).join(', ')} · {e.next.label}
+                {w.action !== 'hold' && (
+                  <>
+                    {' '}
+                    ·{' '}
+                    <Link to="/procurement/book" className="text-foreground underline decoration-dotted underline-offset-2 hover:text-brand">
+                      act on Book › Positions
+                    </Link>
+                  </>
+                )}
               </p>
             </li>
           )

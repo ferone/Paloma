@@ -249,6 +249,8 @@ const HEDGE_COLUMNS: Column<HedgeRow>[] = [
 ]
 
 const POSITION_ACTION_LABEL: Record<HedgePositionAction, string> = { close: 'Sell', exercise: 'Exercise', expire: 'Settle at expiry' }
+/** The refusal in a few words for the column (the full sentence is the title): the approver, or a persona off the derivative chain. */
+const blockedShort = (why: string): string => (/approved by this persona/.test(why) ? 'You approved it: another signatory acts' : /^Only Treasury/.test(why) ? 'Treasury, CFO or Risk Committee only' : why)
 
 /**
  * Options program Stage 6: the actions the server allows this persona on an open position (positionActions) — sell it at a
@@ -262,10 +264,12 @@ function PositionActions({ h }: { h: HedgeRow }) {
   const [reason, setReason] = useState('')
   const actions = h.positionActions ?? []
   if (h.status !== 'open') return h.closeReason ? <Chip tone="neutral">{h.closeReason}</Chip> : null
-  if (actions.length === 0) return h.positionBlocked ? <span className="text-2xs text-muted">{h.positionBlocked}</span> : null
+  if (actions.length === 0) return h.positionBlocked ? <span className="text-2xs text-muted" title={h.positionBlocked}>{blockedShort(h.positionBlocked)}</span> : null
   const start = (a: HedgePositionAction) => {
     setOpen(a)
     setPrice(a === 'close' && h.mark != null ? String(h.mark) : '')
+    // Settling at expiry takes the expiry day's settle: the date starts there.
+    setDate(a === 'expire' && h.optionExpiry ? h.optionExpiry : new Date().toISOString().slice(0, 10))
     m.reset()
   }
   const submit = (e: FormEvent) => {

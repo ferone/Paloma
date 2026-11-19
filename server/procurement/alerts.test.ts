@@ -229,7 +229,7 @@ describe('recomputeAlerts: coverage cells', () => {
     expect(near.map((a) => a.dedupeKey).sort()).toEqual(['time_trigger:corn:option:H-CALL-DEC', 'time_trigger:corn:option:H-COL-C'])
     const call = near.find((a) => a.dedupeKey.endsWith('H-CALL-DEC'))!
     expect(call).toMatchObject({ kind: 'time_trigger', severity: 'watch', month: '2026-12', payload: { expiry: '2026-11-20', bizDaysLeft: 6, expiryWarnDays: 10 } })
-    expect(call.message).toBe('Yellow corn call H-CALL-DEC (20 lots ZC 2026-12, strike 450) expires 2026-11-20: decide whether to exercise, sell or let it lapse — Strategy › Monthly plan, Expiry watch')
+    expect(call.message).toBe('Yellow corn call H-CALL-DEC (20 lots ZC 2026-12, strike 450) expires 2026-11-20: decide whether to exercise, sell or let it lapse — the advice on Strategy › Monthly plan (Expiry watch), the action on Book › Positions')
     const after = recomputeAlerts('2026-11-23').open
     expect(after.find((a) => a.dedupeKey === 'time_trigger:corn:option:H-CALL-DEC')).toBeUndefined()
     const past = after.find((a) => a.dedupeKey === 'time_trigger:corn:option:H-CALL-DEC:expired')!

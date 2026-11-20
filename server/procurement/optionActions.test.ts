@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_POLICY, lotTonnes, type Hedge } from '../../shared/procurement.js'
 import { coverageLadder } from '../../shared/procurement/coverage.js'
 import { useTestDb } from '../db/client.js'
@@ -6,6 +6,7 @@ import { upsertContractBars } from '../db/shared-repo.js'
 import { submit, transition } from './governance.js'
 import { OptionActionError, derivativeActorRefusal, exerciseOption, expireOption, settleExpiredOptions } from './optionActions.js'
 import { ensureProcurement, getHedge, listAudit, listHedges, upsertHedge } from './repo.js'
+import { expiryDecisions } from './views.js'
 
 // ZCH27 options expire Fri 19 Feb 2027; the corn month they protect is Mar-27.
 const EXPIRY = '2027-02-19'
@@ -137,5 +138,31 @@ describe('expire: the exchange at the expiry-day settle', () => {
     expect([getHedge('H-COL-C')!.closeReason, getHedge('H-COL-P')!.closeReason]).toEqual(['exercised', 'lapsed'])
     expect(listAudit({ entity: 'hedge', entityId: 'H-CALL' })[0]).toMatchObject({ actorPersona: 'system' })
     expect(settleExpiredOptions('2027-02-23')).toEqual({ settled: [], waiting: [] })
+  })
+})
+
+describe('the expiry decisions waiting on the desk (the Overview)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+  const on = (day: string) => vi.useFakeTimers({ toFake: ['Date'], now: new Date(`${day}T12:00:00Z`) })
+
+  it('none before the window; inside it the decision and who takes it, never the approver; past expiry, settle', () => {
+    executed(hedge({ id: 'H-CALL' }))
+    upsertContractBars([bar('2027-01-29', 470), bar('2027-02-11', 495), bar(EXPIRY, 505)])
+    on('2027-02-01') // 14 business days before the 19 Feb expiry: outside the 10-day window
+    expect(expiryDecisions()).toEqual([])
+    on('2027-02-12') // 4 business days left (15 Feb is Presidents' Day), in the money; no Mar-27 requirement, so nothing open: sell
+    const [d] = expiryDecisions()
+    expect(d).toMatchObject({ line: 'corn', hedgeId: 'H-CALL', kind: 'call', watch: { window: 'watch', bizDaysLeft: 4, moneyness: 'in', action: 'sell' } })
+    expect(d.next.who).toEqual(['treasury', 'risk_committee']) // the CFO approved it
+    on('2027-02-22')
+    expect(expiryDecisions()[0].watch).toMatchObject({ window: 'past', action: 'settle' })
+  })
+
+  it('a closed option, a sold leg alone and futures never wait', () => {
+    executed(hedge({ id: 'H-FUT', instrument: 'futures', strike: null, premium: null, optionExpiry: null }))
+    on('2027-02-12')
+    expect(expiryDecisions()).toEqual([])
   })
 })

@@ -160,7 +160,7 @@ import { reportView } from './report.js'
 import { OverrideTargetError, applyOverride, overrideAllowed, recomputeDependents, requirementsResponse, revertOverride, writePlan } from './requirements.js'
 import { MAX_PATHS, MIN_PATHS } from './risk.js'
 import { createStrategyRouter } from './strategy/router.js'
-import { RecommendationSeamError, approvalFromRecommendation, approvalRow, bookView, derivationView, outlookView, overviewView, policyView, requirementsView, strategyView } from './views.js'
+import { RecommendationSeamError, approvalFromRecommendation, approvalRow, bookView, expiryDecisions, derivationView, outlookView, overviewView, policyView, requirementsView, strategyView } from './views.js'
 
 registerProcurementJobs()
 
@@ -956,7 +956,9 @@ router.get(
     const asOf = today()
     const fx = governanceFx(asOf)
     const rows = repo.listApprovals(q).map((a) => approvalRow(a, persona, fx))
-    res.json({ asOf, rows, ...stamp(persona), provenance: provenance('proc_approvals · proc_policy_versions', latestDate(rows.map((a) => a.updatedAt))) })
+    // The expiry decisions due now ride with the queue (the Overview's "Waiting on you"); persona-free: each names who decides.
+    const expiries = q.state == null ? expiryDecisions().filter((e) => q.commodity == null || e.line === q.commodity) : []
+    res.json({ asOf, rows, expiries, ...stamp(persona), provenance: provenance('proc_approvals · proc_policy_versions', latestDate(rows.map((a) => a.updatedAt))) })
   }),
 )
 

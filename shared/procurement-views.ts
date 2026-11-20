@@ -1052,6 +1052,11 @@ export interface ApprovalRow {
 export interface ApprovalListView extends PersonaStamp {
   asOf: string
   rows: ApprovalRow[]
+  /**
+   * Open options inside their expiry decision window or past it (the Monthly plan's Expiry watch, nearest first), each
+   * naming who decides; empty under a state filter. Absent from an older server.
+   */
+  expiries?: PlanExpiry[]
   provenance: Provenance
 }
 

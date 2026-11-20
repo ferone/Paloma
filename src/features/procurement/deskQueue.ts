@@ -3,7 +3,7 @@
 // Overview's "Waiting on you" panel and the assistant's reading of either. PURE: rows in, items out;
 // the actions are the server's (allowedActions is computed for the X-Persona header), never re-derived.
 import type { ProcAction } from '@shared/procurement'
-import type { ApprovalRow } from '@shared/procurement-views'
+import type { ApprovalRow, PlanExpiry } from '@shared/procurement-views'
 
 /** Actions that are a decision someone is waiting for; withdraw and supersede are housekeeping, never a to-do. */
 const DECISIONS: readonly ProcAction[] = ['submit', 'approve', 'reject', 'escalate', 'execute']
@@ -34,6 +34,15 @@ export function deskItems(rows: readonly ApprovalRow[], persona: ApprovalRow['ma
     .map((r) => deskItemOf(r, persona))
     .filter((x): x is DeskItem => x != null)
     .sort((a, b) => a.row.id - b.row.id)
+}
+
+/**
+ * The expiry decisions that wait on the persona: an option in its window (or past expiry and still open) whose decision
+ * the persona may take — Treasury, the CFO or the Risk Committee, never the one who approved it. The server's order
+ * (nearest expiry first) is kept.
+ */
+export function deskExpiries(expiries: readonly PlanExpiry[] | undefined, persona: ApprovalRow['makerPersona']): PlanExpiry[] {
+  return (expiries ?? []).filter((e) => e.watch.window !== 'far' && e.next.who.includes(persona))
 }
 
 export const DESK_KIND_LABEL: Record<DeskItemKind, string> = {

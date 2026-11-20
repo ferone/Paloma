@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { ApprovalRow } from '@shared/procurement-views'
-import { deskItemOf, deskItems } from './deskQueue'
+import type { ApprovalRow, PlanExpiry } from '@shared/procurement-views'
+import { deskExpiries, deskItemOf, deskItems } from './deskQueue'
 import { filterApprovals } from './pages/book-helpers'
 
 const row = (id: number, o: Partial<ApprovalRow>): ApprovalRow =>
@@ -52,5 +52,18 @@ describe('deskQueue: what waits on a persona', () => {
     expect(deskItems(rows, 'treasury').map((i) => i.row.id)).toEqual([3, 9])
     expect(filterApprovals(rows, 'mine', 'treasury').map((r) => r.id)).toEqual([9, 3])
     expect(filterApprovals(rows, 'mine')).toEqual([])
+  })
+})
+
+describe('deskQueue: the expiry decisions', () => {
+  const exp = (hedgeId: string, window: PlanExpiry['watch']['window'], who: PlanExpiry['next']['who']): PlanExpiry => ({ hedgeId, watch: { window }, next: { step: 'execute', who, label: '' } }) as unknown as PlanExpiry
+
+  it('waits on a derivative signatory that did not approve it, inside its window, in the server order', () => {
+    const list = [exp('A', 'past', ['treasury', 'cfo', 'risk_committee']), exp('B', 'watch', ['treasury', 'risk_committee']), exp('C', 'far', ['treasury'])]
+    expect(deskExpiries(list, 'treasury').map((e) => e.hedgeId)).toEqual(['A', 'B'])
+    expect(deskExpiries(list, 'cfo').map((e) => e.hedgeId)).toEqual(['A'])
+    expect(deskExpiries(list, 'head_procurement')).toEqual([])
+    expect(deskExpiries(list, 'desk')).toEqual([])
+    expect(deskExpiries(undefined, 'treasury')).toEqual([])
   })
 })

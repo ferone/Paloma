@@ -49,7 +49,7 @@ Under the futures-based outlook the three cost the same on average. The choice i
 4. **A different signatory executes** (the four-eyes rule).
 
 Each persona sees what waits on it:
-- **Overview:** "Waiting on you".
+- **Overview:** "Waiting on you", which lists the approvals the persona can move and, for Treasury, the CFO and the Risk Committee, every option inside its expiry window or past expiry and still open (never for the signatory who approved it).
 - **Book › Approvals:** "Needs me".
 - **Monthly plan:** "this month", grouped by who acts next.
 
@@ -62,7 +62,7 @@ From ten business days before an option's last trading day, the Expiry watch on 
 - **A collar below its floor:** the sold put will be assigned, a long futures position at the floor.
 - **After expiry:** the exchange's outcome at the expiry-day settle, to be recorded with **Settle at expiry**.
 
-The actions are on Book › Positions, open to the derivative signatories (never the approver):
+The same decision appears in the Overview's "Waiting on you" for each signatory who may take it. The actions are on Book › Positions, open to the derivative signatories (never the approver):
 - **Sell.**
 - **Exercise:** a single bought option. A collar's call is never exercised alone while its put is live.
 - **Settle at expiry:** at the expiry-day settle only.

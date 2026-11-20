@@ -144,6 +144,7 @@ import type {
   FanView,
   FxMode,
   HedgePlanView,
+  PlanExpiry,
   HedgePositionAction,
   FxTile,
   HedgeRow,
@@ -213,6 +214,7 @@ import { STOCKS_TO_USE, wasdeSeriesKey } from './data/wasde.js'
 import { recordDecision } from './decisions.js'
 import { collarLegs, optionFieldsAtBooking } from './optionBook.js'
 import { derivativeActorRefusal, expiryOf } from './optionActions.js'
+import { businessDaysBetween } from '../../shared/procurement/optionLifecycle.js'
 import { cachedOptionMarket, priceOption, type OptionMarketCache } from './optionPricer.js'
 import { commodityHedgeMtm, expiredWorthless, exposureView, optionMarketOf, fiscalYearOf, fxLegMtmPhp, ppvAttribution, realisedPnlUsd, type PpvComponents } from './exposure.js'
 import { wasdeStocksToUseCovariate } from './forecast/covariates.js'
@@ -2943,6 +2945,27 @@ export function hedgePlanFor(
     // Expiry decisions are judged today, whatever the run's as-of (a stale run never hides an expiry).
     { today: now, warnDays: optionsPolicy(policy.policy).expiryWarnDays, usdPhp: governanceFx(now).usdPhp ?? null },
   )
+}
+
+/**
+ * The expiry decisions due now, every line's (the Overview's "Waiting on you"): each open option inside its decision window
+ * (the policy's expiryWarnDays business days before its last trading day) or past it and still open, with its decision and
+ * who takes it, exactly as the Monthly plan's Expiry watch says it. Only the lines holding such an option are planned, so
+ * a book without one costs a hedge scan. Nearest expiry first.
+ */
+export function expiryDecisions(): PlanExpiry[] {
+  const day = today()
+  const policy = repo.currentPolicy()
+  const warn = optionsPolicy(policy.policy).expiryWarnDays
+  const lines = new Set<ProcCommodityId>()
+  for (const h of repo.listHedges({ status: ['open'] })) {
+    if (h.side !== 'buy' || (h.instrument !== 'option_call' && h.instrument !== 'option_put')) continue
+    const expiry = expiryOf(h)
+    if (expiry != null && businessDaysBetween(day, expiry) <= warn) lines.add(h.commodity)
+  }
+  if (lines.size === 0) return []
+  const plan = hedgePlanFor([...lines].map((l) => ({ line: l, latest: latestRecommendations(l) })), day, policy)
+  return plan.expiries.filter((e) => e.watch.window !== 'far')
 }
 
 /**

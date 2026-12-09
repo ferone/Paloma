@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import type { AiAnalysis, AnalystReadResponse } from '@shared/analyst'
 import type { AssistantUsage } from '@shared/assistant'
-import { SettingsProvider } from '../../store/settings-context'
+import { SettingsProvider, useSettings } from '../../store/settings-context'
 import { AiAnalyst } from './AiAnalyst'
 import { AssistantProvider } from './AssistantProvider'
 import { useAssistantContext } from './context'
@@ -147,6 +147,41 @@ describe('<AiAnalyst />', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Read this page/ }))
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
     expect((post.mock.calls[0][1] as { asset?: string }).asset).toBeUndefined()
+  })
+
+  it('a reading generated for one asset never shows after the asset in focus changes', async () => {
+    answerGet({ status: 'stale', analysis: null, estimateUsd: null, model: 'm' })
+    post.mockResolvedValue({ data: { status: 'fresh', analysis: analysis({ route: '/macro', headline: 'Gold macro reading' }), cached: false, monthSpendUsd: 0.5, capUsd: 10 } satisfies AnalystReadResponse })
+    function Switcher() {
+      const { asset, setAsset } = useSettings()
+      return (
+        <>
+          <Page label={`Macro · ${asset}`} summary={`Macro scorecard for ${asset}`} />
+          <button onClick={() => setAsset('btc')}>focus btc</button>
+        </>
+      )
+    }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    qc.setQueryData(['assistant', 'usage'], usage())
+    render(
+      <QueryClientProvider client={qc}>
+        <SettingsProvider>
+          <MemoryRouter initialEntries={['/macro']}>
+            <AssistantProvider>
+              <Switcher />
+              <AiAnalyst />
+            </AssistantProvider>
+          </MemoryRouter>
+        </SettingsProvider>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: /Read this page/ }))
+    expect(await screen.findByText('Gold macro reading')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'focus btc' }))
+    // The bitcoin lookup has no reading: the panel offers a read, and the gold reading is gone.
+    expect(await screen.findByRole('button', { name: /Read this page/ })).toBeTruthy()
+    expect(screen.queryByText('Gold macro reading')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Regenerate' })).toBeNull()
   })
 
   it('a 402 from the server shows the budget message with a link to Settings', async () => {

@@ -57,16 +57,24 @@ function AiAnalystInner({ density = 'comfortable', printable = false, className 
   const gen = useReadPage()
 
   const request = (force: boolean) => gen.mutate({ route, asset: assetParam ?? undefined, page: { label: ctx.label, summary: ctx.summary }, force })
-  const data: AnalystReadResponse | NotConfigured | undefined = gen.data ?? read.data
+  // The mutation keeps one result whatever it was asked for; it speaks for this panel only while its request
+  // was for the reading on screen (same route, asset and summary). Otherwise a reading generated for gold
+  // would stay up after the asset in focus changes to bitcoin.
+  const v = gen.variables
+  const genIsCurrent = v != null && normalizeRoute(v.route) === route && (v.asset ?? null) === assetParam && summaryDigest(v.page.summary) === digest
+  const genData = genIsCurrent ? gen.data : undefined
+  const genPending = genIsCurrent && gen.isPending
+  const genError = genIsCurrent ? gen.error : null
+  const data: AnalystReadResponse | NotConfigured | undefined = genData ?? read.data
   const notConfigured = (data && isNotConfigured(data) && data) || (usage.data && usage.data.configured === false ? { status: 'not_configured' as const, missing: ['OPENROUTER_API_KEY'], message: 'The AI analyst needs an OpenRouter API key. Every figure on this page works without it.' } : null)
-  const capped = gen.error && isAxiosError(gen.error) && gen.error.response?.status === 402 ? (gen.error.response.data as { message?: string; monthSpendUsd?: number; capUsd?: number }) : null
+  const capped = genError && isAxiosError(genError) && genError.response?.status === 402 ? (genError.response.data as { message?: string; monthSpendUsd?: number; capUsd?: number }) : null
   const analysis: AiAnalysis | null = data && !isNotConfigured(data) && data.status !== 'nothing' ? data.analysis : null
   const stale = data && !isNotConfigured(data) && data.status === 'stale' ? data : null
   const canRead = !notConfigured && ready && !gen.isPending
   // The body below shows a fresh reading exactly when none of the branches ahead of it applies and the
   // answer is 'fresh'; only then does a printable panel print. A stale reading never prints: on paper,
   // without its marker, it would cite figures the page may no longer show.
-  const printsReading = printable && !notConfigured && ready && !gen.isPending && !capped && data != null && !isNotConfigured(data) && data.status === 'fresh'
+  const printsReading = printable && !notConfigured && ready && !genPending && !capped && data != null && !isNotConfigured(data) && data.status === 'fresh'
 
   return (
     <Panel
@@ -75,7 +83,7 @@ function AiAnalystInner({ density = 'comfortable', printable = false, className 
       title="What the data says"
       className={clsx(!printsReading && 'no-print', className)}
       actions={
-        analysis && !gen.isPending && !notConfigured ? (
+        analysis && !genPending && !notConfigured ? (
           <Button variant="ghost" size="sm" onClick={() => request(true)} disabled={!canRead} className={printable ? 'no-print' : undefined}>
             Regenerate
           </Button>
@@ -91,7 +99,7 @@ function AiAnalystInner({ density = 'comfortable', printable = false, className 
         <NotConfiguredState info={notConfigured} />
       ) : !ready ? (
         <p className="text-xs text-muted">Waiting for the page’s data…</p>
-      ) : gen.isPending ? (
+      ) : genPending ? (
         <div className="space-y-3">
           <PanelSkeleton rows={4} />
           <p className="text-xs text-muted">Reading this page… usually 10–30 s.</p>
